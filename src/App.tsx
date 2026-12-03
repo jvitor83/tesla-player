@@ -40,9 +40,18 @@ import { RoadmapAndCloudView } from './components/RoadmapAndCloudView';
 const STORAGE_KEYS = {
   CLOUD_CONFIG: 'tesla_play_cloud_config_v1',
   USER_PROFILE: 'tesla_play_oauth_profile_v1',
+  SAVED_ACCOUNTS: 'tesla_play_oauth_accounts_v1',
   WATCH_HISTORY: 'tesla_play_watch_history_v1',
   LIKED_VIDEOS: 'tesla_play_liked_videos_v1',
 };
+
+function accountMatches(a: GoogleUserProfile, b: GoogleUserProfile): boolean {
+  if (a.sub && b.sub) return a.sub === b.sub;
+  if (a.email && b.email) {
+    return a.email.toLowerCase() === b.email.toLowerCase();
+  }
+  return a.name.toLowerCase() === b.name.toLowerCase();
+}
 
 function normalizeLegacyVideoList(list: YouTubeVideo[]): YouTubeVideo[] {
   return list.map((item) => {
@@ -82,7 +91,35 @@ export function App() {
     };
   });
 
-  // Google OAuth 2.0 User Profile
+  // Persisted Google OAuth 2.0 Accounts List (survives token expiration)
+  const [savedAccounts, setSavedAccounts] = useState<GoogleUserProfile[]>(() => {
+    try {
+      const rawList = localStorage.getItem(STORAGE_KEYS.SAVED_ACCOUNTS);
+      if (rawList) {
+        const parsed = JSON.parse(rawList) as GoogleUserProfile[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed;
+        }
+      }
+      // Migrate existing single profile if present
+      const rawSingle = localStorage.getItem(STORAGE_KEYS.USER_PROFILE);
+      if (rawSingle) {
+        const single = JSON.parse(rawSingle) as GoogleUserProfile;
+        if (single?.name) {
+          localStorage.setItem(
+            STORAGE_KEYS.SAVED_ACCOUNTS,
+            JSON.stringify([single])
+          );
+          return [single];
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+
+  // Active Google OAuth 2.0 User Profile
   const [userProfile, setUserProfile] = useState<GoogleUserProfile | null>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_KEYS.USER_PROFILE);
@@ -337,57 +374,149 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Trigger Google Identity Services OAuth 2.0 Login
-  const handleTriggerGoogleLogin = useCallback(() => {
-    if (!cloudConfig.googleClientId) {
-      setActiveModule('roadmap');
-      setApiStatusBanner(
-        'Informe seu Google OAuth 2.0 Client ID no painel abaixo para iniciar o fluxo Google Identity Services (youtube.readonly).'
+  const upsertSavedAccount = useCallback((profile: GoogleUserProfile) => {
+    setSavedAccounts((prev) => {
+      const filtered = prev.filter((acc) => !accountMatches(acc, profile));
+      const updated = [profile, ...filtered];
+      localStorage.setItem(
+        STORAGE_KEYS.SAVED_ACCOUNTS,
+        JSON.stringify(updated)
       );
-      return;
-    }
-
-    const oauth2 = window.google?.accounts?.oauth2;
-    if (!oauth2) {
-      setApiStatusBanner(
-        'Aguardando script Google Identity Services (accounts.google.com/gsi/client). Verifique a conexão HTTPS.'
-      );
-      return;
-    }
-
-    const tokenClient = oauth2.initTokenClient({
-      client_id: cloudConfig.googleClientId,
-      scope: YOUTUBE_READONLY_SCOPE,
-      callback: async (response) => {
-        if (response.error || !response.access_token) {
-          setApiStatusBanner(
-            `Erro OAuth 2.0: ${response.error_description || response.error || 'Acesso negado'}`
-          );
-          return;
-        }
-
-        const profile = await fetchGoogleUserProfile(
-          response.access_token,
-          response.expires_in
-        );
-        setUserProfile(profile);
-        localStorage.setItem(STORAGE_KEYS.USER_PROFILE, JSON.stringify(profile));
-        setActiveModule('youtube');
-        await syncYoutubeAccountData(response.access_token);
-      },
-      error_callback: (err) => {
-        setApiStatusBanner(
-          `Popup OAuth interrompido: ${err.message || err.type || 'Verifique a origem autorizada'}`
-        );
-      },
+      return updated;
     });
+  }, []);
 
-    tokenClient.requestAccessToken({ prompt: 'consent' });
-  }, [cloudConfig.googleClientId, syncYoutubeAccountData]);
+  // Reusable Google Identity Services OAuth 2.0 Token Request (supports account hint & silent renew fallback)
+  const requestGoogleAccessToken = useCallback(
+    (options: { prompt?: string; hint?: string; allowInteractiveFallback?: boolean }) => {
+      if (!cloudConfig.googleClientId) {
+        setActiveModule('roadmap');
+        setApiStatusBanner(
+          'Informe seu Google OAuth 2.0 Client ID no painel abaixo para iniciar o fluxo Google Identity Services (youtube.readonly).'
+        );
+        return;
+      }
 
+      const oauth2 = window.google?.accounts?.oauth2;
+      if (!oauth2) {
+        setApiStatusBanner(
+          'Aguardando script Google Identity Services (accounts.google.com/gsi/client). Verifique a conexão HTTPS.'
+        );
+        return;
+      }
+
+      const runRequest = (prompt: string, hint?: string, canFallback = false) => {
+        const tokenClient = oauth2.initTokenClient({
+          client_id: cloudConfig.googleClientId,
+          scope: YOUTUBE_READONLY_SCOPE,
+          hint,
+          callback: async (response) => {
+            if (response.error || !response.access_token) {
+              const needsInteraction =
+                response.error === 'interaction_required' ||
+                response.error === 'consent_required' ||
+                response.error === 'login_required';
+              if (canFallback && needsInteraction) {
+                runRequest('select_account', hint, false);
+                return;
+              }
+              setApiStatusBanner(
+                `Erro OAuth 2.0: ${response.error_description || response.error || 'Acesso negado'}`
+              );
+              return;
+            }
+
+            const profile = await fetchGoogleUserProfile(
+              response.access_token,
+              response.expires_in
+            );
+            upsertSavedAccount(profile);
+            setUserProfile(profile);
+            localStorage.setItem(
+              STORAGE_KEYS.USER_PROFILE,
+              JSON.stringify(profile)
+            );
+            setActiveModule('youtube');
+            await syncYoutubeAccountData(response.access_token);
+          },
+          error_callback: (err) => {
+            setApiStatusBanner(
+              `Popup OAuth interrompido: ${err.message || err.type || 'Verifique a origem autorizada'}`
+            );
+          },
+        });
+
+        tokenClient.requestAccessToken({ prompt, hint });
+      };
+
+      runRequest(
+        options.prompt ?? 'select_account',
+        options.hint,
+        Boolean(options.allowInteractiveFallback)
+      );
+    },
+    [cloudConfig.googleClientId, syncYoutubeAccountData, upsertSavedAccount]
+  );
+
+  // Trigger Google Identity Services OAuth 2.0 Login / Add Account
+  const handleTriggerGoogleLogin = useCallback(() => {
+    requestGoogleAccessToken({ prompt: 'select_account' });
+  }, [requestGoogleAccessToken]);
+
+  const handleAddAccount = useCallback(() => {
+    requestGoogleAccessToken({ prompt: 'select_account' });
+  }, [requestGoogleAccessToken]);
+
+  // Switch to a persisted account (instant if token still valid, otherwise re-auth with hint)
+  const handleSwitchAccount = useCallback(
+    (account: GoogleUserProfile) => {
+      if (account.accessToken && account.expiresAt > Date.now() + 30_000) {
+        upsertSavedAccount(account);
+        setUserProfile(account);
+        localStorage.setItem(
+          STORAGE_KEYS.USER_PROFILE,
+          JSON.stringify(account)
+        );
+        setActiveModule('youtube');
+        syncYoutubeAccountData(account.accessToken);
+        return;
+      }
+
+      const hint = account.email || account.sub;
+      setApiStatusBanner(
+        `Renovando sessão Google para ${account.name}...`
+      );
+      if (hint) {
+        requestGoogleAccessToken({
+          prompt: '',
+          hint,
+          allowInteractiveFallback: true,
+        });
+      } else {
+        requestGoogleAccessToken({ prompt: 'select_account' });
+      }
+    },
+    [requestGoogleAccessToken, syncYoutubeAccountData, upsertSavedAccount]
+  );
+
+  // Logout active session (keeps account saved in vehicle list for quick reconnection)
   const handleLogoutGoogle = useCallback(() => {
     if (userProfile?.accessToken && window.google?.accounts?.oauth2?.revoke) {
       window.google.accounts.oauth2.revoke(userProfile.accessToken);
+    }
+    if (userProfile) {
+      setSavedAccounts((prev) => {
+        const updated = prev.map((acc) =>
+          accountMatches(acc, userProfile)
+            ? { ...acc, accessToken: '', expiresAt: 0 }
+            : acc
+        );
+        localStorage.setItem(
+          STORAGE_KEYS.SAVED_ACCOUNTS,
+          JSON.stringify(updated)
+        );
+        return updated;
+      });
     }
     setUserProfile(null);
     localStorage.removeItem(STORAGE_KEYS.USER_PROFILE);
@@ -397,8 +526,38 @@ export function App() {
     setVideos(DEFAULT_FEATURED_VIDEOS);
     setPlaylists(DEFAULT_PLAYLISTS);
     setSubscriptions(DEFAULT_SUBSCRIPTIONS);
-    setApiStatusBanner('Sessão Google OAuth 2.0 encerrada.');
+    setApiStatusBanner('Sessão encerrada. Suas contas continuam salvas no seletor.');
   }, [userProfile]);
+
+  // Permanently remove a saved account from the vehicle
+  const handleRemoveAccount = useCallback(
+    (account: GoogleUserProfile) => {
+      setSavedAccounts((prev) => {
+        const updated = prev.filter((acc) => !accountMatches(acc, account));
+        localStorage.setItem(
+          STORAGE_KEYS.SAVED_ACCOUNTS,
+          JSON.stringify(updated)
+        );
+        return updated;
+      });
+
+      if (userProfile && accountMatches(userProfile, account)) {
+        if (userProfile.accessToken && window.google?.accounts?.oauth2?.revoke) {
+          window.google.accounts.oauth2.revoke(userProfile.accessToken);
+        }
+        setUserProfile(null);
+        localStorage.removeItem(STORAGE_KEYS.USER_PROFILE);
+        setSubscriptionFeed([]);
+        setTrendingVideos([]);
+        setHomeFeedMode('feed');
+        setVideos(DEFAULT_FEATURED_VIDEOS);
+        setPlaylists(DEFAULT_PLAYLISTS);
+        setSubscriptions(DEFAULT_SUBSCRIPTIONS);
+        setApiStatusBanner(`Conta "${account.name}" removida do veículo.`);
+      }
+    },
+    [userProfile]
+  );
 
   // Select Playlist & load playlistItems.list if needed
   const handleSelectPlaylist = useCallback(
@@ -752,6 +911,7 @@ export function App() {
               subscriptions={subscriptions}
               currentVideo={currentVideo}
               userProfile={userProfile}
+              savedAccounts={savedAccounts}
               isLoadingApi={isLoadingApi}
               apiStatusBanner={apiStatusBanner}
               onSelectTab={(tab) => {
@@ -773,6 +933,10 @@ export function App() {
               onLoadCustomPlaylistId={handleLoadCustomPlaylistId}
               onSelectSubscriptionChannel={handleSelectSubscriptionChannel}
               onTriggerGoogleLogin={handleTriggerGoogleLogin}
+              onSwitchAccount={handleSwitchAccount}
+              onAddAccount={handleAddAccount}
+              onRemoveAccount={handleRemoveAccount}
+              onLogoutGoogle={handleLogoutGoogle}
               onSyncUserData={() =>
                 userProfile && syncYoutubeAccountData(userProfile.accessToken)
               }

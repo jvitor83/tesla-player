@@ -33,6 +33,7 @@ export interface YouTubeSubscription {
 }
 
 export interface GoogleUserProfile {
+  sub?: string;
   name: string;
   email?: string;
   picture: string;

@@ -16,6 +16,10 @@ import {
   Link2,
   ListPlus,
   Flame,
+  ChevronDown,
+  UserPlus,
+  Trash2,
+  LogOut,
 } from 'lucide-react';
 import type {
   YoutubeTabId,
@@ -38,6 +42,7 @@ interface YouTubeModulePanelProps {
   subscriptions: YouTubeSubscription[];
   currentVideo: YouTubeVideo;
   userProfile: GoogleUserProfile | null;
+  savedAccounts: GoogleUserProfile[];
   isLoadingApi: boolean;
   apiStatusBanner: string | null;
   onSelectTab: (tab: YoutubeTabId) => void;
@@ -49,9 +54,21 @@ interface YouTubeModulePanelProps {
   onLoadCustomPlaylistId: (playlistId: string) => void;
   onSelectSubscriptionChannel: (sub: YouTubeSubscription) => void;
   onTriggerGoogleLogin: () => void;
+  onSwitchAccount: (account: GoogleUserProfile) => void;
+  onAddAccount: () => void;
+  onRemoveAccount: (account: GoogleUserProfile) => void;
+  onLogoutGoogle: () => void;
   onSyncUserData: () => void;
   onOpenCloudConfig: () => void;
   onClearHistory: () => void;
+}
+
+function isSameAccount(a: GoogleUserProfile, b: GoogleUserProfile): boolean {
+  if (a.sub && b.sub) return a.sub === b.sub;
+  if (a.email && b.email) {
+    return a.email.toLowerCase() === b.email.toLowerCase();
+  }
+  return a.name.toLowerCase() === b.name.toLowerCase();
 }
 
 export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
@@ -65,6 +82,7 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
   subscriptions,
   currentVideo,
   userProfile,
+  savedAccounts,
   isLoadingApi,
   apiStatusBanner,
   onSelectTab,
@@ -76,6 +94,10 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
   onLoadCustomPlaylistId,
   onSelectSubscriptionChannel,
   onTriggerGoogleLogin,
+  onSwitchAccount,
+  onAddAccount,
+  onRemoveAccount,
+  onLogoutGoogle,
   onSyncUserData,
   onOpenCloudConfig,
   onClearHistory,
@@ -83,6 +105,13 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
   const [searchText, setSearchText] = useState('');
   const [customPlaylistInput, setCustomPlaylistInput] = useState('');
   const [librarySubView, setLibrarySubView] = useState<'liked' | 'history'>('liked');
+  const [showAccountsModal, setShowAccountsModal] = useState(false);
+  const [accountsCheckTs, setAccountsCheckTs] = useState(0);
+
+  const openAccountsModal = () => {
+    setAccountsCheckTs(Date.now());
+    setShowAccountsModal(true);
+  };
 
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -128,37 +157,60 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
           </button>
         </form>
 
-        {/* Google Identity Services Profile / Login Area */}
+        {/* Google Identity Services Profile / Multi-Account Switcher Area */}
         <div className="yt-panel__auth-box">
           {userProfile ? (
             <div className="auth-profile-pill">
-              {userProfile.picture ? (
-                <img
-                  src={userProfile.picture}
-                  alt={userProfile.name}
-                  className="auth-profile-pill__avatar"
-                />
-              ) : (
-                <div className="auth-profile-pill__avatar-fallback">
-                  {userProfile.name.charAt(0).toUpperCase()}
+              <button
+                id="btn-open-account-switcher"
+                type="button"
+                className="auth-profile-pill__switch-trigger"
+                onClick={openAccountsModal}
+                title="Trocar ou adicionar conta do YouTube"
+              >
+                {userProfile.picture ? (
+                  <img
+                    src={userProfile.picture}
+                    alt={userProfile.name}
+                    className="auth-profile-pill__avatar"
+                  />
+                ) : (
+                  <div className="auth-profile-pill__avatar-fallback">
+                    {userProfile.name.charAt(0).toUpperCase()}
+                  </div>
+                )}
+                <div className="auth-profile-pill__meta">
+                  <strong>{userProfile.name}</strong>
+                  <span>
+                    <CheckCircle2 size={11} />{' '}
+                    {savedAccounts.length > 1
+                      ? `${savedAccounts.length} contas`
+                      : 'Trocar conta'}
+                  </span>
                 </div>
-              )}
-              <div className="auth-profile-pill__meta">
-                <strong>{userProfile.name}</strong>
-                <span>
-                  <CheckCircle2 size={11} /> OAuth
-                </span>
-              </div>
+                <ChevronDown size={14} className="auth-profile-pill__chevron" />
+              </button>
               <button
                 id="btn-sync-youtube-api"
                 type="button"
                 className="transport-btn"
                 onClick={onSyncUserData}
-                title="Atualizar playlists e Biblioteca via YouTube Data API v3"
+                title="Atualizar feed, playlists e Biblioteca via YouTube Data API v3"
               >
                 <RefreshCw size={15} className={isLoadingApi ? 'spin-icon' : ''} />
               </button>
             </div>
+          ) : savedAccounts.length > 0 ? (
+            <button
+              id="btn-open-saved-accounts"
+              type="button"
+              className="tesla-btn tesla-btn--oauth"
+              onClick={openAccountsModal}
+              title="Selecionar uma conta salva do YouTube ou adicionar outra"
+            >
+              <Users size={15} />
+              <span>Contas ({savedAccounts.length})</span>
+            </button>
           ) : (
             <button
               id="btn-google-oauth-login"
@@ -605,6 +657,143 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
           </div>
         )}
       </div>
+
+      {/* Multi-Account Switcher Modal */}
+      {showAccountsModal && (
+        <div
+          className="cf-modal-backdrop"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowAccountsModal(false);
+          }}
+        >
+          <div className="cf-modal-card account-switcher-modal">
+            <div className="cf-modal-header">
+              <div className="cf-modal-title">
+                <Users size={20} className="cf-modal-icon" />
+                <h3>Contas do YouTube</h3>
+              </div>
+              <button
+                type="button"
+                className="cf-modal-close-btn"
+                onClick={() => setShowAccountsModal(false)}
+                aria-label="Fechar seletor de contas"
+              >
+                ✕
+              </button>
+            </div>
+
+            <p className="cf-modal-desc">
+              Selecione uma conta salva para alternar instantaneamente (ou
+              reautenticar com 1 toque se a sessão tiver expirado).
+            </p>
+
+            <div className="account-switcher-list">
+              {savedAccounts.length === 0 ? (
+                <div className="account-switcher-empty">
+                  Nenhuma conta salva ainda. Adicione sua primeira conta Google
+                  abaixo.
+                </div>
+              ) : (
+                savedAccounts.map((acc, idx) => {
+                  const isActive = Boolean(
+                    userProfile && isSameAccount(userProfile, acc)
+                  );
+                  const isTokenValid = Boolean(
+                    acc.accessToken && acc.expiresAt > accountsCheckTs + 30_000
+                  );
+                  return (
+                    <div
+                      key={`${acc.sub || acc.email || acc.name}-${idx}`}
+                      className={`account-switcher-row ${
+                        isActive ? 'account-switcher-row--active' : ''
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        className="account-switcher-row__select"
+                        onClick={() => {
+                          setShowAccountsModal(false);
+                          onSwitchAccount(acc);
+                        }}
+                      >
+                        {acc.picture ? (
+                          <img
+                            src={acc.picture}
+                            alt={acc.name}
+                            className="account-switcher-row__avatar"
+                          />
+                        ) : (
+                          <div className="account-switcher-row__avatar-fallback">
+                            {acc.name.charAt(0).toUpperCase()}
+                          </div>
+                        )}
+                        <div className="account-switcher-row__info">
+                          <strong>{acc.name}</strong>
+                          {acc.email && <small>{acc.email}</small>}
+                          <span
+                            className={`account-status-chip ${
+                              isActive
+                                ? 'account-status-chip--active'
+                                : isTokenValid
+                                ? 'account-status-chip--ready'
+                                : 'account-status-chip--expired'
+                            }`}
+                          >
+                            {isActive
+                              ? 'Ativa agora'
+                              : isTokenValid
+                              ? 'Sessão válida • troca instantânea'
+                              : 'Sessão expirada • toque para autenticar'}
+                          </span>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        className="account-switcher-row__remove"
+                        onClick={() => onRemoveAccount(acc)}
+                        title={`Remover ${acc.name} deste veículo`}
+                        aria-label={`Remover ${acc.name}`}
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="cf-modal-actions">
+              {userProfile && (
+                <button
+                  type="button"
+                  className="touch-pill-btn touch-pill-btn--danger"
+                  onClick={() => {
+                    setShowAccountsModal(false);
+                    onLogoutGoogle();
+                  }}
+                >
+                  <LogOut size={14} />
+                  <span>Sair da Sessão</span>
+                </button>
+              )}
+
+              <button
+                id="btn-add-google-account"
+                type="button"
+                className="touch-pill-btn touch-pill-btn--primary"
+                onClick={() => {
+                  setShowAccountsModal(false);
+                  onAddAccount();
+                }}
+              >
+                <UserPlus size={14} />
+                <span>Adicionar Conta</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 };

@@ -744,12 +744,32 @@ a {
 .auth-profile-pill {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   background-color: var(--bg-card);
   border: 1px solid var(--border-strong);
-  padding: 2px 4px 2px 8px;
+  padding: 2px 4px;
   border-radius: var(--radius-sm);
   min-height: 34px;
+}
+
+.auth-profile-pill__switch-trigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px 2px 4px;
+  border-radius: 6px;
+  min-height: 28px;
+  text-align: left;
+  transition: background-color 140ms ease;
+}
+
+.auth-profile-pill__switch-trigger:hover {
+  background-color: var(--bg-card-hover);
+}
+
+.auth-profile-pill__chevron {
+  color: var(--text-secondary);
+  flex-shrink: 0;
 }
 
 .auth-profile-pill__avatar,
@@ -1891,4 +1911,131 @@ a {
   gap: 12px;
   margin-top: 8px;
 }
+
+/* Multi-Account Switcher Modal */
+.account-switcher-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.account-switcher-empty {
+  padding: 16px;
+  text-align: center;
+  color: var(--text-muted);
+  background-color: var(--bg-card);
+  border: 1px dashed var(--border-subtle);
+  border-radius: var(--radius-md);
+  font-size: 0.85rem;
+}
+
+.account-switcher-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 6px 8px;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.account-switcher-row:hover {
+  background-color: var(--bg-card-hover);
+  border-color: var(--border-strong);
+}
+
+.account-switcher-row--active {
+  border-color: rgba(23, 201, 100, 0.55);
+  background-color: rgba(23, 201, 100, 0.08);
+}
+
+.account-switcher-row__select {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px;
+  text-align: left;
+  border-radius: var(--radius-sm);
+}
+
+.account-switcher-row__avatar,
+.account-switcher-row__avatar-fallback {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+  background-color: var(--tesla-blue);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 1rem;
+  color: #ffffff;
+}
+
+.account-switcher-row__info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.account-switcher-row__info strong {
+  font-size: 0.92rem;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.account-switcher-row__info small {
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.account-status-chip {
+  font-size: 0.68rem;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  margin-top: 2px;
+}
+
+.account-status-chip--active {
+  color: var(--tesla-green);
+}
+
+.account-status-chip--ready {
+  color: #93b4ff;
+}
+
+.account-status-chip--expired {
+  color: var(--tesla-amber);
+}
+
+.account-switcher-row__remove {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-sm);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.account-switcher-row__remove:hover {
+  color: #ff6b6b;
+  background-color: rgba(232, 33, 39, 0.14);
+}
+
 

@@ -7,7 +7,7 @@ import type {
 
 const YOUTUBE_API_BASE = 'https://www.googleapis.com/youtube/v3';
 export const YOUTUBE_READONLY_SCOPE =
-  'https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/userinfo.profile';
+  'https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/userinfo.email';
 
 declare global {
   interface Window {
@@ -17,6 +17,7 @@ declare global {
           initTokenClient: (config: {
             client_id: string;
             scope: string;
+            hint?: string;
             callback: (response: {
               access_token?: string;
               expires_in?: number;
@@ -25,7 +26,10 @@ declare global {
             }) => void;
             error_callback?: (err: { type?: string; message?: string }) => void;
           }) => {
-            requestAccessToken: (overrideConfig?: { prompt?: string }) => void;
+            requestAccessToken: (overrideConfig?: {
+              prompt?: string;
+              hint?: string;
+            }) => void;
           };
           revoke: (token: string, done?: () => void) => void;
         };
@@ -124,6 +128,7 @@ export async function fetchGoogleUserProfile(
   }
 
   const data = (await res.json()) as {
+    sub?: string;
     name?: string;
     given_name?: string;
     email?: string;
@@ -131,6 +136,7 @@ export async function fetchGoogleUserProfile(
   };
 
   return {
+    sub: data.sub,
     name: data.name || data.given_name || 'Usuário YouTube',
     email: data.email,
     picture: data.picture || '',
