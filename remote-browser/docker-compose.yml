@@ -1,9 +1,25 @@
 services:
+  # Local unauthenticated HTTP proxy relay for Chrome.
+  # Chrome's --proxy-server flag rejects user:pass credentials directly (ERR_NO_SUPPORTED_PROXIES),
+  # so this lightweight sidecar attaches upstream auth on the private Docker network only.
+  proxy-relay:
+    image: gogost/gost:3
+    container_name: tesla-proxy-relay
+    restart: unless-stopped
+    mem_limit: 64m
+    command:
+      - "-L"
+      - "http://:3128"
+      - "-F"
+      - "${UPSTREAM_PROXY_URL:?Set UPSTREAM_PROXY_URL in .env before starting}"
+
   remote-chrome:
     image: lscr.io/linuxserver/chrome:latest
     platform: linux/amd64
     container_name: tesla-remote-chrome
     restart: unless-stopped
+    depends_on:
+      - proxy-relay
     mem_limit: 2g
     shm_size: "128m"
     environment:
@@ -11,8 +27,9 @@ services:
       PGID: ${PGID:-1000}
       TZ: ${TZ:-America/Sao_Paulo}
 
-      # Low-memory Chrome flags + initial URL (linuxserver/chrome reads CHROME_CLI instead of APP_ARGS)
-      CHROME_CLI: "${CHROME_FLAGS:---kiosk --disable-dev-shm-usage --renderer-process-limit=1 --process-per-site --js-flags=--max-old-space-size=384 --disable-gpu --disable-gpu-compositing --disable-extensions --disable-sync --disable-background-networking --disable-default-apps --disable-translate --no-first-run --disk-cache-size=1048576 --media-cache-size=1048576} ${START_URL:-https://www.google.com}"
+      # Low-memory Chrome flags + internal proxy relay + initial URL
+      # (linuxserver/chrome reads CHROME_CLI instead of APP_ARGS)
+      CHROME_CLI: "${CHROME_FLAGS:---kiosk --disable-dev-shm-usage --renderer-process-limit=1 --process-per-site --js-flags=--max-old-space-size=384 --disable-gpu --disable-gpu-compositing --disable-extensions --disable-sync --disable-background-networking --disable-default-apps --disable-translate --no-first-run --disk-cache-size=1048576 --media-cache-size=1048576 --proxy-server=http://proxy-relay:3128 --proxy-bypass-list=localhost,127.0.0.1 --webrtc-ip-handling-policy=disable_non_proxied_udp} ${START_URL:-https://www.google.com}"
 
       # HTTP Basic Auth protecting access to this remote browser container
       CUSTOM_USER: ${CONTAINER_USER:-tesla}

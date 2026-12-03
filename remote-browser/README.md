@@ -9,6 +9,7 @@ Single-container `x86_64` Google Chrome host built on **`lscr.io/linuxserver/chr
 - **LTE-friendly:** Defaults to `1280x720`, `24 fps`, `2500 kbps` CBR with WebSocket congestion control.
 - **Persistent profile:** Browser logins, cookies, and bookmarks are stored in the `remote_chrome_config` Docker volume (`/config`), so you sign into your streaming accounts once from a PC and stay logged in across restarts.
 - **Low-memory optimized:** Capped at `2g` RAM (`shm_size: 128m`) with `--disable-dev-shm-usage`, single-renderer/process limits, disabled GPU/extensions/background networking, and 1 MB disk/media caches. Remove `--kiosk` via `CHROME_FLAGS` in `.env` if you want the address bar and tabs visible.
+- **Authenticated HTTP proxy support:** Includes a lightweight `proxy-relay` sidecar (`gogost/gost:3`, 64 MB cap) on the private Docker network that injects your `UPSTREAM_PROXY_URL` credentials upstream — avoiding Chrome's `ERR_NO_SUPPORTED_PROXIES` / auth popup limitation with `--proxy-server`.
 
 ---
 
@@ -17,7 +18,7 @@ Single-container `x86_64` Google Chrome host built on **`lscr.io/linuxserver/chr
 ```bash
 cd remote-browser
 cp .env.example .env
-# Edit .env and set a strong CONTAINER_PASSWORD (protects access to the remote browser)
+# Edit .env and set CONTAINER_PASSWORD and UPSTREAM_PROXY_URL
 
 docker compose up -d
 ```
