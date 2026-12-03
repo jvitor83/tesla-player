@@ -8,7 +8,7 @@ Single-container `x86_64` Google Chrome host built on **`lscr.io/linuxserver/chr
 - **Full DRM support (Widevine L3):** Uses official `amd64` Google Chrome in a virtual display, allowing DRM-protected streaming websites to play with video and audio.
 - **LTE-friendly:** Defaults to `1280x720`, `24 fps`, `2500 kbps` CBR with WebSocket congestion control.
 - **Persistent profile:** Browser logins, cookies, and bookmarks are stored in the `remote_chrome_config` Docker volume (`/config`), so you sign into your streaming accounts once from a PC and stay logged in across restarts.
-- **4 GB RAM friendly:** Runs comfortably on any `x86_64` host with 4 GB+ RAM.
+- **Low-memory optimized:** Capped at `2g` RAM (`shm_size: 128m`) with `--disable-dev-shm-usage`, single-renderer/process limits, disabled GPU/extensions/background networking, and 1 MB disk/media caches. Remove `--kiosk` via `CHROME_FLAGS` in `.env` if you want the address bar and tabs visible.
 
 ---
 

@@ -4,14 +4,15 @@ services:
     platform: linux/amd64
     container_name: tesla-remote-chrome
     restart: unless-stopped
-    shm_size: "1gb"
+    mem_limit: 2g
+    shm_size: "128m"
     environment:
       PUID: ${PUID:-1000}
       PGID: ${PGID:-1000}
       TZ: ${TZ:-America/Sao_Paulo}
 
-      # Optional initial URL or Chrome CLI flags
-      CHROME_CLI: ${START_URL:-https://www.google.com}
+      # Low-memory Chrome flags + initial URL (linuxserver/chrome reads CHROME_CLI instead of APP_ARGS)
+      CHROME_CLI: "${CHROME_FLAGS:---kiosk --disable-dev-shm-usage --renderer-process-limit=1 --process-per-site --js-flags=--max-old-space-size=384 --disable-gpu --disable-gpu-compositing --disable-extensions --disable-sync --disable-background-networking --disable-default-apps --disable-translate --no-first-run --disk-cache-size=1048576 --media-cache-size=1048576} ${START_URL:-https://www.google.com}"
 
       # HTTP Basic Auth protecting access to this remote browser container
       CUSTOM_USER: ${CONTAINER_USER:-tesla}
