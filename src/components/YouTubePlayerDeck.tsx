@@ -342,6 +342,23 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
           >
             <SkipForward size={16} />
           </button>
+
+          <button
+            id="btn-maximize-css-viewport"
+            type="button"
+            className={`touch-pill-btn touch-pill-btn--primary ${
+              isViewportMaximized ? 'touch-pill-btn--danger' : ''
+            }`}
+            onClick={handleToggleViewportMaximize}
+            title="Maximiza via CSS ocupando 100% da janela útil do navegador"
+          >
+            {isViewportMaximized ? (
+              <Minimize2 size={14} />
+            ) : (
+              <Maximize2 size={14} />
+            )}
+            <span>{isViewportMaximized ? 'Reduzir' : 'Maximizar'}</span>
+          </button>
         </div>
 
         <div className="player-deck__utility-buttons">
@@ -420,23 +437,6 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
           >
             <Cloud size={14} />
             <span>{cfWorkerActive ? 'Worker Ativo' : 'Stream Worker'}</span>
-          </button>
-
-          <button
-            id="btn-maximize-css-viewport"
-            type="button"
-            className={`touch-pill-btn touch-pill-btn--primary ${
-              isViewportMaximized ? 'touch-pill-btn--danger' : ''
-            }`}
-            onClick={handleToggleViewportMaximize}
-            title="Maximiza via CSS ocupando 100% da janela útil do navegador"
-          >
-            {isViewportMaximized ? (
-              <Minimize2 size={14} />
-            ) : (
-              <Maximize2 size={14} />
-            )}
-            <span>{isViewportMaximized ? 'Reduzir' : 'Maximizar'}</span>
           </button>
         </div>
       </div>

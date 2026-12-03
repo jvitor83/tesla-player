@@ -450,6 +450,7 @@ a {
   gap: 4px;
 }
 
+.player-deck__transport-buttons .touch-pill-btn,
 .player-deck__utility-buttons .touch-pill-btn {
   min-height: 34px;
   padding: 0 9px;
