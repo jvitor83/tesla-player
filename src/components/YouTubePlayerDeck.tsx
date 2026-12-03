@@ -14,7 +14,6 @@ import {
   Heart,
   ExternalLink,
   Repeat,
-  RefreshCw,
   Cloud,
   KeyRound,
   Copy,
@@ -71,7 +70,7 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [autoContinuousPlay, setAutoContinuousPlay] = useState<boolean>(true);
-  const [showQueueDrawer, setShowQueueDrawer] = useState<boolean>(false);
+  const [showQueueDrawer, setShowQueueDrawer] = useState<boolean>(true);
   const [wakeLockActive, setWakeLockActive] = useState<boolean>(false);
   const [showCfModal, setShowCfModal] = useState<boolean>(false);
   const [cfWorkerUrlInput, setCfWorkerUrlInput] = useState<string>(() =>
@@ -193,18 +192,7 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
     >
       {/* Top Status & Viewport Bar */}
       <div className="player-deck__topbar">
-        <div className="player-deck__meta-badge-group">
-          <button
-            id="btn-resync-video-stream"
-            type="button"
-            className="touch-pill-btn"
-            onClick={forceVideoDecoderResync}
-            title="Destravar e sincronizar quadro de vídeo no segundo atual"
-          >
-            <RefreshCw size={13} />
-            <span>Destravar</span>
-          </button>
-        </div>
+        <div className="player-deck__meta-badge-group" />
 
         <div className="player-deck__top-actions">
           <button
