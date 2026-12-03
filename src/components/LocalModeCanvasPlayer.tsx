@@ -15,6 +15,10 @@ import {
   getSavedCloudflareWorkerUrl,
 } from '../services/corsStreamResolver';
 import { WebGLYuvRenderer } from '../utils/webglYuvRenderer';
+import { activateWebAudioKeepAlive } from '../utils/driveVideoGuard';
+
+const AV_SYNC_WATCHDOG_MS = 3_000;
+const AV_MAX_DRIFT_SEC = 0.35;
 
 export interface CanvasPlayerHandle {
   togglePlay: () => void;
@@ -138,6 +142,14 @@ export const LocalModeCanvasPlayer = forwardRef<
     const videoTitleRef = useRef(videoTitle);
     const initialStartSecondsRef = useRef<number>(initialStartSeconds);
     const pendingInitialSeekRef = useRef<number | null>(null);
+    const audioAutoplayBlockedRef = useRef<boolean>(false);
+    const audioPlayInFlightRef = useRef<boolean>(false);
+    const lastGestureAudioUnlockAtRef = useRef<number>(0);
+    const audioFailedRef = useRef<boolean>(false);
+    const desiredAudioSeekRef = useRef<number | null>(null);
+    const activeAudioUrlRef = useRef<string>('');
+    const fallbackAudioUrlRef = useRef<string>('');
+    const userInitiatedPauseRef = useRef<boolean>(false);
 
     useEffect(() => {
       isPlayingRef.current = isPlaying;
@@ -325,11 +337,11 @@ export const LocalModeCanvasPlayer = forwardRef<
       [postNaluToWorker]
     );
 
-    // Seek to a specific timestamp in seconds by finding nearest keyframe and decoding up to target
-    const seekToSeconds = useCallback(
-      (targetSec: number) => {
+    // Decode video frames up to targetSec (from nearest keyframe) without touching <audio>
+    const syncVideoOnlyToSeconds = useCallback(
+      (targetSec: number): number => {
         const samples = samplesRef.current;
-        if (samples.length === 0) return;
+        if (samples.length === 0) return Math.max(0, targetSec);
 
         const maxDur =
           samples[samples.length - 1].ptsSec +
@@ -358,56 +370,156 @@ export const LocalModeCanvasPlayer = forwardRef<
         pausedMediaTimeRef.current = clamped;
         clockStartRef.current = performance.now() - clamped * 1000;
         emitTimeUpdate(clamped);
-
-        if (audioRef.current && audioRef.current.src) {
-          try {
-            audioRef.current.currentTime = clamped;
-          } catch {
-            // ignore
-          }
-        }
+        return clamped;
       },
       [decodeSampleAtIndex, emitTimeUpdate]
     );
 
-    // Apply seek offset safely to <audio> (waiting for loadedmetadata if needed) before starting playback
-    const applyAudioTimeAndPlay = useCallback(
-      (targetSec: number, shouldPlay: boolean, sessionId: number) => {
+    // Align <audio>.currentTime safely (deferring to loadedmetadata if metadata is not loaded yet)
+    const syncAudioCurrentTime = useCallback(
+      (targetSec: number, force = false) => {
         const audio = audioRef.current;
-        if (!audio || !audio.src) return;
-        const clamped = Math.max(0, targetSec);
-
-        const commitSeekAndPlay = () => {
-          if (sessionId !== loadSessionIdRef.current) return;
-          try {
-            if (Number.isFinite(audio.duration) && audio.duration > 0) {
-              audio.currentTime = Math.min(
-                clamped,
-                Math.max(0, audio.duration - 0.1)
-              );
-            } else {
-              audio.currentTime = clamped;
-            }
-          } catch {
-            // ignore
-          }
-          if (shouldPlay && isPlayingRef.current) {
-            audio.play().catch(() => {
-              // <canvas> continues rendering via performance.now() clock even before user gesture
-            });
-          }
-        };
+        if (!audio || !audio.getAttribute('src')) return;
+        const target = Math.max(0, targetSec);
 
         if (audio.readyState >= 1) {
-          commitSeekAndPlay();
+          let clamped = target;
+          if (Number.isFinite(audio.duration) && audio.duration > 0) {
+            clamped = Math.min(target, Math.max(0, audio.duration - 0.1));
+          }
+          desiredAudioSeekRef.current = null;
+          if (force || Math.abs(audio.currentTime - clamped) > 0.25) {
+            try {
+              audio.currentTime = clamped;
+            } catch {
+              desiredAudioSeekRef.current = clamped;
+            }
+          }
         } else {
-          audio.addEventListener('loadedmetadata', commitSeekAndPlay, {
-            once: true,
-          });
+          desiredAudioSeekRef.current = target;
         }
       },
       []
     );
+
+    // Seek both video decoder and <audio> to a specific timestamp in seconds
+    const seekToSeconds = useCallback(
+      (targetSec: number) => {
+        const clamped = syncVideoOnlyToSeconds(targetSec);
+        syncAudioCurrentTime(clamped, true);
+      },
+      [syncAudioCurrentTime, syncVideoOnlyToSeconds]
+    );
+
+    // Start <audio> synchronized to targetSec without blocking video or showing any prompt;
+    // the 3-second watchdog and first user touch automatically recover audio if browser blocks autoplay.
+    const attemptAudioPlaySynced = useCallback(
+      (
+        targetSec: number,
+        sessionId: number,
+        options?: { fromUserGesture?: boolean }
+      ) => {
+        if (sessionId !== loadSessionIdRef.current) return;
+        const audio = audioRef.current;
+        if (!audio || !audio.getAttribute('src') || audioFailedRef.current) {
+          return;
+        }
+        if (!options?.fromUserGesture && audioPlayInFlightRef.current) {
+          return;
+        }
+
+        audio.muted = isMutedRef.current;
+        userInitiatedPauseRef.current = false;
+        syncAudioCurrentTime(targetSec);
+
+        audioPlayInFlightRef.current = true;
+
+        let playPromise: Promise<void> | undefined;
+        try {
+          playPromise = audio.play();
+        } catch (err) {
+          audioPlayInFlightRef.current = false;
+          const errName = (err as { name?: string } | null)?.name || '';
+          if (errName === 'NotAllowedError') {
+            audioAutoplayBlockedRef.current = true;
+          }
+          return;
+        }
+
+        if (!playPromise || typeof playPromise.then !== 'function') {
+          audioPlayInFlightRef.current = false;
+          audioAutoplayBlockedRef.current = false;
+          return;
+        }
+
+        playPromise
+          .then(() => {
+            audioPlayInFlightRef.current = false;
+            if (sessionId !== loadSessionIdRef.current) {
+              audio.pause();
+              return;
+            }
+            audioAutoplayBlockedRef.current = false;
+            if (!isPlayingRef.current) {
+              userInitiatedPauseRef.current = true;
+              audio.pause();
+              return;
+            }
+            if (desiredAudioSeekRef.current !== null && audio.readyState >= 1) {
+              syncAudioCurrentTime(pausedMediaTimeRef.current, true);
+            } else if (
+              audio.readyState >= 1 &&
+              Math.abs(audio.currentTime - pausedMediaTimeRef.current) >
+                AV_MAX_DRIFT_SEC
+            ) {
+              syncAudioCurrentTime(pausedMediaTimeRef.current, true);
+            }
+            clockStartRef.current =
+              performance.now() -
+              (audio.currentTime || pausedMediaTimeRef.current) * 1000;
+          })
+          .catch((err: unknown) => {
+            audioPlayInFlightRef.current = false;
+            if (sessionId !== loadSessionIdRef.current) return;
+            const errName = (err as { name?: string } | null)?.name || '';
+            if (errName === 'NotAllowedError') {
+              audioAutoplayBlockedRef.current = true;
+            }
+            // Watchdog (every 3s) and next user touch will automatically retry and sync
+          });
+      },
+      [syncAudioCurrentTime]
+    );
+
+    // Must be called synchronously inside a user click/tap handler to satisfy browser audio activation
+    const playSynchronizedFromGesture = useCallback(() => {
+      activateWebAudioKeepAlive();
+      audioAutoplayBlockedRef.current = false;
+      userInitiatedPauseRef.current = false;
+      isPlayingRef.current = true;
+      onPlayStateChangeRef.current(true);
+      clockStartRef.current =
+        performance.now() - pausedMediaTimeRef.current * 1000;
+      if (
+        pendingInitialSeekRef.current === null &&
+        audioRef.current?.getAttribute('src')
+      ) {
+        attemptAudioPlaySynced(
+          pausedMediaTimeRef.current,
+          loadSessionIdRef.current,
+          { fromUserGesture: true }
+        );
+      }
+    }, [attemptAudioPlaySynced]);
+
+    const pauseSynchronized = useCallback(() => {
+      userInitiatedPauseRef.current = true;
+      isPlayingRef.current = false;
+      onPlayStateChangeRef.current(false);
+      if (audioRef.current && !audioRef.current.paused) {
+        audioRef.current.pause();
+      }
+    }, []);
 
     // Stream and demux an MP4 (itag=18) URL progressively with mp4box.js -> TinyH264 WASM Worker / WebCodecs -> WebGL <canvas>
     const streamAndDemuxMp4Url = useCallback(
@@ -418,6 +530,10 @@ export const LocalModeCanvasPlayer = forwardRef<
         maxBytes = 24 * 1024 * 1024
       ): Promise<boolean> => {
         if (sessionId !== loadSessionIdRef.current) return false;
+
+        activeAudioUrlRef.current = audioSourceUrl;
+        fallbackAudioUrlRef.current = mp4Url;
+        audioFailedRef.current = false;
 
         const res = await fetch(mp4Url, { mode: 'cors' });
         if (!res.ok) {
@@ -475,15 +591,15 @@ export const LocalModeCanvasPlayer = forwardRef<
           );
 
           if (audioRef.current) {
-            if (!audioRef.current.src) {
+            if (!audioRef.current.getAttribute('src')) {
               audioRef.current.src = audioSourceUrl;
             }
             audioRef.current.muted = isMutedRef.current;
-            applyAudioTimeAndPlay(
-              pausedMediaTimeRef.current,
-              isPlayingRef.current,
-              sessionId
-            );
+            if (isPlayingRef.current) {
+              attemptAudioPlaySynced(pausedMediaTimeRef.current, sessionId);
+            } else {
+              syncAudioCurrentTime(pausedMediaTimeRef.current, true);
+            }
           }
 
           if (profileIndication === 66 && wcReadyFlag) {
@@ -494,7 +610,7 @@ export const LocalModeCanvasPlayer = forwardRef<
                 webCodecsDecoderRef.current?.state === 'configured'
               ) {
                 usingWebCodecsRef.current = true;
-                seekToSeconds(pausedMediaTimeRef.current);
+                syncVideoOnlyToSeconds(pausedMediaTimeRef.current);
               }
             }, 450);
           }
@@ -736,6 +852,7 @@ export const LocalModeCanvasPlayer = forwardRef<
           // If resuming from a saved timestamp, defer starting from 0:00 until target samples arrive
           if (pendingInitialSeekRef.current !== null) {
             if (audioRef.current) {
+              desiredAudioSeekRef.current = pendingInitialSeekRef.current;
               audioRef.current.src = audioSourceUrl;
               audioRef.current.muted = isMutedRef.current;
             }
@@ -789,11 +906,10 @@ export const LocalModeCanvasPlayer = forwardRef<
           if (audioRef.current) {
             audioRef.current.src = audioSourceUrl;
             audioRef.current.muted = isMutedRef.current;
-            audioRef.current.currentTime = 0;
             if (isPlayingRef.current) {
-              audioRef.current.play().catch(() => {
-                // <canvas> continues rendering via performance.now() clock even before user gesture
-              });
+              attemptAudioPlaySynced(0, sessionId);
+            } else {
+              syncAudioCurrentTime(0, true);
             }
           }
         };
@@ -860,11 +976,13 @@ export const LocalModeCanvasPlayer = forwardRef<
         return samplesRef.current.length > 0;
       },
       [
-        applyAudioTimeAndPlay,
+        attemptAudioPlaySynced,
         decodeSampleAtIndex,
         emitTimeUpdate,
         ensureTinyH264Worker,
         seekToSeconds,
+        syncAudioCurrentTime,
+        syncVideoOnlyToSeconds,
         videoId,
       ]
     );
@@ -874,6 +992,14 @@ export const LocalModeCanvasPlayer = forwardRef<
       samplesRef.current = [];
       isStreamCompleteRef.current = false;
       pendingInitialSeekRef.current = null;
+      audioAutoplayBlockedRef.current = false;
+      audioPlayInFlightRef.current = false;
+      lastGestureAudioUnlockAtRef.current = 0;
+      audioFailedRef.current = false;
+      desiredAudioSeekRef.current = null;
+      activeAudioUrlRef.current = '';
+      fallbackAudioUrlRef.current = '';
+      userInitiatedPauseRef.current = true;
       currentSampleIdxRef.current = 0;
       pausedMediaTimeRef.current = 0;
       durationSecRef.current = 0;
@@ -1048,15 +1174,120 @@ export const LocalModeCanvasPlayer = forwardRef<
         }
         clockStartRef.current =
           performance.now() - pausedMediaTimeRef.current * 1000;
-        if (audio && audio.src && audio.paused) {
-          audio.play().catch(() => undefined);
+        if (
+          audio &&
+          audio.getAttribute('src') &&
+          audio.paused &&
+          !audioPlayInFlightRef.current
+        ) {
+          attemptAudioPlaySynced(
+            pausedMediaTimeRef.current,
+            loadSessionIdRef.current
+          );
         }
       } else {
+        userInitiatedPauseRef.current = true;
         if (audio && !audio.paused) {
           audio.pause();
         }
       }
-    }, [isPlaying]);
+    }, [attemptAudioPlaySynced, isPlaying]);
+
+    // Automatic 3-second A/V synchronization watchdog + focus/pageshow recovery + silent first-touch audio unlock
+    useEffect(() => {
+      const checkAndSyncAudioVideo = (fromUserGesture = false) => {
+        if (
+          !isPlayingRef.current ||
+          pendingInitialSeekRef.current !== null ||
+          samplesRef.current.length === 0 ||
+          audioFailedRef.current
+        ) {
+          return;
+        }
+        const audio = audioRef.current;
+        if (!audio) return;
+
+        // Re-attach audio src if missing for the current stream
+        if (!audio.getAttribute('src') && activeAudioUrlRef.current) {
+          audio.src = activeAudioUrlRef.current;
+          audio.muted = isMutedRef.current;
+        }
+        if (!audio.getAttribute('src')) return;
+
+        // 1. If <audio> is paused while video is playing, align to live video time and start <audio>
+        if (audio.paused && !audio.ended) {
+          if (fromUserGesture) {
+            activateWebAudioKeepAlive();
+            lastGestureAudioUnlockAtRef.current = performance.now();
+          }
+          if (fromUserGesture || !audioPlayInFlightRef.current) {
+            attemptAudioPlaySynced(
+              pausedMediaTimeRef.current,
+              loadSessionIdRef.current,
+              { fromUserGesture }
+            );
+          }
+          return;
+        }
+
+        // 2. Apply any deferred seek once metadata is ready
+        if (desiredAudioSeekRef.current !== null && audio.readyState >= 1) {
+          syncAudioCurrentTime(pausedMediaTimeRef.current, true);
+          return;
+        }
+
+        // 3. If both are running, verify tight A/V sync and resync video if drift exceeds threshold
+        if (!audio.paused && !audio.seeking && audio.readyState >= 2) {
+          const prevIdx = currentSampleIdxRef.current - 1;
+          const lastVideoPts =
+            prevIdx >= 0 && prevIdx < samplesRef.current.length
+              ? samplesRef.current[prevIdx].ptsSec
+              : 0;
+          if (Math.abs(audio.currentTime - lastVideoPts) > AV_MAX_DRIFT_SEC) {
+            syncVideoOnlyToSeconds(audio.currentTime);
+          }
+        }
+      };
+
+      const watchdogId = window.setInterval(
+        () => checkAndSyncAudioVideo(false),
+        AV_SYNC_WATCHDOG_MS
+      );
+      const handleWindowRecover = () => checkAndSyncAudioVideo(false);
+      const handleSilentGestureUnlock = () => {
+        const audio = audioRef.current;
+        if (
+          isPlayingRef.current &&
+          pendingInitialSeekRef.current === null &&
+          audio &&
+          audio.getAttribute('src') &&
+          audio.paused &&
+          !audio.ended &&
+          !audioFailedRef.current
+        ) {
+          checkAndSyncAudioVideo(true);
+        }
+      };
+
+      window.addEventListener('focus', handleWindowRecover);
+      window.addEventListener('pageshow', handleWindowRecover);
+      window.addEventListener('pointerdown', handleSilentGestureUnlock, true);
+      window.addEventListener('click', handleSilentGestureUnlock, true);
+      window.addEventListener('keydown', handleSilentGestureUnlock, true);
+
+      return () => {
+        window.clearInterval(watchdogId);
+        window.removeEventListener('focus', handleWindowRecover);
+        window.removeEventListener('pageshow', handleWindowRecover);
+        window.removeEventListener(
+          'pointerdown',
+          handleSilentGestureUnlock,
+          true
+        );
+        window.removeEventListener('click', handleSilentGestureUnlock, true);
+        window.removeEventListener('keydown', handleSilentGestureUnlock, true);
+      };
+    }, [attemptAudioPlaySynced, syncAudioCurrentTime, syncVideoOnlyToSeconds]);
 
     // Synchronize Mute state from parent deck
     useEffect(() => {
@@ -1065,7 +1296,7 @@ export const LocalModeCanvasPlayer = forwardRef<
       }
     }, [isMuted]);
 
-    // Main 30fps requestAnimationFrame loop feeding NALUs to the TinyH264 WASM Web Worker synchronized to <audio>
+    // Main 30fps requestAnimationFrame loop locked to <audio> master clock whenever audio is active
     useEffect(() => {
       let rafId = 0;
 
@@ -1077,30 +1308,52 @@ export const LocalModeCanvasPlayer = forwardRef<
           pendingInitialSeekRef.current === null
         ) {
           const audio = audioRef.current;
+          const hasActiveAudio = Boolean(
+            audio && audio.getAttribute('src') && !audioFailedRef.current
+          );
           let mediaSec: number;
 
-          if (
-            audio &&
-            !audio.paused &&
-            !audio.seeking &&
-            audio.readyState >= 2 &&
-            audio.currentTime > 0
-          ) {
+          if (hasActiveAudio && audio && !audio.paused) {
+            // While <audio> is actively playing but seeking/buffering, hold video in lockstep
+            if (
+              audio.seeking ||
+              audio.readyState < 2 ||
+              desiredAudioSeekRef.current !== null
+            ) {
+              rafId = window.requestAnimationFrame(renderLoop);
+              return;
+            }
             mediaSec = audio.currentTime;
             clockStartRef.current = performance.now() - mediaSec * 1000;
           } else {
+            // While <audio> is paused (e.g. autoplay policy pending watchdog/touch), keep video advancing smoothly
             mediaSec = (performance.now() - clockStartRef.current) / 1000;
           }
 
-          pausedMediaTimeRef.current = mediaSec;
-          emitTimeUpdate(mediaSec);
+          // Recover cleanly if video drifted ahead or far behind the master clock
+          const prevIdx = currentSampleIdxRef.current - 1;
+          const lastVideoPts =
+            prevIdx >= 0 && prevIdx < samples.length
+              ? samples[prevIdx].ptsSec
+              : 0;
+          const drift = mediaSec - lastVideoPts;
 
-          while (
-            currentSampleIdxRef.current < samples.length &&
-            samples[currentSampleIdxRef.current].ptsSec <= mediaSec + 0.015
+          if (
+            (currentSampleIdxRef.current > 0 && drift < -0.5) ||
+            drift > 1.25
           ) {
-            decodeSampleAtIndex(currentSampleIdxRef.current);
-            currentSampleIdxRef.current += 1;
+            syncVideoOnlyToSeconds(mediaSec);
+          } else {
+            pausedMediaTimeRef.current = mediaSec;
+            emitTimeUpdate(mediaSec);
+
+            while (
+              currentSampleIdxRef.current < samples.length &&
+              samples[currentSampleIdxRef.current].ptsSec <= mediaSec + 0.015
+            ) {
+              decodeSampleAtIndex(currentSampleIdxRef.current);
+              currentSampleIdxRef.current += 1;
+            }
           }
 
           if (
@@ -1109,12 +1362,11 @@ export const LocalModeCanvasPlayer = forwardRef<
           ) {
             if (autoContinuousPlayRef.current) {
               seekToSeconds(0);
-              if (audioRef.current && audioRef.current.src) {
-                audioRef.current.currentTime = 0;
-                audioRef.current.play().catch(() => undefined);
+              if (audioRef.current && audioRef.current.getAttribute('src')) {
+                attemptAudioPlaySynced(0, loadSessionIdRef.current);
               }
             } else {
-              onPlayStateChangeRef.current(false);
+              pauseSynchronized();
               onEndedRef.current();
             }
           }
@@ -1125,14 +1377,36 @@ export const LocalModeCanvasPlayer = forwardRef<
 
       rafId = window.requestAnimationFrame(renderLoop);
       return () => window.cancelAnimationFrame(rafId);
-    }, [decodeSampleAtIndex, emitTimeUpdate, seekToSeconds]);
+    }, [
+      attemptAudioPlaySynced,
+      decodeSampleAtIndex,
+      emitTimeUpdate,
+      pauseSynchronized,
+      seekToSeconds,
+      syncVideoOnlyToSeconds,
+    ]);
 
     useImperativeHandle(
       ref,
       () => ({
         togglePlay: () => {
-          const next = !isPlayingRef.current;
-          onPlayStateChangeRef.current(next);
+          const audio = audioRef.current;
+          const justUnlockedAudio =
+            performance.now() - lastGestureAudioUnlockAtRef.current < 400;
+          const needsAudioStart =
+            audioAutoplayBlockedRef.current ||
+            Boolean(
+              isPlayingRef.current &&
+                audio &&
+                audio.getAttribute('src') &&
+                audio.paused &&
+                !audioFailedRef.current
+            );
+          if (!isPlayingRef.current || needsAudioStart || justUnlockedAudio) {
+            playSynchronizedFromGesture();
+          } else {
+            pauseSynchronized();
+          }
         },
         seekBy: (deltaSeconds: number) => {
           if (pendingInitialSeekRef.current !== null) {
@@ -1140,6 +1414,9 @@ export const LocalModeCanvasPlayer = forwardRef<
             setIsBufferingStream(false);
           }
           seekToSeconds(pausedMediaTimeRef.current + deltaSeconds);
+          if (isPlayingRef.current) {
+            playSynchronizedFromGesture();
+          }
         },
         toggleMute: () => {
           const next = !isMutedRef.current;
@@ -1148,13 +1425,18 @@ export const LocalModeCanvasPlayer = forwardRef<
         resync: () => {
           if (samplesRef.current.length > 0) {
             seekToSeconds(pausedMediaTimeRef.current);
-            onPlayStateChangeRef.current(true);
+            playSynchronizedFromGesture();
           } else {
             startVideoSession();
           }
         },
       }),
-      [seekToSeconds, startVideoSession]
+      [
+        pauseSynchronized,
+        playSynchronizedFromGesture,
+        seekToSeconds,
+        startVideoSession,
+      ]
     );
 
     return (
@@ -1167,10 +1449,22 @@ export const LocalModeCanvasPlayer = forwardRef<
           width={640}
           height={360}
           onClick={() => {
-            const next = !isPlayingRef.current;
-            onPlayStateChangeRef.current(next);
-            if (next && audioRef.current && audioRef.current.src) {
-              audioRef.current.play().catch(() => undefined);
+            const audio = audioRef.current;
+            const justUnlockedAudio =
+              performance.now() - lastGestureAudioUnlockAtRef.current < 400;
+            const needsAudioStart =
+              audioAutoplayBlockedRef.current ||
+              Boolean(
+                isPlayingRef.current &&
+                  audio &&
+                  audio.getAttribute('src') &&
+                  audio.paused &&
+                  !audioFailedRef.current
+              );
+            if (!isPlayingRef.current || needsAudioStart || justUnlockedAudio) {
+              playSynchronizedFromGesture();
+            } else {
+              pauseSynchronized();
             }
           }}
         />
@@ -1226,8 +1520,127 @@ export const LocalModeCanvasPlayer = forwardRef<
           </div>
         )}
 
-        {/* Pure HTML5 <audio> element for synchronized audio track in Drive mode */}
-        <audio ref={audioRef} preload="auto" style={{ display: 'none' }} />
+        {/* Pure HTML5 <audio> element as master clock for synchronized playback in Drive mode */}
+        <audio
+          ref={audioRef}
+          preload="auto"
+          style={{ display: 'none' }}
+          onLoadedMetadata={() => {
+            if (desiredAudioSeekRef.current !== null) {
+              const target = isPlayingRef.current
+                ? pausedMediaTimeRef.current
+                : desiredAudioSeekRef.current;
+              syncAudioCurrentTime(target, true);
+            }
+            if (
+              isPlayingRef.current &&
+              pendingInitialSeekRef.current === null &&
+              audioRef.current?.paused
+            ) {
+              attemptAudioPlaySynced(
+                pausedMediaTimeRef.current,
+                loadSessionIdRef.current
+              );
+            }
+          }}
+          onCanPlay={() => {
+            if (
+              isPlayingRef.current &&
+              pendingInitialSeekRef.current === null &&
+              audioRef.current?.paused &&
+              !audioAutoplayBlockedRef.current &&
+              !audioPlayInFlightRef.current
+            ) {
+              attemptAudioPlaySynced(
+                pausedMediaTimeRef.current,
+                loadSessionIdRef.current
+              );
+            }
+          }}
+          onSeeked={() => {
+            if (
+              isPlayingRef.current &&
+              pendingInitialSeekRef.current === null &&
+              audioRef.current?.paused &&
+              !audioAutoplayBlockedRef.current &&
+              !audioPlayInFlightRef.current
+            ) {
+              attemptAudioPlaySynced(
+                pausedMediaTimeRef.current,
+                loadSessionIdRef.current
+              );
+            }
+          }}
+          onPlaying={() => {
+            const audio = audioRef.current;
+            if (!audio) return;
+            audioAutoplayBlockedRef.current = false;
+            if (desiredAudioSeekRef.current !== null) {
+              syncAudioCurrentTime(pausedMediaTimeRef.current, true);
+              return;
+            }
+            clockStartRef.current =
+              performance.now() - audio.currentTime * 1000;
+            if (
+              samplesRef.current.length > 0 &&
+              pendingInitialSeekRef.current === null
+            ) {
+              const prevIdx = currentSampleIdxRef.current - 1;
+              const lastVideoPts =
+                prevIdx >= 0 && prevIdx < samplesRef.current.length
+                  ? samplesRef.current[prevIdx].ptsSec
+                  : 0;
+              if (Math.abs(audio.currentTime - lastVideoPts) > AV_MAX_DRIFT_SEC) {
+                syncVideoOnlyToSeconds(audio.currentTime);
+              }
+            }
+          }}
+          onPause={() => {
+            const audio = audioRef.current;
+            if (
+              !audio ||
+              !audio.getAttribute('src') ||
+              audio.ended ||
+              userInitiatedPauseRef.current ||
+              !isPlayingRef.current ||
+              pendingInitialSeekRef.current !== null
+            ) {
+              return;
+            }
+            const sessionId = loadSessionIdRef.current;
+            window.setTimeout(() => {
+              if (
+                sessionId === loadSessionIdRef.current &&
+                isPlayingRef.current &&
+                !userInitiatedPauseRef.current &&
+                audioRef.current?.paused
+              ) {
+                attemptAudioPlaySynced(pausedMediaTimeRef.current, sessionId);
+              }
+            }, 150);
+          }}
+          onError={() => {
+            const audio = audioRef.current;
+            if (!audio || !audio.getAttribute('src')) return;
+            const currentSrc = audio.getAttribute('src') || '';
+            const fallbackUrl = fallbackAudioUrlRef.current;
+            if (fallbackUrl && currentSrc !== fallbackUrl) {
+              activeAudioUrlRef.current = fallbackUrl;
+              desiredAudioSeekRef.current = pausedMediaTimeRef.current;
+              audio.src = fallbackUrl;
+              audio.muted = isMutedRef.current;
+              audio.load();
+              if (isPlayingRef.current) {
+                attemptAudioPlaySynced(
+                  pausedMediaTimeRef.current,
+                  loadSessionIdRef.current
+                );
+              }
+            } else {
+              audioFailedRef.current = true;
+            }
+          }}
+        />
       </div>
     );
   }
