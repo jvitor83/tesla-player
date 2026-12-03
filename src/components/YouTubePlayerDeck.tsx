@@ -8,8 +8,8 @@ import {
   RotateCw,
   Volume2,
   VolumeX,
-  Maximize2,
-  Minimize2,
+  Maximize,
+  Minimize,
   ListMusic,
   Heart,
   ExternalLink,
@@ -42,6 +42,8 @@ interface YouTubePlayerDeckProps {
   queue: YouTubeVideo[];
   currentQueueIndex: number;
   activePlaylistTitle?: string;
+  initialStartSeconds?: number;
+  resumeKey?: number;
   isViewportMaximized: boolean;
   isLiked: boolean;
   onToggleViewportMaximize: () => void;
@@ -49,6 +51,7 @@ interface YouTubePlayerDeckProps {
   onNextVideo: () => void;
   onPrevVideo: () => void;
   onToggleLike: (video: YouTubeVideo) => void;
+  onPlaybackProgress?: (currentTimeSec: number, durationSec: number) => void;
 }
 
 export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
@@ -56,6 +59,8 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
   queue,
   currentQueueIndex,
   activePlaylistTitle,
+  initialStartSeconds = 0,
+  resumeKey = 0,
   isViewportMaximized,
   isLiked,
   onToggleViewportMaximize,
@@ -63,6 +68,7 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
   onNextVideo,
   onPrevVideo,
   onToggleLike,
+  onPlaybackProgress,
 }) => {
   const canvasPlayerRef = useRef<CanvasPlayerHandle | null>(null);
   const compositorCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -102,8 +108,9 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
   const handlePlayerTimeUpdate = useCallback(
     (current: number, duration: number) => {
       setPlaybackTime({ current, duration });
+      onPlaybackProgress?.(current, duration);
     },
-    []
+    [onPlaybackProgress]
   );
 
   // Force video decoder resync at current timestamp
@@ -239,6 +246,8 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
           ref={canvasPlayerRef}
           videoId={currentVideo.id}
           videoTitle={currentVideo.title}
+          initialStartSeconds={initialStartSeconds}
+          resumeKey={resumeKey}
           isPlaying={isPlaying}
           isMuted={isMuted}
           autoContinuousPlay={autoContinuousPlay}
@@ -256,6 +265,25 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
           className="player-deck__compositor-canvas"
           aria-hidden="true"
         />
+
+        {/* Transparent YouTube-style Fullscreen / Maximize Icon Button */}
+        <button
+          id="btn-maximize-css-viewport"
+          type="button"
+          className="player-deck__stage-maximize-btn"
+          onClick={(e) => {
+            e.stopPropagation();
+            handleToggleViewportMaximize();
+          }}
+          aria-label={isViewportMaximized ? 'Reduzir vídeo' : 'Maximizar vídeo'}
+          title={isViewportMaximized ? 'Reduzir' : 'Maximizar'}
+        >
+          {isViewportMaximized ? (
+            <Minimize size={22} strokeWidth={2.2} />
+          ) : (
+            <Maximize size={22} strokeWidth={2.2} />
+          )}
+        </button>
       </div>
 
       {/* Compact Touch Controls Bar */}
@@ -341,23 +369,6 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
             title="Próximo Vídeo"
           >
             <SkipForward size={16} />
-          </button>
-
-          <button
-            id="btn-maximize-css-viewport"
-            type="button"
-            className={`touch-pill-btn touch-pill-btn--primary ${
-              isViewportMaximized ? 'touch-pill-btn--danger' : ''
-            }`}
-            onClick={handleToggleViewportMaximize}
-            title="Maximiza via CSS ocupando 100% da janela útil do navegador"
-          >
-            {isViewportMaximized ? (
-              <Minimize2 size={14} />
-            ) : (
-              <Maximize2 size={14} />
-            )}
-            <span>{isViewportMaximized ? 'Reduzir' : 'Maximizar'}</span>
           </button>
         </div>
 

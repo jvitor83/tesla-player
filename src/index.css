@@ -376,6 +376,35 @@ a {
   z-index: 4;
 }
 
+.player-deck__stage-maximize-btn {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 6;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.92);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.85));
+  transition: transform 140ms ease, color 140ms ease, opacity 140ms ease;
+}
+
+.player-deck__stage-maximize-btn:hover {
+  color: #ffffff;
+  transform: scale(1.1);
+}
+
+.player-deck__stage-maximize-btn:active {
+  transform: scale(0.95);
+}
+
 /* Player Transport Controls Bar (Compact) */
 .player-deck__controls-bar {
   display: flex;

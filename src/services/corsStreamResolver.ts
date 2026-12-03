@@ -288,6 +288,11 @@ interface PipedStreamItem {
   codec?: string;
   videoOnly?: boolean;
   itag?: number;
+  bitrate?: number;
+  audioTrackId?: string | null;
+  audioTrackName?: string | null;
+  audioTrackType?: string | null;
+  audioTrackLocale?: string | null;
 }
 
 interface PipedResponse {
@@ -298,6 +303,12 @@ interface PipedResponse {
   audioStreams?: PipedStreamItem[];
 }
 
+interface InvidiousAudioTrack {
+  displayName?: string;
+  id?: string;
+  audioIsDefault?: boolean;
+}
+
 interface InvidiousStreamItem {
   url?: string;
   itag?: string | number;
@@ -305,6 +316,8 @@ interface InvidiousStreamItem {
   container?: string;
   encoding?: string;
   qualityLabel?: string;
+  bitrate?: string | number;
+  audioTrack?: InvidiousAudioTrack;
 }
 
 interface InvidiousResponse {
@@ -312,6 +325,146 @@ interface InvidiousResponse {
   error?: string;
   formatStreams?: InvidiousStreamItem[];
   adaptiveFormats?: InvidiousStreamItem[];
+}
+
+function parseXtagsAcontFromUrl(rawUrl?: string): string {
+  if (!rawUrl) return '';
+  try {
+    const parsed = new URL(rawUrl, 'https://example.com');
+    const xtags = parsed.searchParams.get('xtags') || '';
+    for (const part of xtags.split(':')) {
+      if (part.startsWith('acont=')) {
+        return part.slice(6).trim().toLowerCase();
+      }
+    }
+  } catch {
+    // ignore malformed URL
+  }
+  return '';
+}
+
+function scoreOriginalAudioTrack(opts: {
+  url?: string;
+  trackId?: string | null;
+  trackName?: string | null;
+  trackType?: string | null;
+  isDefault?: boolean;
+}): number {
+  const acont = parseXtagsAcontFromUrl(opts.url);
+  if (acont === 'original') return 100;
+
+  const trackType = (opts.trackType || '').trim().toUpperCase();
+  if (trackType === 'ORIGINAL') return 100;
+
+  const trackId = (opts.trackId || '').trim().toLowerCase();
+  const trackName = (opts.trackName || '').trim().toLowerCase();
+  if (
+    trackId.endsWith('.4') ||
+    trackId.includes('.4.') ||
+    trackName.includes('original')
+  ) {
+    return 95;
+  }
+
+  const isNonOriginal =
+    acont === 'dubbed' ||
+    acont === 'dubbed-auto' ||
+    acont === 'descriptive' ||
+    acont === 'secondary' ||
+    trackType === 'DUBBED' ||
+    trackType === 'DUBBED_AUTO' ||
+    trackType === 'DESCRIPTIVE' ||
+    trackId.endsWith('.3') ||
+    trackId.endsWith('.10') ||
+    trackId.endsWith('.2') ||
+    trackName.includes('dubbed') ||
+    trackName.includes('dublado') ||
+    trackName.includes('descriptive') ||
+    trackName.includes('description');
+  if (isNonOriginal) return 10;
+
+  if (!trackId && !trackName && !trackType && !acont) {
+    return 80;
+  }
+
+  if (opts.isDefault) return 50;
+  return 30;
+}
+
+function pickBestOriginalPipedAudio(
+  streams: PipedStreamItem[]
+): PipedStreamItem | undefined {
+  const valid = streams.filter((a) => Boolean(a.url));
+  if (valid.length === 0) return undefined;
+  const mp4Audio = valid.filter(
+    (a) =>
+      a.itag === 140 ||
+      a.itag === 139 ||
+      Boolean(a.mimeType?.toLowerCase().includes('mp4'))
+  );
+  const candidates = mp4Audio.length > 0 ? mp4Audio : valid;
+  return [...candidates].sort((a, b) => {
+    const origDiff =
+      scoreOriginalAudioTrack({
+        url: b.url,
+        trackId: b.audioTrackId,
+        trackName: b.audioTrackName,
+        trackType: b.audioTrackType,
+      }) -
+      scoreOriginalAudioTrack({
+        url: a.url,
+        trackId: a.audioTrackId,
+        trackName: a.audioTrackName,
+        trackType: a.audioTrackType,
+      });
+    if (origDiff !== 0) return origDiff;
+    const rankA = a.itag === 140 ? 3 : a.itag === 139 ? 2 : 1;
+    const rankB = b.itag === 140 ? 3 : b.itag === 139 ? 2 : 1;
+    if (rankB !== rankA) return rankB - rankA;
+    return (b.bitrate || 0) - (a.bitrate || 0);
+  })[0];
+}
+
+function pickBestOriginalInvidiousAudio(
+  adaptiveFormats: InvidiousStreamItem[]
+): InvidiousStreamItem | undefined {
+  const mp4Audio = adaptiveFormats.filter(
+    (f) =>
+      Boolean(f.url) &&
+      (String(f.itag) === '140' ||
+        String(f.itag) === '139' ||
+        Boolean(f.type?.toLowerCase().includes('audio/mp4')))
+  );
+  const candidates =
+    mp4Audio.length > 0
+      ? mp4Audio
+      : adaptiveFormats.filter(
+          (f) => Boolean(f.url) && Boolean(f.type?.toLowerCase().includes('audio/'))
+        );
+  if (candidates.length === 0) return undefined;
+
+  return [...candidates].sort((a, b) => {
+    const origDiff =
+      scoreOriginalAudioTrack({
+        url: b.url,
+        trackId: b.audioTrack?.id,
+        trackName: b.audioTrack?.displayName,
+        isDefault: b.audioTrack?.audioIsDefault,
+      }) -
+      scoreOriginalAudioTrack({
+        url: a.url,
+        trackId: a.audioTrack?.id,
+        trackName: a.audioTrack?.displayName,
+        isDefault: a.audioTrack?.audioIsDefault,
+      });
+    if (origDiff !== 0) return origDiff;
+    const rankA =
+      String(a.itag) === '140' ? 3 : String(a.itag) === '139' ? 2 : 1;
+    const rankB =
+      String(b.itag) === '140' ? 3 : String(b.itag) === '139' ? 2 : 1;
+    if (rankB !== rankA) return rankB - rankA;
+    return Number(b.bitrate || 0) - Number(a.bitrate || 0);
+  })[0];
 }
 
 function withLocalCorsParam(rawUrl: string, instanceBaseUrl: string): string {
@@ -394,9 +547,7 @@ async function querySingleInstance(
           s.format?.toUpperCase().includes('MPEG_4')
       );
 
-    const bestAudio =
-      aStreams.find((a) => a.url && a.mimeType?.includes('mp4')) ||
-      aStreams[0];
+    const bestAudio = pickBestOriginalPipedAudio(aStreams);
 
     if (!mp4Stream?.url) {
       logs.push(`${instance.name}: Sem streams MP4 diretos disponíveis.`);
@@ -411,9 +562,13 @@ async function querySingleInstance(
       throw new Error(`Proxy HTTP ${probe.status}`);
     }
 
-    const resolvedAudioUrl = !mp4Stream.videoOnly
-      ? mp4Stream.url
-      : bestAudio?.url || mp4Stream.url;
+    const hasMultiAudioTracks = aStreams.some(
+      (a) => Boolean(a.audioTrackId || a.audioTrackType || a.audioTrackName)
+    );
+    const resolvedAudioUrl =
+      mp4Stream.videoOnly || (hasMultiAudioTracks && bestAudio?.url)
+        ? bestAudio?.url || mp4Stream.url
+        : mp4Stream.url;
 
     logs.push(
       `${instance.name}: Stream YouTube (${normalizedId}) ativo via CORS.`
@@ -460,11 +615,7 @@ async function querySingleInstance(
           f.type?.includes('video/mp4'))
     );
 
-    const audioCandidate = adaptiveFormats.find(
-      (f) =>
-        f.url &&
-        (f.type?.includes('audio/mp4') || f.type?.includes('audio/'))
-    );
+    const audioCandidate = pickBestOriginalInvidiousAudio(adaptiveFormats);
 
     if (!muxedMp4?.url) {
       logs.push(`${instance.name}: Sem formatStreams MP4 disponíveis.`);

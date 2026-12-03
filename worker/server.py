@@ -90,6 +90,88 @@ class ResolveError(Exception):
         self.code = code
 
 
+def parse_xtags_acont(url):
+    """Extrai o valor de `acont` (original, dubbed, dubbed-auto, descriptive) do parâmetro xtags da URL."""
+    if not url:
+        return ""
+    try:
+        xtags_vals = parse_qs(urlparse(url).query).get("xtags") or []
+        for raw in xtags_vals:
+            for part in raw.split(":"):
+                if part.startswith("acont="):
+                    return part[6:].strip().lower()
+    except Exception:
+        pass
+    return ""
+
+
+def original_audio_priority(fmt):
+    """Prioriza a faixa de áudio original em vídeos multi-idioma ou com auto-dublagem do YouTube."""
+    audio_track = fmt.get("audioTrack") if isinstance(fmt.get("audioTrack"), dict) else None
+    acont = parse_xtags_acont(fmt.get("url") or "")
+
+    if acont == "original":
+        return 100
+
+    track_id = str((audio_track or {}).get("id") or "").strip().lower()
+    display_name = str((audio_track or {}).get("displayName") or "").strip().lower()
+
+    if track_id.endswith(".4") or ".4." in track_id or "original" in display_name:
+        return 95
+
+    is_non_original = (
+        acont in ("dubbed", "dubbed-auto", "descriptive", "secondary")
+        or track_id.endswith(".3")
+        or track_id.endswith(".10")
+        or track_id.endswith(".2")
+        or "dubbed" in display_name
+        or "dublado" in display_name
+        or "descriptive" in display_name
+        or "description" in display_name
+    )
+    if is_non_original:
+        return 10
+
+    # Vídeo de faixa única (sem metadados multi-áudio) já é o áudio original
+    if audio_track is None and not acont:
+        return 80
+
+    if audio_track and audio_track.get("audioIsDefault"):
+        return 50
+
+    return 30
+
+
+def pick_best_original_audio(adaptive_formats):
+    """Seleciona o melhor stream de áudio MP4/AAC garantindo prioridade para o idioma original."""
+    mp4_audio = [
+        f
+        for f in adaptive_formats
+        if f.get("url")
+        and (
+            f.get("itag") in (140, 139)
+            or "audio/mp4" in (f.get("mimeType") or "").lower()
+        )
+    ]
+    candidates = mp4_audio
+    if not candidates:
+        candidates = [
+            f
+            for f in adaptive_formats
+            if f.get("url") and (f.get("mimeType") or "").lower().startswith("audio/")
+        ]
+    if not candidates:
+        return None
+
+    def audio_sort_key(fmt):
+        itag = fmt.get("itag")
+        itag_rank = 3 if itag == 140 else (2 if itag == 139 else 1)
+        bitrate = int(fmt.get("bitrate") or 0)
+        return (original_audio_priority(fmt), itag_rank, bitrate)
+
+    return max(candidates, key=audio_sort_key)
+
+
 def resolve_stream_for_video(video_id, origin):
     # 1. Obter watch page para extrair visitorData, cookies e signatureTimestamp
     watch_url = f"https://www.youtube.com/watch?v={video_id}"
@@ -182,10 +264,13 @@ def resolve_stream_for_video(video_id, origin):
     formats = streaming_data.get("formats") or []
     adaptive = streaming_data.get("adaptiveFormats") or []
 
-    # Priorizar itag 18 (MP4 360p muxed) ou outro formato muxed direto
-    target_video = next((f for f in formats if f.get("itag") == 18 and f.get("url")), None)
-    if not target_video:
-        target_video = next((f for f in formats if f.get("url")), None)
+    # Priorizar itag 18 (MP4 360p muxed) com áudio original, ou outro formato muxed direto
+    itag18_candidates = [f for f in formats if f.get("itag") == 18 and f.get("url")]
+    if itag18_candidates:
+        target_video = max(itag18_candidates, key=original_audio_priority)
+    else:
+        muxed_candidates = [f for f in formats if f.get("url")]
+        target_video = max(muxed_candidates, key=original_audio_priority) if muxed_candidates else None
 
     # Fallback para formatos adaptativos H.264
     if not target_video:
@@ -204,17 +289,8 @@ def resolve_stream_for_video(video_id, origin):
             None,
         )
 
-    # Formato de áudio (itag 140 = 128kbps AAC M4A, itag 139 = 48kbps AAC M4A)
-    target_audio = next((f for f in adaptive if f.get("itag") == 140 and f.get("url")), None)
-    if not target_audio:
-        target_audio = next((f for f in adaptive if f.get("itag") == 139 and f.get("url")), None)
-    if not target_audio:
-        target_audio = next(
-            (f for f in adaptive if f.get("url") and "audio/mp4" in (f.get("mimeType") or "")),
-            None,
-        )
-    if not target_audio:
-        target_audio = target_video
+    # Formato de áudio priorizando sempre a faixa ORIGINAL (itag 140 = 128kbps AAC M4A, itag 139 = 48kbps AAC M4A)
+    target_audio = pick_best_original_audio(adaptive) or target_video
 
     if not target_video or not target_video.get("url"):
         raise ResolveError("No playable stream URL found in YouTube InnerTube response")
@@ -222,6 +298,7 @@ def resolve_stream_for_video(video_id, origin):
     raw_mp4_url = target_video["url"]
     raw_audio_url = (target_audio or target_video).get("url") or raw_mp4_url
     title = (player_data.get("videoDetails") or {}).get("title") or f"YouTube ({video_id})"
+    audio_track_info = (target_audio or {}).get("audioTrack") if isinstance((target_audio or {}).get("audioTrack"), dict) else None
 
     return {
         "videoId": video_id,
@@ -230,6 +307,7 @@ def resolve_stream_for_video(video_id, origin):
         "rawMp4Url": raw_mp4_url,
         "audioUrl": sign_proxy_url(origin, raw_audio_url),
         "rawAudioUrl": raw_audio_url,
+        "audioTrack": (audio_track_info or {}).get("displayName") or "original",
         "codec": target_video.get("mimeType") or "H.264 / AAC",
         "source": "innertube-visionos",
     }

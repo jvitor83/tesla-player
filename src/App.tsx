@@ -43,10 +43,24 @@ const STORAGE_KEYS = {
   SAVED_ACCOUNTS: 'tesla_play_oauth_accounts_v1',
   WATCH_HISTORY: 'tesla_play_watch_history_v1',
   LIKED_VIDEOS: 'tesla_play_liked_videos_v1',
+  RESUME_STATE: 'tesla_play_resume_state_v1',
 };
 
 const TOKEN_RENEW_BUFFER_MS = 5 * 60_000; // Renew 5 minutes before 1h expiration
 const SILENT_RENEW_COOLDOWN_MS = 2 * 60_000;
+const RESUME_PERSIST_INTERVAL_MS = 3_000;
+const MAX_RESUME_QUEUE_ITEMS = 50;
+
+interface AccountResumeState {
+  video: YouTubeVideo;
+  queue: YouTubeVideo[];
+  queueIndex: number;
+  playlistTitle: string;
+  currentTimeSec: number;
+  updatedAt: number;
+}
+
+type AccountResumeMap = Record<string, AccountResumeState>;
 
 function accountMatches(a: GoogleUserProfile, b: GoogleUserProfile): boolean {
   if (a.sub && b.sub) return a.sub === b.sub;
@@ -56,12 +70,158 @@ function accountMatches(a: GoogleUserProfile, b: GoogleUserProfile): boolean {
   return a.name.toLowerCase() === b.name.toLowerCase();
 }
 
+function getAccountResumeKeys(profile: GoogleUserProfile | null): string[] {
+  if (!profile) return ['guest'];
+  const keys: string[] = [];
+  if (profile.sub) keys.push(`sub:${profile.sub}`);
+  if (profile.email) keys.push(`email:${profile.email.toLowerCase()}`);
+  if (profile.name) keys.push(`name:${profile.name.toLowerCase()}`);
+  return keys.length > 0 ? keys : ['guest'];
+}
+
 function normalizeLegacyVideoList(list: YouTubeVideo[]): YouTubeVideo[] {
   return list.map((item) => {
     const mappedId = LEGACY_VIDEO_ID_MAP[item.id] || item.id;
     const catalogMatch = DEFAULT_FEATURED_VIDEOS.find((v) => v.id === mappedId);
     return catalogMatch || { ...item, id: mappedId };
   });
+}
+
+function readResumeMap(): AccountResumeMap {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.RESUME_STATE);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as AccountResumeMap;
+    }
+  } catch {
+    // ignore malformed localStorage
+  }
+  return {};
+}
+
+function loadResumeStateForProfile(
+  profile: GoogleUserProfile | null
+): AccountResumeState | null {
+  const map = readResumeMap();
+  const keys = getAccountResumeKeys(profile);
+
+  for (const key of keys) {
+    const entry = map[key];
+    if (!entry || !entry.video || typeof entry.video.id !== 'string' || !entry.video.id) {
+      continue;
+    }
+
+    const [normalizedVideo] = normalizeLegacyVideoList([entry.video]);
+    const rawQueue =
+      Array.isArray(entry.queue) && entry.queue.length > 0
+        ? normalizeLegacyVideoList(entry.queue).filter((v) => Boolean(v?.id))
+        : [normalizedVideo];
+    const safeQueue = rawQueue.length > 0 ? rawQueue : [normalizedVideo];
+
+    let safeIndex =
+      typeof entry.queueIndex === 'number' && Number.isFinite(entry.queueIndex)
+        ? Math.max(0, Math.min(Math.floor(entry.queueIndex), safeQueue.length - 1))
+        : 0;
+    if (safeQueue[safeIndex]?.id !== normalizedVideo.id) {
+      const foundIdx = safeQueue.findIndex((v) => v.id === normalizedVideo.id);
+      if (foundIdx >= 0) {
+        safeIndex = foundIdx;
+      } else {
+        safeQueue.unshift(normalizedVideo);
+        safeIndex = 0;
+      }
+    }
+
+    const safeTime =
+      typeof entry.currentTimeSec === 'number' &&
+      Number.isFinite(entry.currentTimeSec)
+        ? Math.max(0, Math.floor(entry.currentTimeSec))
+        : 0;
+
+    return {
+      video: normalizedVideo,
+      queue: safeQueue,
+      queueIndex: safeIndex,
+      playlistTitle:
+        typeof entry.playlistTitle === 'string' && entry.playlistTitle.trim()
+          ? entry.playlistTitle
+          : 'Última Reprodução',
+      currentTimeSec: safeTime,
+      updatedAt:
+        typeof entry.updatedAt === 'number' && Number.isFinite(entry.updatedAt)
+          ? entry.updatedAt
+          : 0,
+    };
+  }
+
+  return null;
+}
+
+function saveResumeStateForProfile(
+  profile: GoogleUserProfile | null,
+  state: AccountResumeState
+): void {
+  if (!state.video?.id) return;
+  const keys = getAccountResumeKeys(profile);
+  const primaryKey = keys[0];
+
+  let trimmedQueue = state.queue.length > 0 ? state.queue : [state.video];
+  let trimmedIndex = Math.max(
+    0,
+    Math.min(state.queueIndex, trimmedQueue.length - 1)
+  );
+  if (trimmedQueue.length > MAX_RESUME_QUEUE_ITEMS) {
+    const half = Math.floor(MAX_RESUME_QUEUE_ITEMS / 2);
+    let start = Math.max(0, trimmedIndex - half);
+    if (start + MAX_RESUME_QUEUE_ITEMS > trimmedQueue.length) {
+      start = trimmedQueue.length - MAX_RESUME_QUEUE_ITEMS;
+    }
+    trimmedQueue = trimmedQueue.slice(start, start + MAX_RESUME_QUEUE_ITEMS);
+    trimmedIndex = trimmedIndex - start;
+  }
+
+  const sanitized: AccountResumeState = {
+    video: state.video,
+    queue: trimmedQueue,
+    queueIndex: trimmedIndex,
+    playlistTitle: state.playlistTitle || 'Última Reprodução',
+    currentTimeSec: Math.max(0, Math.floor(state.currentTimeSec || 0)),
+    updatedAt: state.updatedAt || Date.now(),
+  };
+
+  try {
+    const map = readResumeMap();
+    for (const fallbackKey of keys.slice(1)) {
+      if (fallbackKey !== primaryKey && fallbackKey in map) {
+        delete map[fallbackKey];
+      }
+    }
+    map[primaryKey] = sanitized;
+    localStorage.setItem(STORAGE_KEYS.RESUME_STATE, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function removeResumeStateForProfile(profile: GoogleUserProfile): void {
+  try {
+    const map = readResumeMap();
+    const keys = getAccountResumeKeys(profile);
+    let changed = false;
+    for (const key of keys) {
+      if (key in map) {
+        delete map[key];
+        changed = true;
+      }
+    }
+    if (changed) {
+      localStorage.setItem(STORAGE_KEYS.RESUME_STATE, JSON.stringify(map));
+    }
+  } catch {
+    // ignore
+  }
 }
 
 export function App() {
@@ -186,18 +346,190 @@ export function App() {
     DEFAULT_SUBSCRIPTIONS
   );
 
-  // Player & Queue State
-  const [queue, setQueue] = useState<YouTubeVideo[]>(
-    DEFAULT_PLAYLISTS[0].items || DEFAULT_FEATURED_VIDEOS
+  // Player & Queue State (restored from per-account localStorage resume state when available)
+  const [initialResume] = useState<AccountResumeState | null>(() =>
+    loadResumeStateForProfile(userProfile)
   );
-  const [currentQueueIndex, setCurrentQueueIndex] = useState<number>(0);
+  const defaultQueue = DEFAULT_PLAYLISTS[0].items || DEFAULT_FEATURED_VIDEOS;
+  const defaultVideo = defaultQueue[0] || DEFAULT_FEATURED_VIDEOS[0];
+  const [queue, setQueue] = useState<YouTubeVideo[]>(
+    initialResume?.queue || defaultQueue
+  );
+  const [currentQueueIndex, setCurrentQueueIndex] = useState<number>(
+    initialResume?.queueIndex ?? 0
+  );
   const [currentVideo, setCurrentVideo] = useState<YouTubeVideo>(
-    (DEFAULT_PLAYLISTS[0].items && DEFAULT_PLAYLISTS[0].items[0]) ||
-      DEFAULT_FEATURED_VIDEOS[0]
+    initialResume?.video || defaultVideo
   );
   const [activePlaylistTitle, setActivePlaylistTitle] = useState<string>(
-    DEFAULT_PLAYLISTS[0].title
+    initialResume?.playlistTitle || DEFAULT_PLAYLISTS[0].title
   );
+  const [resumeStartSeconds, setResumeStartSeconds] = useState<number>(
+    initialResume?.currentTimeSec ?? 0
+  );
+  const [resumeKey, setResumeKey] = useState<number>(0);
+
+  // Refs for per-account playback resume persistence
+  const hasRestoredResumeRef = useRef<boolean>(Boolean(initialResume));
+  const activeProfileRef = useRef<GoogleUserProfile | null>(userProfile);
+  const latestPlaybackRef = useRef<{
+    video: YouTubeVideo;
+    queue: YouTubeVideo[];
+    queueIndex: number;
+    playlistTitle: string;
+    currentTimeSec: number;
+    durationSec: number;
+    dirty: boolean;
+  }>({
+    video: initialResume?.video || defaultVideo,
+    queue: initialResume?.queue || defaultQueue,
+    queueIndex: initialResume?.queueIndex ?? 0,
+    playlistTitle: initialResume?.playlistTitle || DEFAULT_PLAYLISTS[0].title,
+    currentTimeSec: initialResume?.currentTimeSec ?? 0,
+    durationSec: 0,
+    dirty: false,
+  });
+  const lastResumePersistAtRef = useRef<number>(0);
+
+  useEffect(() => {
+    activeProfileRef.current = userProfile;
+  }, [userProfile]);
+
+  const persistResumeSnapshot = useCallback(
+    (
+      profile: GoogleUserProfile | null,
+      snapshot: {
+        video: YouTubeVideo;
+        queue: YouTubeVideo[];
+        queueIndex: number;
+        playlistTitle: string;
+        currentTimeSec: number;
+        durationSec: number;
+      }
+    ) => {
+      const effectiveTime =
+        snapshot.durationSec > 10 &&
+        snapshot.currentTimeSec >= snapshot.durationSec - 4
+          ? 0
+          : Math.max(0, Math.floor(snapshot.currentTimeSec || 0));
+      saveResumeStateForProfile(profile, {
+        video: snapshot.video,
+        queue: snapshot.queue,
+        queueIndex: snapshot.queueIndex,
+        playlistTitle: snapshot.playlistTitle,
+        currentTimeSec: effectiveTime,
+        updatedAt: Date.now(),
+      });
+      lastResumePersistAtRef.current = Date.now();
+      latestPlaybackRef.current.dirty = false;
+    },
+    []
+  );
+
+  const flushActiveAccountResume = useCallback(() => {
+    if (!latestPlaybackRef.current.dirty) return;
+    persistResumeSnapshot(activeProfileRef.current, latestPlaybackRef.current);
+  }, [persistResumeSnapshot]);
+
+  const restorePlaybackForProfile = useCallback(
+    (profile: GoogleUserProfile | null): boolean => {
+      const saved = loadResumeStateForProfile(profile);
+      if (saved) {
+        setQueue(saved.queue);
+        setCurrentQueueIndex(saved.queueIndex);
+        setCurrentVideo(saved.video);
+        setActivePlaylistTitle(saved.playlistTitle);
+        setResumeStartSeconds(saved.currentTimeSec);
+        setResumeKey((k) => k + 1);
+        hasRestoredResumeRef.current = true;
+        latestPlaybackRef.current = {
+          video: saved.video,
+          queue: saved.queue,
+          queueIndex: saved.queueIndex,
+          playlistTitle: saved.playlistTitle,
+          currentTimeSec: saved.currentTimeSec,
+          durationSec: 0,
+          dirty: false,
+        };
+        return true;
+      }
+      setResumeStartSeconds(0);
+      hasRestoredResumeRef.current = false;
+      return false;
+    },
+    []
+  );
+
+  const resetPlaybackToDefaultCatalog = useCallback(() => {
+    const fallbackQueue = DEFAULT_PLAYLISTS[0].items || DEFAULT_FEATURED_VIDEOS;
+    const fallbackVideo = fallbackQueue[0] || DEFAULT_FEATURED_VIDEOS[0];
+    setQueue(fallbackQueue);
+    setCurrentQueueIndex(0);
+    setCurrentVideo(fallbackVideo);
+    setActivePlaylistTitle(DEFAULT_PLAYLISTS[0].title);
+    setResumeStartSeconds(0);
+    setResumeKey((k) => k + 1);
+    hasRestoredResumeRef.current = false;
+    latestPlaybackRef.current = {
+      video: fallbackVideo,
+      queue: fallbackQueue,
+      queueIndex: 0,
+      playlistTitle: DEFAULT_PLAYLISTS[0].title,
+      currentTimeSec: 0,
+      durationSec: 0,
+      dirty: false,
+    };
+  }, []);
+
+  // Persist active account playback progress (throttled every ~3s, immediately when reaching end)
+  const handlePlaybackProgress = useCallback(
+    (currentTimeSec: number, durationSec: number) => {
+      // Ignore reset/loading ticks before stream duration is known so we never clobber a saved timestamp
+      if (durationSec <= 0) return;
+
+      const reachedEnd =
+        durationSec > 10 && currentTimeSec >= durationSec - 4;
+      const effectiveTime = reachedEnd
+        ? 0
+        : Math.max(0, Math.floor(currentTimeSec));
+
+      latestPlaybackRef.current.currentTimeSec = effectiveTime;
+      latestPlaybackRef.current.durationSec = durationSec;
+      latestPlaybackRef.current.dirty = true;
+
+      const now = Date.now();
+      if (
+        reachedEnd ||
+        now - lastResumePersistAtRef.current >= RESUME_PERSIST_INTERVAL_MS
+      ) {
+        persistResumeSnapshot(
+          activeProfileRef.current,
+          latestPlaybackRef.current
+        );
+      }
+    },
+    [persistResumeSnapshot]
+  );
+
+  // Flush exact playback timestamp on page unload, sleep, or tab hide (important for Tesla browser)
+  useEffect(() => {
+    const handleFlush = () => {
+      flushActiveAccountResume();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushActiveAccountResume();
+      }
+    };
+    window.addEventListener('beforeunload', handleFlush);
+    window.addEventListener('pagehide', handleFlush);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('beforeunload', handleFlush);
+      window.removeEventListener('pagehide', handleFlush);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [flushActiveAccountResume]);
 
   // API Loading & Status Feedback
   const [isLoadingApi, setIsLoadingApi] = useState<boolean>(false);
@@ -231,18 +563,78 @@ export function App() {
       customQueue?: YouTubeVideo[],
       playlistTitle?: string
     ) => {
+      const nextQueue =
+        customQueue && customQueue.length > 0 ? customQueue : queue;
+      const foundIdx = nextQueue.findIndex((item) => item.id === video.id);
+      const nextIndex =
+        customQueue && customQueue.length > 0
+          ? foundIdx >= 0
+            ? foundIdx
+            : 0
+          : foundIdx >= 0
+          ? foundIdx
+          : currentQueueIndex;
+      const nextTitle = playlistTitle || activePlaylistTitle;
+
+      setResumeStartSeconds(0);
       setCurrentVideo(video);
       pushToWatchHistory(video);
       if (customQueue && customQueue.length > 0) {
         setQueue(customQueue);
-        const idx = customQueue.findIndex((item) => item.id === video.id);
-        setCurrentQueueIndex(idx >= 0 ? idx : 0);
+        setCurrentQueueIndex(nextIndex);
       }
       if (playlistTitle) {
         setActivePlaylistTitle(playlistTitle);
       }
+
+      hasRestoredResumeRef.current = true;
+      latestPlaybackRef.current = {
+        video,
+        queue: nextQueue,
+        queueIndex: nextIndex,
+        playlistTitle: nextTitle,
+        currentTimeSec: 0,
+        durationSec: 0,
+        dirty: true,
+      };
+      persistResumeSnapshot(
+        activeProfileRef.current,
+        latestPlaybackRef.current
+      );
     },
-    [pushToWatchHistory]
+    [
+      activePlaylistTitle,
+      currentQueueIndex,
+      persistResumeSnapshot,
+      pushToWatchHistory,
+      queue,
+    ]
+  );
+
+  // Select a specific video from the active playlist queue drawer
+  const handleSelectQueueVideo = useCallback(
+    (video: YouTubeVideo, index: number) => {
+      setResumeStartSeconds(0);
+      setCurrentQueueIndex(index);
+      setCurrentVideo(video);
+      pushToWatchHistory(video);
+
+      hasRestoredResumeRef.current = true;
+      latestPlaybackRef.current = {
+        video,
+        queue,
+        queueIndex: index,
+        playlistTitle: activePlaylistTitle,
+        currentTimeSec: 0,
+        durationSec: 0,
+        dirty: true,
+      };
+      persistResumeSnapshot(
+        activeProfileRef.current,
+        latestPlaybackRef.current
+      );
+    },
+    [activePlaylistTitle, persistResumeSnapshot, pushToWatchHistory, queue]
   );
 
   // Next / Prev in Continuous Playlist Queue
@@ -251,22 +643,66 @@ export function App() {
     const nextIdx = (currentQueueIndex + 1) % queue.length;
     const nextVid = queue[nextIdx];
     if (nextVid) {
+      setResumeStartSeconds(0);
       setCurrentQueueIndex(nextIdx);
       setCurrentVideo(nextVid);
       pushToWatchHistory(nextVid);
+
+      hasRestoredResumeRef.current = true;
+      latestPlaybackRef.current = {
+        video: nextVid,
+        queue,
+        queueIndex: nextIdx,
+        playlistTitle: activePlaylistTitle,
+        currentTimeSec: 0,
+        durationSec: 0,
+        dirty: true,
+      };
+      persistResumeSnapshot(
+        activeProfileRef.current,
+        latestPlaybackRef.current
+      );
     }
-  }, [queue, currentQueueIndex, pushToWatchHistory]);
+  }, [
+    activePlaylistTitle,
+    currentQueueIndex,
+    persistResumeSnapshot,
+    pushToWatchHistory,
+    queue,
+  ]);
 
   const handlePrevVideo = useCallback(() => {
     if (queue.length === 0) return;
     const prevIdx = (currentQueueIndex - 1 + queue.length) % queue.length;
     const prevVid = queue[prevIdx];
     if (prevVid) {
+      setResumeStartSeconds(0);
       setCurrentQueueIndex(prevIdx);
       setCurrentVideo(prevVid);
       pushToWatchHistory(prevVid);
+
+      hasRestoredResumeRef.current = true;
+      latestPlaybackRef.current = {
+        video: prevVid,
+        queue,
+        queueIndex: prevIdx,
+        playlistTitle: activePlaylistTitle,
+        currentTimeSec: 0,
+        durationSec: 0,
+        dirty: true,
+      };
+      persistResumeSnapshot(
+        activeProfileRef.current,
+        latestPlaybackRef.current
+      );
     }
-  }, [queue, currentQueueIndex, pushToWatchHistory]);
+  }, [
+    activePlaylistTitle,
+    currentQueueIndex,
+    persistResumeSnapshot,
+    pushToWatchHistory,
+    queue,
+  ]);
 
   // Toggle Like in Library
   const handleToggleLike = useCallback((video: YouTubeVideo) => {
@@ -281,130 +717,175 @@ export function App() {
   }, []);
 
   // Synchronize playlists.list, videos.list (myRating=like), subscriptions.list and Home subscription feed via YouTube Data API v3
-  const syncYoutubeAccountData = useCallback(async (accessToken: string) => {
-    setIsLoadingApi(true);
-    setApiStatusBanner(
-      'Sincronizando feed de inscrições, playlists e vídeos com Gostei via YouTube Data API v3...'
-    );
-    try {
-      const [userPlaylists, userLiked, userSubs] = await Promise.allSettled([
-        fetchUserPlaylists(accessToken),
-        fetchLikedVideos(accessToken),
-        fetchUserSubscriptions(accessToken),
-      ]);
-
-      const allUnauthorized = [userPlaylists, userLiked, userSubs].every(
-        (r) =>
-          r.status === 'rejected' &&
-          String(r.reason instanceof Error ? r.reason.message : r.reason).includes(
-            '(401)'
-          )
+  const syncYoutubeAccountData = useCallback(
+    async (
+      accessToken: string,
+      options?: { preserveActivePlayback?: boolean }
+    ) => {
+      setIsLoadingApi(true);
+      setApiStatusBanner(
+        'Sincronizando feed de inscrições, playlists e vídeos com Gostei via YouTube Data API v3...'
       );
-      if (allUnauthorized) {
-        hasSyncedAccountRef.current = false;
-        setUserProfile((prev) =>
-          prev ? { ...prev, accessToken: '', expiresAt: 0 } : null
+      try {
+        const [userPlaylists, userLiked, userSubs] = await Promise.allSettled([
+          fetchUserPlaylists(accessToken),
+          fetchLikedVideos(accessToken),
+          fetchUserSubscriptions(accessToken),
+        ]);
+
+        const allUnauthorized = [userPlaylists, userLiked, userSubs].every(
+          (r) =>
+            r.status === 'rejected' &&
+            String(
+              r.reason instanceof Error ? r.reason.message : r.reason
+            ).includes('(401)')
         );
-        setApiStatusBanner(
-          'Token expirado. Renovando autenticação automaticamente...'
-        );
-        return;
-      }
+        if (allUnauthorized) {
+          hasSyncedAccountRef.current = false;
+          setUserProfile((prev) =>
+            prev ? { ...prev, accessToken: '', expiresAt: 0 } : null
+          );
+          setApiStatusBanner(
+            'Token expirado. Renovando autenticação automaticamente...'
+          );
+          return;
+        }
 
-      // Start building chronological subscription feed immediately in parallel with playlist hydration
-      const feedPromise: Promise<YouTubeVideo[]> =
-        userSubs.status === 'fulfilled' && userSubs.value.length > 0
-          ? fetchSubscriptionFeed(userSubs.value, accessToken).catch(() => [])
-          : Promise.resolve([]);
+        // Start building chronological subscription feed immediately in parallel with playlist hydration
+        const feedPromise: Promise<YouTubeVideo[]> =
+          userSubs.status === 'fulfilled' && userSubs.value.length > 0
+            ? fetchSubscriptionFeed(userSubs.value, accessToken).catch(() => [])
+            : Promise.resolve([]);
 
-      if (userSubs.status === 'fulfilled' && userSubs.value.length > 0) {
-        setSubscriptions(userSubs.value);
-      }
+        if (userSubs.status === 'fulfilled' && userSubs.value.length > 0) {
+          setSubscriptions(userSubs.value);
+        }
 
-      let loadedPlayerQueue = false;
-      let fallbackHomeVideos: YouTubeVideo[] = [];
+        const shouldPreservePlayback =
+          Boolean(options?.preserveActivePlayback) ||
+          hasRestoredResumeRef.current;
+        let loadedPlayerQueue = shouldPreservePlayback;
+        let fallbackHomeVideos: YouTubeVideo[] = [];
 
-      if (
-        userPlaylists.status === 'fulfilled' &&
-        userPlaylists.value.length > 0
-      ) {
-        let activePl = userPlaylists.value[0];
-        for (const pl of userPlaylists.value.slice(0, 4)) {
-          try {
-            const items = await fetchPlaylistItems(pl.id, accessToken);
-            pl.items = items;
-            if (
-              items.length > 0 &&
-              (!activePl.items || activePl.items.length === 0)
-            ) {
-              activePl = pl;
+        if (
+          userPlaylists.status === 'fulfilled' &&
+          userPlaylists.value.length > 0
+        ) {
+          let activePl = userPlaylists.value[0];
+          for (const pl of userPlaylists.value.slice(0, 4)) {
+            try {
+              const items = await fetchPlaylistItems(pl.id, accessToken);
+              pl.items = items;
+              if (
+                items.length > 0 &&
+                (!activePl.items || activePl.items.length === 0)
+              ) {
+                activePl = pl;
+              }
+            } catch {
+              // ignore individual playlist error
             }
-          } catch {
-            // ignore individual playlist error
+          }
+          setPlaylists([...userPlaylists.value, ...DEFAULT_PLAYLISTS]);
+          setSelectedPlaylist(activePl);
+          if (activePl.items && activePl.items.length > 0) {
+            fallbackHomeVideos = activePl.items;
+            if (!loadedPlayerQueue && !hasRestoredResumeRef.current) {
+              setResumeStartSeconds(0);
+              setQueue(activePl.items);
+              setCurrentQueueIndex(0);
+              setCurrentVideo(activePl.items[0]);
+              setActivePlaylistTitle(activePl.title);
+              latestPlaybackRef.current = {
+                video: activePl.items[0],
+                queue: activePl.items,
+                queueIndex: 0,
+                playlistTitle: activePl.title,
+                currentTimeSec: 0,
+                durationSec: 0,
+                dirty: false,
+              };
+              loadedPlayerQueue = true;
+            }
           }
         }
-        setPlaylists([...userPlaylists.value, ...DEFAULT_PLAYLISTS]);
-        setSelectedPlaylist(activePl);
-        if (activePl.items && activePl.items.length > 0) {
-          fallbackHomeVideos = activePl.items;
-          setQueue(activePl.items);
-          setCurrentQueueIndex(0);
-          setCurrentVideo(activePl.items[0]);
-          setActivePlaylistTitle(activePl.title);
-          loadedPlayerQueue = true;
-        }
-      }
 
-      if (userLiked.status === 'fulfilled' && userLiked.value.length > 0) {
-        setLikedVideos(userLiked.value);
-        if (fallbackHomeVideos.length === 0) {
-          fallbackHomeVideos = userLiked.value;
+        if (userLiked.status === 'fulfilled' && userLiked.value.length > 0) {
+          setLikedVideos(userLiked.value);
+          if (fallbackHomeVideos.length === 0) {
+            fallbackHomeVideos = userLiked.value;
+          }
+          if (!loadedPlayerQueue && !hasRestoredResumeRef.current) {
+            setResumeStartSeconds(0);
+            setQueue(userLiked.value);
+            setCurrentQueueIndex(0);
+            setCurrentVideo(userLiked.value[0]);
+            setActivePlaylistTitle('Vídeos com Gostei');
+            latestPlaybackRef.current = {
+              video: userLiked.value[0],
+              queue: userLiked.value,
+              queueIndex: 0,
+              playlistTitle: 'Vídeos com Gostei',
+              currentTimeSec: 0,
+              durationSec: 0,
+              dirty: false,
+            };
+            loadedPlayerQueue = true;
+          }
         }
-        if (!loadedPlayerQueue) {
-          setQueue(userLiked.value);
-          setCurrentQueueIndex(0);
-          setCurrentVideo(userLiked.value[0]);
-          setActivePlaylistTitle('Vídeos com Gostei');
-          loadedPlayerQueue = true;
-        }
-      }
 
-      const feedVideos = await feedPromise;
-      setTrendingVideos([]);
-      setHomeFeedMode('feed');
-      if (feedVideos.length > 0) {
-        setSubscriptionFeed(feedVideos);
-        setVideos(feedVideos);
-        if (!loadedPlayerQueue) {
-          setQueue(feedVideos);
-          setCurrentQueueIndex(0);
-          setCurrentVideo(feedVideos[0]);
-          setActivePlaylistTitle('Feed de Inscrições');
+        const feedVideos = await feedPromise;
+        setTrendingVideos([]);
+        setHomeFeedMode('feed');
+        if (feedVideos.length > 0) {
+          setSubscriptionFeed(feedVideos);
+          setVideos(feedVideos);
+          if (!loadedPlayerQueue && !hasRestoredResumeRef.current) {
+            setResumeStartSeconds(0);
+            setQueue(feedVideos);
+            setCurrentQueueIndex(0);
+            setCurrentVideo(feedVideos[0]);
+            setActivePlaylistTitle('Feed de Inscrições');
+            latestPlaybackRef.current = {
+              video: feedVideos[0],
+              queue: feedVideos,
+              queueIndex: 0,
+              playlistTitle: 'Feed de Inscrições',
+              currentTimeSec: 0,
+              durationSec: 0,
+              dirty: false,
+            };
+          }
+        } else if (fallbackHomeVideos.length > 0) {
+          setVideos(fallbackHomeVideos);
         }
-      } else if (fallbackHomeVideos.length > 0) {
-        setVideos(fallbackHomeVideos);
-      }
 
-      hasSyncedAccountRef.current = true;
-      setApiStatusBanner(
-        feedVideos.length > 0
-          ? `Conta sincronizada: ${feedVideos.length} vídeos recentes das suas inscrições no Início.`
-          : 'Conta Google sincronizada com sucesso via YouTube Data API v3 (escopo youtube.readonly).'
-      );
-      setTimeout(() => setApiStatusBanner(null), 5000);
-    } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : 'Falha ao consultar YouTube Data API v3';
-      setApiStatusBanner(msg);
-    } finally {
-      setIsLoadingApi(false);
-    }
-  }, []);
+        hasSyncedAccountRef.current = true;
+        setApiStatusBanner(
+          feedVideos.length > 0
+            ? `Conta sincronizada: ${feedVideos.length} vídeos recentes das suas inscrições no Início.`
+            : 'Conta Google sincronizada com sucesso via YouTube Data API v3 (escopo youtube.readonly).'
+        );
+        setTimeout(() => setApiStatusBanner(null), 5000);
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Falha ao consultar YouTube Data API v3';
+        setApiStatusBanner(msg);
+      } finally {
+        setIsLoadingApi(false);
+      }
+    },
+    []
+  );
 
   // Automatically sync user playlists on initial mount if a valid OAuth token is present
   useEffect(() => {
     if (userProfile?.accessToken && userProfile.expiresAt > Date.now()) {
-      syncYoutubeAccountData(userProfile.accessToken);
+      syncYoutubeAccountData(userProfile.accessToken, {
+        preserveActivePlayback: hasRestoredResumeRef.current,
+      });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -515,6 +996,20 @@ export function App() {
               return;
             }
 
+            const prevProfile = activeProfileRef.current;
+            const isSameAccount = Boolean(
+              prevProfile && accountMatches(prevProfile, profile)
+            );
+
+            let preserveActivePlayback = hasRestoredResumeRef.current;
+            if (!isSameAccount) {
+              flushActiveAccountResume();
+              activeProfileRef.current = profile;
+              preserveActivePlayback = restorePlaybackForProfile(profile);
+            } else {
+              activeProfileRef.current = profile;
+            }
+
             upsertSavedAccount(profile);
             setUserProfile(profile);
             localStorage.setItem(
@@ -525,7 +1020,9 @@ export function App() {
               setActiveModule('youtube');
             }
             if (options.syncAfter !== false) {
-              await syncYoutubeAccountData(response.access_token);
+              await syncYoutubeAccountData(response.access_token, {
+                preserveActivePlayback,
+              });
             }
           },
           error_callback: (err) => {
@@ -561,7 +1058,13 @@ export function App() {
         Boolean(options.allowInteractiveFallback)
       );
     },
-    [cloudConfig.googleClientId, syncYoutubeAccountData, upsertSavedAccount]
+    [
+      cloudConfig.googleClientId,
+      flushActiveAccountResume,
+      restorePlaybackForProfile,
+      syncYoutubeAccountData,
+      upsertSavedAccount,
+    ]
   );
 
   // Proactive automatic token renewal for the currently selected account:
@@ -663,28 +1166,39 @@ export function App() {
 
   // Trigger Google Identity Services OAuth 2.0 Login / Add Account
   const handleTriggerGoogleLogin = useCallback(() => {
+    flushActiveAccountResume();
     hasSyncedAccountRef.current = false;
     pendingGestureRenewRef.current = null;
     silentRenewBlockedUntilRef.current = 0;
     requestGoogleAccessToken({ prompt: 'select_account', syncAfter: true });
-  }, [requestGoogleAccessToken]);
+  }, [flushActiveAccountResume, requestGoogleAccessToken]);
 
   const handleAddAccount = useCallback(() => {
+    flushActiveAccountResume();
     hasSyncedAccountRef.current = false;
     pendingGestureRenewRef.current = null;
     silentRenewBlockedUntilRef.current = 0;
     requestGoogleAccessToken({ prompt: 'select_account', syncAfter: true });
-  }, [requestGoogleAccessToken]);
+  }, [flushActiveAccountResume, requestGoogleAccessToken]);
 
   // Switch to a persisted account (instant if token still valid, otherwise re-auth with hint)
   const handleSwitchAccount = useCallback(
     (account: GoogleUserProfile) => {
+      const isSameAccount = Boolean(
+        userProfile && accountMatches(userProfile, account)
+      );
+      flushActiveAccountResume();
       authEpochRef.current += 1;
       hasSyncedAccountRef.current = false;
       pendingGestureRenewRef.current = null;
       silentRenewBlockedUntilRef.current = 0;
 
       if (account.accessToken && account.expiresAt > Date.now() + 30_000) {
+        activeProfileRef.current = account;
+        const preserveActivePlayback = isSameAccount
+          ? true
+          : restorePlaybackForProfile(account);
+
         upsertSavedAccount(account);
         setUserProfile(account);
         localStorage.setItem(
@@ -692,7 +1206,9 @@ export function App() {
           JSON.stringify(account)
         );
         setActiveModule('youtube');
-        syncYoutubeAccountData(account.accessToken);
+        syncYoutubeAccountData(account.accessToken, {
+          preserveActivePlayback,
+        });
         return;
       }
 
@@ -711,14 +1227,23 @@ export function App() {
         requestGoogleAccessToken({ prompt: 'select_account', syncAfter: true });
       }
     },
-    [requestGoogleAccessToken, syncYoutubeAccountData, upsertSavedAccount]
+    [
+      flushActiveAccountResume,
+      requestGoogleAccessToken,
+      restorePlaybackForProfile,
+      syncYoutubeAccountData,
+      upsertSavedAccount,
+      userProfile,
+    ]
   );
 
   // Sync active account (auto-renews first if token expired or near expiry)
   const handleSyncUserData = useCallback(() => {
     if (!userProfile) return;
     if (userProfile.accessToken && userProfile.expiresAt > Date.now() + 60_000) {
-      syncYoutubeAccountData(userProfile.accessToken);
+      syncYoutubeAccountData(userProfile.accessToken, {
+        preserveActivePlayback: true,
+      });
       return;
     }
     pendingGestureRenewRef.current = null;
@@ -735,6 +1260,7 @@ export function App() {
 
   // Logout active session (keeps account saved in vehicle list for quick reconnection)
   const handleLogoutGoogle = useCallback(() => {
+    flushActiveAccountResume();
     authEpochRef.current += 1;
     hasSyncedAccountRef.current = false;
     pendingGestureRenewRef.current = null;
@@ -756,6 +1282,7 @@ export function App() {
         return updated;
       });
     }
+    activeProfileRef.current = null;
     setUserProfile(null);
     localStorage.removeItem(STORAGE_KEYS.USER_PROFILE);
     setSubscriptionFeed([]);
@@ -764,12 +1291,21 @@ export function App() {
     setVideos(DEFAULT_FEATURED_VIDEOS);
     setPlaylists(DEFAULT_PLAYLISTS);
     setSubscriptions(DEFAULT_SUBSCRIPTIONS);
+    if (!restorePlaybackForProfile(null)) {
+      resetPlaybackToDefaultCatalog();
+    }
     setApiStatusBanner('Sessão encerrada. Suas contas continuam salvas no seletor.');
-  }, [userProfile]);
+  }, [
+    flushActiveAccountResume,
+    resetPlaybackToDefaultCatalog,
+    restorePlaybackForProfile,
+    userProfile,
+  ]);
 
   // Permanently remove a saved account from the vehicle
   const handleRemoveAccount = useCallback(
     (account: GoogleUserProfile) => {
+      removeResumeStateForProfile(account);
       setSavedAccounts((prev) => {
         const updated = prev.filter((acc) => !accountMatches(acc, account));
         localStorage.setItem(
@@ -786,6 +1322,7 @@ export function App() {
         if (userProfile.accessToken && window.google?.accounts?.oauth2?.revoke) {
           window.google.accounts.oauth2.revoke(userProfile.accessToken);
         }
+        activeProfileRef.current = null;
         setUserProfile(null);
         localStorage.removeItem(STORAGE_KEYS.USER_PROFILE);
         setSubscriptionFeed([]);
@@ -794,10 +1331,13 @@ export function App() {
         setVideos(DEFAULT_FEATURED_VIDEOS);
         setPlaylists(DEFAULT_PLAYLISTS);
         setSubscriptions(DEFAULT_SUBSCRIPTIONS);
+        if (!restorePlaybackForProfile(null)) {
+          resetPlaybackToDefaultCatalog();
+        }
         setApiStatusBanner(`Conta "${account.name}" removida do veículo.`);
       }
     },
-    [userProfile]
+    [resetPlaybackToDefaultCatalog, restorePlaybackForProfile, userProfile]
   );
 
   // Select Playlist & load playlistItems.list if needed
@@ -1126,19 +1666,18 @@ export function App() {
               queue={queue}
               currentQueueIndex={currentQueueIndex}
               activePlaylistTitle={activePlaylistTitle}
+              initialStartSeconds={resumeStartSeconds}
+              resumeKey={resumeKey}
               isViewportMaximized={isViewportMaximized}
               isLiked={isCurrentVideoLiked}
               onToggleViewportMaximize={() =>
                 setIsViewportMaximized((prev) => !prev)
               }
-              onSelectQueueVideo={(video, index) => {
-                setCurrentQueueIndex(index);
-                setCurrentVideo(video);
-                pushToWatchHistory(video);
-              }}
+              onSelectQueueVideo={handleSelectQueueVideo}
               onNextVideo={handleNextVideo}
               onPrevVideo={handlePrevVideo}
               onToggleLike={handleToggleLike}
+              onPlaybackProgress={handlePlaybackProgress}
             />
 
             <YouTubeModulePanel
