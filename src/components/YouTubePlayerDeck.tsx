@@ -83,6 +83,28 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
     Boolean(getSavedCloudflareWorkerUrl())
   );
   const [copiedMagicLink, setCopiedMagicLink] = useState<boolean>(false);
+  const [playbackTime, setPlaybackTime] = useState<{
+    current: number;
+    duration: number;
+  }>({ current: 0, duration: 0 });
+
+  const formatPlaybackTime = (sec: number) => {
+    const s = Math.max(0, Math.floor(sec));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const rem = s % 60;
+    if (h > 0) {
+      return `${h}:${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+    }
+    return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  };
+
+  const handlePlayerTimeUpdate = useCallback(
+    (current: number, duration: number) => {
+      setPlaybackTime({ current, duration });
+    },
+    []
+  );
 
   // Force video decoder resync at current timestamp
   const forceVideoDecoderResync = useCallback(() => {
@@ -182,51 +204,35 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
     canvasPlayerRef.current?.toggleMute();
   }, []);
 
+  const handleToggleViewportMaximize = useCallback(() => {
+    setShowQueueDrawer(isViewportMaximized);
+    onToggleViewportMaximize();
+  }, [isViewportMaximized, onToggleViewportMaximize]);
+
+  // Also reopen playlist queue when exiting maximized mode via Escape key
+  useEffect(() => {
+    if (!isViewportMaximized) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowQueueDrawer(true);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isViewportMaximized]);
+
   return (
     <section
       id="tesla-youtube-player-deck"
       className={`player-deck ${
-        isViewportMaximized ? 'player-deck--maximized' : ''
+        isViewportMaximized
+          ? 'player-deck--maximized'
+          : showQueueDrawer
+          ? 'player-deck--queue-open'
+          : ''
       }`}
       aria-label="Reprodutor Integrado YouTube"
     >
-      {/* Top Status & Viewport Bar */}
-      <div className="player-deck__topbar">
-        <div className="player-deck__meta-badge-group" />
-
-        <div className="player-deck__top-actions">
-          <button
-            id="btn-open-cf-worker-settings"
-            type="button"
-            className={`touch-pill-btn ${
-              cfWorkerActive ? 'touch-pill-btn--mode-local' : ''
-            }`}
-            onClick={() => setShowCfModal(true)}
-            title="Configurar Stream Worker Gateway (URL e Token de Acesso)"
-          >
-            <Cloud size={13} />
-            <span>{cfWorkerActive ? 'Worker Ativo' : 'Stream Worker'}</span>
-          </button>
-
-          <button
-            id="btn-maximize-css-viewport"
-            type="button"
-            className={`touch-pill-btn touch-pill-btn--primary ${
-              isViewportMaximized ? 'touch-pill-btn--danger' : ''
-            }`}
-            onClick={onToggleViewportMaximize}
-            title="Maximiza via CSS ocupando 100% da janela útil do navegador"
-          >
-            {isViewportMaximized ? (
-              <Minimize2 size={13} />
-            ) : (
-              <Maximize2 size={13} />
-            )}
-            <span>{isViewportMaximized ? 'Reduzir' : 'Maximizar'}</span>
-          </button>
-        </div>
-      </div>
-
       {/* Main Video Stage: Canvas + Audio Player (NO <video> tag) */}
       <div className="player-deck__stage player-deck__stage--drive-compositor">
         <LocalModeCanvasPlayer
@@ -238,6 +244,7 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
           autoContinuousPlay={autoContinuousPlay}
           onPlayStateChange={(playing) => setIsPlaying(playing)}
           onMuteStateChange={(muted) => setIsMuted(muted)}
+          onTimeUpdate={handlePlayerTimeUpdate}
           onEnded={onNextVideo}
         />
 
@@ -271,6 +278,10 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
             {wakeLockActive && (
               <span className="player-deck__wakelock-tag">WakeLock</span>
             )}
+            <span className="player-deck__time-badge">
+              {formatPlaybackTime(playbackTime.current)} /{' '}
+              {formatPlaybackTime(playbackTime.duration)}
+            </span>
           </div>
         </div>
 
@@ -397,6 +408,36 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
           >
             <ExternalLink size={15} />
           </a>
+
+          <button
+            id="btn-open-cf-worker-settings"
+            type="button"
+            className={`touch-pill-btn ${
+              cfWorkerActive ? 'touch-pill-btn--mode-local' : ''
+            }`}
+            onClick={() => setShowCfModal(true)}
+            title="Configurar Stream Worker Gateway (URL e Token de Acesso)"
+          >
+            <Cloud size={14} />
+            <span>{cfWorkerActive ? 'Worker Ativo' : 'Stream Worker'}</span>
+          </button>
+
+          <button
+            id="btn-maximize-css-viewport"
+            type="button"
+            className={`touch-pill-btn touch-pill-btn--primary ${
+              isViewportMaximized ? 'touch-pill-btn--danger' : ''
+            }`}
+            onClick={handleToggleViewportMaximize}
+            title="Maximiza via CSS ocupando 100% da janela útil do navegador"
+          >
+            {isViewportMaximized ? (
+              <Minimize2 size={14} />
+            ) : (
+              <Maximize2 size={14} />
+            )}
+            <span>{isViewportMaximized ? 'Reduzir' : 'Maximizar'}</span>
+          </button>
         </div>
       </div>
 

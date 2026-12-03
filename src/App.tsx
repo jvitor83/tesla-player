@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import type {
   ModuleId,
   YoutubeTabId,
@@ -44,6 +44,9 @@ const STORAGE_KEYS = {
   WATCH_HISTORY: 'tesla_play_watch_history_v1',
   LIKED_VIDEOS: 'tesla_play_liked_videos_v1',
 };
+
+const TOKEN_RENEW_BUFFER_MS = 5 * 60_000; // Renew 5 minutes before 1h expiration
+const SILENT_RENEW_COOLDOWN_MS = 2 * 60_000;
 
 function accountMatches(a: GoogleUserProfile, b: GoogleUserProfile): boolean {
   if (a.sub && b.sub) return a.sub === b.sub;
@@ -119,14 +122,17 @@ export function App() {
     return [];
   });
 
-  // Active Google OAuth 2.0 User Profile
+  // Active Google OAuth 2.0 User Profile (keeps selected account identity even if token expired so auto-renewal runs)
   const [userProfile, setUserProfile] = useState<GoogleUserProfile | null>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_KEYS.USER_PROFILE);
       if (raw) {
         const parsed = JSON.parse(raw) as GoogleUserProfile;
-        if (parsed.expiresAt > Date.now()) {
-          return parsed;
+        if (parsed?.name) {
+          if (parsed.accessToken && parsed.expiresAt > Date.now()) {
+            return parsed;
+          }
+          return { ...parsed, accessToken: '', expiresAt: 0 };
         }
       }
     } catch {
@@ -134,6 +140,16 @@ export function App() {
     }
     return null;
   });
+
+  // Refs for safe, loop-free automatic token renewal
+  const hasSyncedAccountRef = useRef<boolean>(false);
+  const isRenewingRef = useRef<boolean>(false);
+  const authEpochRef = useRef<number>(0);
+  const silentRenewBlockedUntilRef = useRef<number>(0);
+  const pendingGestureRenewRef = useRef<{
+    hint: string;
+    syncAfter: boolean;
+  } | null>(null);
 
   // YouTube Data State
   const [videos, setVideos] = useState<YouTubeVideo[]>(DEFAULT_FEATURED_VIDEOS);
@@ -277,6 +293,24 @@ export function App() {
         fetchUserSubscriptions(accessToken),
       ]);
 
+      const allUnauthorized = [userPlaylists, userLiked, userSubs].every(
+        (r) =>
+          r.status === 'rejected' &&
+          String(r.reason instanceof Error ? r.reason.message : r.reason).includes(
+            '(401)'
+          )
+      );
+      if (allUnauthorized) {
+        hasSyncedAccountRef.current = false;
+        setUserProfile((prev) =>
+          prev ? { ...prev, accessToken: '', expiresAt: 0 } : null
+        );
+        setApiStatusBanner(
+          'Token expirado. Renovando autenticação automaticamente...'
+        );
+        return;
+      }
+
       // Start building chronological subscription feed immediately in parallel with playlist hydration
       const feedPromise: Promise<YouTubeVideo[]> =
         userSubs.status === 'fulfilled' && userSubs.value.length > 0
@@ -351,6 +385,7 @@ export function App() {
         setVideos(fallbackHomeVideos);
       }
 
+      hasSyncedAccountRef.current = true;
       setApiStatusBanner(
         feedVideos.length > 0
           ? `Conta sincronizada: ${feedVideos.length} vídeos recentes das suas inscrições no Início.`
@@ -386,31 +421,64 @@ export function App() {
     });
   }, []);
 
-  // Reusable Google Identity Services OAuth 2.0 Token Request (supports account hint & silent renew fallback)
+  // Reusable Google Identity Services OAuth 2.0 Token Request (supports silent auto-renewal & fallback)
   const requestGoogleAccessToken = useCallback(
-    (options: { prompt?: string; hint?: string; allowInteractiveFallback?: boolean }) => {
+    (options: {
+      prompt?: string;
+      hint?: string;
+      allowInteractiveFallback?: boolean;
+      silent?: boolean;
+      syncAfter?: boolean;
+    }) => {
       if (!cloudConfig.googleClientId) {
-        setActiveModule('roadmap');
-        setApiStatusBanner(
-          'Informe seu Google OAuth 2.0 Client ID no painel abaixo para iniciar o fluxo Google Identity Services (youtube.readonly).'
-        );
+        if (!options.silent) {
+          setActiveModule('roadmap');
+          setApiStatusBanner(
+            'Informe seu Google OAuth 2.0 Client ID no painel abaixo para iniciar o fluxo Google Identity Services (youtube.readonly).'
+          );
+        }
         return;
       }
 
       const oauth2 = window.google?.accounts?.oauth2;
       if (!oauth2) {
-        setApiStatusBanner(
-          'Aguardando script Google Identity Services (accounts.google.com/gsi/client). Verifique a conexão HTTPS.'
-        );
+        if (!options.silent) {
+          setApiStatusBanner(
+            'Aguardando script Google Identity Services (accounts.google.com/gsi/client). Verifique a conexão HTTPS.'
+          );
+        }
         return;
       }
 
+      if (options.silent && isRenewingRef.current) {
+        return;
+      }
+
+      const requestEpoch = options.silent
+        ? authEpochRef.current
+        : ++authEpochRef.current;
+
       const runRequest = (prompt: string, hint?: string, canFallback = false) => {
+        isRenewingRef.current = true;
+        const safetyTimer = window.setTimeout(() => {
+          isRenewingRef.current = false;
+        }, 30_000);
+
+        const finishAttempt = () => {
+          window.clearTimeout(safetyTimer);
+          isRenewingRef.current = false;
+        };
+
         const tokenClient = oauth2.initTokenClient({
           client_id: cloudConfig.googleClientId,
           scope: YOUTUBE_READONLY_SCOPE,
           hint,
           callback: async (response) => {
+            finishAttempt();
+            if (requestEpoch !== authEpochRef.current) {
+              return;
+            }
+
             if (response.error || !response.access_token) {
               const needsInteraction =
                 response.error === 'interaction_required' ||
@@ -420,26 +488,64 @@ export function App() {
                 runRequest('select_account', hint, false);
                 return;
               }
+              if (options.silent) {
+                silentRenewBlockedUntilRef.current =
+                  Date.now() + SILENT_RENEW_COOLDOWN_MS;
+                if (options.syncAfter) {
+                  setApiStatusBanner(
+                    'Sessão Google expirou. Toque na sua conta no topo para reconectar.'
+                  );
+                }
+                return;
+              }
               setApiStatusBanner(
                 `Erro OAuth 2.0: ${response.error_description || response.error || 'Acesso negado'}`
               );
               return;
             }
 
+            pendingGestureRenewRef.current = null;
+            silentRenewBlockedUntilRef.current = 0;
+
             const profile = await fetchGoogleUserProfile(
               response.access_token,
               response.expires_in
             );
+            if (requestEpoch !== authEpochRef.current) {
+              return;
+            }
+
             upsertSavedAccount(profile);
             setUserProfile(profile);
             localStorage.setItem(
               STORAGE_KEYS.USER_PROFILE,
               JSON.stringify(profile)
             );
-            setActiveModule('youtube');
-            await syncYoutubeAccountData(response.access_token);
+            if (!options.silent) {
+              setActiveModule('youtube');
+            }
+            if (options.syncAfter !== false) {
+              await syncYoutubeAccountData(response.access_token);
+            }
           },
           error_callback: (err) => {
+            finishAttempt();
+            if (requestEpoch !== authEpochRef.current) {
+              return;
+            }
+            if (options.silent) {
+              if (err.type === 'popup_failed_to_open' && hint) {
+                // Browser blocked background popup: arm one-shot renewal on next user click
+                pendingGestureRenewRef.current = {
+                  hint,
+                  syncAfter: Boolean(options.syncAfter),
+                };
+              } else {
+                silentRenewBlockedUntilRef.current =
+                  Date.now() + SILENT_RENEW_COOLDOWN_MS;
+              }
+              return;
+            }
             setApiStatusBanner(
               `Popup OAuth interrompido: ${err.message || err.type || 'Verifique a origem autorizada'}`
             );
@@ -458,18 +564,126 @@ export function App() {
     [cloudConfig.googleClientId, syncYoutubeAccountData, upsertSavedAccount]
   );
 
+  // Proactive automatic token renewal for the currently selected account:
+  // 1) Renews 5 minutes before 1h expiry (without interrupting playback)
+  // 2) Renews on startup if the selected account expired while the app was closed
+  // 3) Checks again on window focus / online / every 60s (handles vehicle sleep/wake)
+  useEffect(() => {
+    if (!userProfile || !cloudConfig.googleClientId) {
+      return;
+    }
+    const hint = userProfile.email || userProfile.sub;
+    if (!hint) {
+      return;
+    }
+
+    let cancelled = false;
+    let renewTimer: number | null = null;
+    let gisPollTimer: number | null = null;
+
+    const triggerSilentRenew = () => {
+      if (cancelled || isRenewingRef.current) return;
+      if (Date.now() < silentRenewBlockedUntilRef.current) return;
+
+      const attempt = (retriesLeft: number) => {
+        if (cancelled) return;
+        if (window.google?.accounts?.oauth2) {
+          requestGoogleAccessToken({
+            prompt: '',
+            hint,
+            silent: true,
+            allowInteractiveFallback: false,
+            syncAfter: !hasSyncedAccountRef.current,
+          });
+          return;
+        }
+        if (retriesLeft > 0) {
+          gisPollTimer = window.setTimeout(() => attempt(retriesLeft - 1), 350);
+        }
+      };
+
+      attempt(30);
+    };
+
+    const remainingMs = userProfile.accessToken
+      ? userProfile.expiresAt - Date.now()
+      : 0;
+    const delayMs = remainingMs - TOKEN_RENEW_BUFFER_MS;
+
+    if (delayMs <= 0) {
+      triggerSilentRenew();
+    } else {
+      renewTimer = window.setTimeout(triggerSilentRenew, delayMs);
+    }
+
+    const checkIfRenewalDue = () => {
+      if (!userProfile.accessToken) {
+        triggerSilentRenew();
+        return;
+      }
+      if (userProfile.expiresAt - Date.now() <= TOKEN_RENEW_BUFFER_MS) {
+        triggerSilentRenew();
+      }
+    };
+
+    const watchdogInterval = window.setInterval(checkIfRenewalDue, 60_000);
+    window.addEventListener('focus', checkIfRenewalDue);
+    window.addEventListener('online', checkIfRenewalDue);
+
+    return () => {
+      cancelled = true;
+      if (renewTimer !== null) window.clearTimeout(renewTimer);
+      if (gisPollTimer !== null) window.clearTimeout(gisPollTimer);
+      window.clearInterval(watchdogInterval);
+      window.removeEventListener('focus', checkIfRenewalDue);
+      window.removeEventListener('online', checkIfRenewalDue);
+    };
+  }, [userProfile, cloudConfig.googleClientId, requestGoogleAccessToken]);
+
+  // If a background renewal popup was blocked by browser policy, complete it seamlessly on next click
+  useEffect(() => {
+    const handleGestureAutoRenew = () => {
+      const pending = pendingGestureRenewRef.current;
+      if (!pending || isRenewingRef.current) return;
+      pendingGestureRenewRef.current = null;
+      requestGoogleAccessToken({
+        prompt: '',
+        hint: pending.hint,
+        silent: true,
+        allowInteractiveFallback: false,
+        syncAfter: pending.syncAfter,
+      });
+    };
+
+    window.addEventListener('click', handleGestureAutoRenew, true);
+    return () => {
+      window.removeEventListener('click', handleGestureAutoRenew, true);
+    };
+  }, [requestGoogleAccessToken]);
+
   // Trigger Google Identity Services OAuth 2.0 Login / Add Account
   const handleTriggerGoogleLogin = useCallback(() => {
-    requestGoogleAccessToken({ prompt: 'select_account' });
+    hasSyncedAccountRef.current = false;
+    pendingGestureRenewRef.current = null;
+    silentRenewBlockedUntilRef.current = 0;
+    requestGoogleAccessToken({ prompt: 'select_account', syncAfter: true });
   }, [requestGoogleAccessToken]);
 
   const handleAddAccount = useCallback(() => {
-    requestGoogleAccessToken({ prompt: 'select_account' });
+    hasSyncedAccountRef.current = false;
+    pendingGestureRenewRef.current = null;
+    silentRenewBlockedUntilRef.current = 0;
+    requestGoogleAccessToken({ prompt: 'select_account', syncAfter: true });
   }, [requestGoogleAccessToken]);
 
   // Switch to a persisted account (instant if token still valid, otherwise re-auth with hint)
   const handleSwitchAccount = useCallback(
     (account: GoogleUserProfile) => {
+      authEpochRef.current += 1;
+      hasSyncedAccountRef.current = false;
+      pendingGestureRenewRef.current = null;
+      silentRenewBlockedUntilRef.current = 0;
+
       if (account.accessToken && account.expiresAt > Date.now() + 30_000) {
         upsertSavedAccount(account);
         setUserProfile(account);
@@ -491,16 +705,40 @@ export function App() {
           prompt: '',
           hint,
           allowInteractiveFallback: true,
+          syncAfter: true,
         });
       } else {
-        requestGoogleAccessToken({ prompt: 'select_account' });
+        requestGoogleAccessToken({ prompt: 'select_account', syncAfter: true });
       }
     },
     [requestGoogleAccessToken, syncYoutubeAccountData, upsertSavedAccount]
   );
 
+  // Sync active account (auto-renews first if token expired or near expiry)
+  const handleSyncUserData = useCallback(() => {
+    if (!userProfile) return;
+    if (userProfile.accessToken && userProfile.expiresAt > Date.now() + 60_000) {
+      syncYoutubeAccountData(userProfile.accessToken);
+      return;
+    }
+    pendingGestureRenewRef.current = null;
+    silentRenewBlockedUntilRef.current = 0;
+    const hint = userProfile.email || userProfile.sub;
+    setApiStatusBanner(`Renovando sessão Google para ${userProfile.name}...`);
+    requestGoogleAccessToken({
+      prompt: hint ? '' : 'select_account',
+      hint,
+      allowInteractiveFallback: true,
+      syncAfter: true,
+    });
+  }, [userProfile, syncYoutubeAccountData, requestGoogleAccessToken]);
+
   // Logout active session (keeps account saved in vehicle list for quick reconnection)
   const handleLogoutGoogle = useCallback(() => {
+    authEpochRef.current += 1;
+    hasSyncedAccountRef.current = false;
+    pendingGestureRenewRef.current = null;
+    silentRenewBlockedUntilRef.current = 0;
     if (userProfile?.accessToken && window.google?.accounts?.oauth2?.revoke) {
       window.google.accounts.oauth2.revoke(userProfile.accessToken);
     }
@@ -542,6 +780,9 @@ export function App() {
       });
 
       if (userProfile && accountMatches(userProfile, account)) {
+        authEpochRef.current += 1;
+        hasSyncedAccountRef.current = false;
+        pendingGestureRenewRef.current = null;
         if (userProfile.accessToken && window.google?.accounts?.oauth2?.revoke) {
           window.google.accounts.oauth2.revoke(userProfile.accessToken);
         }
@@ -937,9 +1178,7 @@ export function App() {
               onAddAccount={handleAddAccount}
               onRemoveAccount={handleRemoveAccount}
               onLogoutGoogle={handleLogoutGoogle}
-              onSyncUserData={() =>
-                userProfile && syncYoutubeAccountData(userProfile.accessToken)
-              }
+              onSyncUserData={handleSyncUserData}
               onOpenCloudConfig={() => setActiveModule('roadmap')}
               onClearHistory={() => {
                 setWatchHistory([]);

@@ -7,7 +7,7 @@ import {
   forwardRef,
 } from 'react';
 import { createFile, MP4BoxBuffer, DataStream, Endianness } from 'mp4box';
-import { Cpu, RefreshCw, Radio } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import {
   resolveCorsStreamsForVideo,
   describeStreamResolutionError,
@@ -31,6 +31,7 @@ interface LocalModeCanvasPlayerProps {
   autoContinuousPlay: boolean;
   onPlayStateChange: (playing: boolean) => void;
   onMuteStateChange: (muted: boolean) => void;
+  onTimeUpdate?: (currentTimeSec: number, durationSec: number) => void;
   onEnded: () => void;
 }
 
@@ -73,6 +74,7 @@ export const LocalModeCanvasPlayer = forwardRef<
       autoContinuousPlay,
       onPlayStateChange,
       onMuteStateChange,
+      onTimeUpdate,
       onEnded,
     },
     ref
@@ -99,20 +101,15 @@ export const LocalModeCanvasPlayer = forwardRef<
     });
     const clockStartRef = useRef<number>(0);
     const pausedMediaTimeRef = useRef<number>(0);
+    const durationSecRef = useRef<number>(0);
+    const lastEmittedSecRef = useRef<number>(-1);
+    const lastEmittedDurRef = useRef<number>(-1);
     const decodedCountRef = useRef<number>(0);
     const loadSessionIdRef = useRef<number>(0);
 
     const [statusText, setStatusText] = useState<string>(
       'Inicializando MP4Box.js + TinyH264 WASM Web Worker...'
     );
-    const [sourceLabel, setSourceLabel] = useState<string>(
-      `youtube.com/watch?v=${videoId} (itag=18)`
-    );
-    const [dimensionsLabel, setDimensionsLabel] = useState<string>('640x360');
-    const [naluCounter, setNaluCounter] = useState<number>(0);
-    const [fpsEstimate, setFpsEstimate] = useState<number>(30);
-    const [currentTimeSec, setCurrentTimeSec] = useState<number>(0);
-    const [durationSec, setDurationSec] = useState<number>(0);
     const [streamError, setStreamError] = useState<string | null>(null);
     const [isBufferingStream, setIsBufferingStream] = useState<boolean>(false);
 
@@ -121,6 +118,7 @@ export const LocalModeCanvasPlayer = forwardRef<
     const autoContinuousPlayRef = useRef<boolean>(autoContinuousPlay);
     const onPlayStateChangeRef = useRef(onPlayStateChange);
     const onMuteStateChangeRef = useRef(onMuteStateChange);
+    const onTimeUpdateRef = useRef(onTimeUpdate);
     const onEndedRef = useRef(onEnded);
     const videoTitleRef = useRef(videoTitle);
 
@@ -130,6 +128,7 @@ export const LocalModeCanvasPlayer = forwardRef<
       autoContinuousPlayRef.current = autoContinuousPlay;
       onPlayStateChangeRef.current = onPlayStateChange;
       onMuteStateChangeRef.current = onMuteStateChange;
+      onTimeUpdateRef.current = onTimeUpdate;
       onEndedRef.current = onEnded;
       videoTitleRef.current = videoTitle;
     }, [
@@ -138,9 +137,29 @@ export const LocalModeCanvasPlayer = forwardRef<
       autoContinuousPlay,
       onPlayStateChange,
       onMuteStateChange,
+      onTimeUpdate,
       onEnded,
       videoTitle,
     ]);
+
+    const emitTimeUpdate = useCallback(
+      (currentSec: number, durationSec?: number) => {
+        if (typeof durationSec === 'number') {
+          durationSecRef.current = Math.max(0, durationSec);
+        }
+        const curFloor = Math.max(0, Math.floor(currentSec));
+        const durFloor = Math.max(0, Math.floor(durationSecRef.current));
+        if (
+          curFloor !== lastEmittedSecRef.current ||
+          durFloor !== lastEmittedDurRef.current
+        ) {
+          lastEmittedSecRef.current = curFloor;
+          lastEmittedDurRef.current = durFloor;
+          onTimeUpdateRef.current?.(curFloor, durFloor);
+        }
+      },
+      []
+    );
 
     // Initialize WebGL YUV420 <canvas> renderer
     useEffect(() => {
@@ -319,7 +338,7 @@ export const LocalModeCanvasPlayer = forwardRef<
         currentSampleIdxRef.current = targetIdx + 1;
         pausedMediaTimeRef.current = clamped;
         clockStartRef.current = performance.now() - clamped * 1000;
-        setCurrentTimeSec(clamped);
+        emitTimeUpdate(clamped);
 
         if (audioRef.current && audioRef.current.src) {
           try {
@@ -329,7 +348,7 @@ export const LocalModeCanvasPlayer = forwardRef<
           }
         }
       },
-      [decodeSampleAtIndex]
+      [decodeSampleAtIndex, emitTimeUpdate]
     );
 
     // Stream and demux an MP4 (itag=18) URL progressively with mp4box.js -> TinyH264 WASM Worker / WebCodecs -> WebGL <canvas>
@@ -337,7 +356,6 @@ export const LocalModeCanvasPlayer = forwardRef<
       async (
         mp4Url: string,
         audioSourceUrl: string,
-        label: string,
         sessionId: number,
         maxBytes = 24 * 1024 * 1024
       ): Promise<boolean> => {
@@ -357,7 +375,6 @@ export const LocalModeCanvasPlayer = forwardRef<
         let nalLengthSize = 4;
         let trackWidth = 640;
         let trackHeight = 360;
-        let totalNalCount = 0;
         let playbackStarted = false;
 
         samplesRef.current = [];
@@ -375,9 +392,15 @@ export const LocalModeCanvasPlayer = forwardRef<
           trackHeight = vTrack.video?.height || vTrack.track_height || 360;
 
           if (info.duration && info.timescale) {
-            setDurationSec(Math.max(1, info.duration / info.timescale));
+            emitTimeUpdate(
+              pausedMediaTimeRef.current,
+              Math.max(1, info.duration / info.timescale)
+            );
           } else if (vTrack.duration && vTrack.timescale) {
-            setDurationSec(Math.max(1, vTrack.duration / vTrack.timescale));
+            emitTimeUpdate(
+              pausedMediaTimeRef.current,
+              Math.max(1, vTrack.duration / vTrack.timescale)
+            );
           }
 
           const trak = mp4boxfile.getTrackById(vTrack.id);
@@ -454,7 +477,6 @@ export const LocalModeCanvasPlayer = forwardRef<
               if (naluLen > 0 && offset + naluLen <= data.byteLength) {
                 const rawNalu = data.subarray(offset, offset + naluLen);
                 sampleNalus.push(prependAnnexBStartCode(rawNalu));
-                totalNalCount += 1;
               }
               offset += naluLen;
             }
@@ -480,10 +502,11 @@ export const LocalModeCanvasPlayer = forwardRef<
           }
 
           if (playbackStarted && samplesRef.current.length > 0) {
-            setNaluCounter(totalNalCount);
             const last = samplesRef.current[samplesRef.current.length - 1];
             const loadedDur = Math.max(0.5, last.ptsSec + last.durationSec);
-            setDurationSec((prev) => Math.max(prev, loadedDur));
+            if (loadedDur > durationSecRef.current) {
+              emitTimeUpdate(pausedMediaTimeRef.current, loadedDur);
+            }
           }
         };
 
@@ -495,10 +518,8 @@ export const LocalModeCanvasPlayer = forwardRef<
           setStreamError(null);
 
           displaySizeRef.current = { width: trackWidth, height: trackHeight };
-          setDimensionsLabel(`${trackWidth}x${trackHeight}`);
           spsAnnexBRef.current = spsList;
           ppsAnnexBRef.current = ppsList;
-          setNaluCounter(totalNalCount);
 
           if (webCodecsDecoderRef.current) {
             try {
@@ -587,17 +608,12 @@ export const LocalModeCanvasPlayer = forwardRef<
 
           const last = samplesRef.current[samplesRef.current.length - 1];
           const totalDur = Math.max(0.5, last.ptsSec + last.durationSec);
-          setDurationSec((prev) => Math.max(prev, totalDur));
-          setFpsEstimate(
-            Math.max(1, Math.round(samplesRef.current.length / totalDur))
-          );
-          setCurrentTimeSec(0);
+          emitTimeUpdate(0, Math.max(durationSecRef.current, totalDur));
 
           decodeSampleAtIndex(0);
           currentSampleIdxRef.current = 1;
 
           const isWebGL = webglRendererRef.current?.isWebGLActive() ?? true;
-          setSourceLabel(label);
           setStatusText(
             `Streaming YouTube (${videoId}) • MP4Box.js + WASM Worker -> ${
               isWebGL ? 'WebGL' : '2D'
@@ -671,7 +687,7 @@ export const LocalModeCanvasPlayer = forwardRef<
 
         return samplesRef.current.length > 0;
       },
-      [decodeSampleAtIndex, ensureTinyH264Worker, videoId]
+      [decodeSampleAtIndex, emitTimeUpdate, ensureTinyH264Worker, videoId]
     );
 
     // Stop previous playback and clear <canvas> + <audio> immediately when switching videos
@@ -680,10 +696,11 @@ export const LocalModeCanvasPlayer = forwardRef<
       isStreamCompleteRef.current = false;
       currentSampleIdxRef.current = 0;
       pausedMediaTimeRef.current = 0;
+      durationSecRef.current = 0;
+      lastEmittedSecRef.current = -1;
+      lastEmittedDurRef.current = -1;
       decodedCountRef.current = 0;
-      setCurrentTimeSec(0);
-      setDurationSec(0);
-      setNaluCounter(0);
+      emitTimeUpdate(0, 0);
       setStreamError(null);
       if (audioRef.current) {
         try {
@@ -695,7 +712,7 @@ export const LocalModeCanvasPlayer = forwardRef<
         }
       }
       webglRendererRef.current?.clearFrame();
-    }, []);
+    }, [emitTimeUpdate]);
 
     // Stream the selected YouTube video (youtube.com/watch?v=VIDEO_ID) into mp4box.js + tinyh264 Web Worker
     const startVideoSession = useCallback(async () => {
@@ -707,11 +724,10 @@ export const LocalModeCanvasPlayer = forwardRef<
       try {
         const cfWorkerUrl = getSavedCloudflareWorkerUrl();
 
-        // 1. If Cloudflare Worker Gateway is configured, resolve dynamic stream for ANY videoId immediately!
+        // 1. If Stream Worker Gateway is configured, resolve dynamic stream for ANY videoId immediately!
         if (cfWorkerUrl) {
-          setSourceLabel(`youtube.com/watch?v=${videoId} (Cloudflare Worker)`);
           setStatusText(
-            `Conectando stream YouTube (${videoId}) via Cloudflare Worker Gateway...`
+            `Conectando stream YouTube (${videoId}) via Stream Worker Gateway...`
           );
           const resolved = await resolveCorsStreamsForVideo(videoId);
           if (sessionId !== loadSessionIdRef.current) return;
@@ -720,13 +736,12 @@ export const LocalModeCanvasPlayer = forwardRef<
             const ok = await streamAndDemuxMp4Url(
               resolved.mp4Url,
               resolved.audioUrl || resolved.mp4Url,
-              `youtube.com/watch?v=${videoId} (${resolved.instanceName})`,
               sessionId
             );
             if (!ok && sessionId === loadSessionIdRef.current) {
               setIsBufferingStream(false);
               setStreamError(
-                `Não foi possível extrair átomos H.264 do stream (${videoId}) via Cloudflare Worker.`
+                `Não foi possível extrair átomos H.264 do stream (${videoId}) via Stream Worker.`
               );
             }
             return;
@@ -736,7 +751,6 @@ export const LocalModeCanvasPlayer = forwardRef<
         // 2. Check if videoId is one of the 8 pre-packaged catalog streams
         const catalogEntry = getStreamForYouTubeVideoId(videoId);
         if (catalogEntry) {
-          setSourceLabel(`youtube.com/watch?v=${videoId} (itag=18)`);
           setStatusText(
             `Conectando stream YouTube "${videoTitleRef.current.slice(
               0,
@@ -746,7 +760,6 @@ export const LocalModeCanvasPlayer = forwardRef<
           await streamAndDemuxMp4Url(
             catalogEntry.mp4Url,
             catalogEntry.mp4Url,
-            `youtube.com/watch?v=${videoId} (itag=18)`,
             sessionId
           );
           return;
@@ -754,7 +767,6 @@ export const LocalModeCanvasPlayer = forwardRef<
 
         // 3. User selected a video from their logged-in playlist, liked videos, subscriptions, or search:
         // NEVER play a default catalog video! Resolve the exact YouTube videoId via CORS instances.
-        setSourceLabel(`youtube.com/watch?v=${videoId} (itag=18 CORS)`);
         setStatusText(
           `Resolvendo stream YouTube "${videoTitleRef.current.slice(
             0,
@@ -772,7 +784,6 @@ export const LocalModeCanvasPlayer = forwardRef<
           const ok = await streamAndDemuxMp4Url(
             resolved.mp4Url,
             resolved.audioUrl || resolved.mp4Url,
-            `youtube.com/watch?v=${videoId} (${resolved.instanceName})`,
             sessionId
           );
           if (!ok && sessionId === loadSessionIdRef.current) {
@@ -886,7 +897,7 @@ export const LocalModeCanvasPlayer = forwardRef<
           }
 
           pausedMediaTimeRef.current = mediaSec;
-          setCurrentTimeSec(mediaSec);
+          emitTimeUpdate(mediaSec);
 
           while (
             currentSampleIdxRef.current < samples.length &&
@@ -918,7 +929,7 @@ export const LocalModeCanvasPlayer = forwardRef<
 
       rafId = window.requestAnimationFrame(renderLoop);
       return () => window.cancelAnimationFrame(rafId);
-    }, [decodeSampleAtIndex, seekToSeconds]);
+    }, [decodeSampleAtIndex, emitTimeUpdate, seekToSeconds]);
 
     useImperativeHandle(
       ref,
@@ -946,52 +957,8 @@ export const LocalModeCanvasPlayer = forwardRef<
       [seekToSeconds, startVideoSession]
     );
 
-    const formatTime = (sec: number) => {
-      const s = Math.max(0, Math.floor(sec));
-      const m = Math.floor(s / 60);
-      const rem = s % 60;
-      return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
-    };
-
     return (
       <div className="canvas-mode-stage" id="local-mode-canvas-stage">
-        {/* Top Overlay Diagnostics for Serverless YouTube Stream -> MP4Box.js + TinyH264 WASM Worker */}
-        <div className="canvas-mode-stage__hud">
-          <div className="canvas-mode-stage__badges">
-            <span className="canvas-mode-badge canvas-mode-badge--local">
-              <Cpu size={12} />
-              <span>MP4Box.js + TinyH264 WASM Worker (WebGL)</span>
-            </span>
-            <span className="canvas-mode-badge">
-              {dimensionsLabel} • {fpsEstimate}fps • {naluCounter} NALUs
-            </span>
-            <span className="canvas-mode-badge">
-              {formatTime(currentTimeSec)} / {formatTime(durationSec)}
-            </span>
-          </div>
-
-          <div className="canvas-mode-stage__actions">
-            <span
-              className="canvas-mode-badge"
-              title={`YouTube Stream Source: https://www.youtube.com/watch?v=${videoId}`}
-            >
-              <Radio size={11} />
-              <span>yt:{videoId}</span>
-            </span>
-
-            <button
-              id="btn-local-reload-stream"
-              type="button"
-              className="canvas-hud-btn"
-              onClick={() => startVideoSession()}
-              title="Reconectar e demuxar stream YouTube (itag=18) no Web Worker WASM"
-            >
-              <RefreshCw size={12} />
-              <span>Reconectar</span>
-            </button>
-          </div>
-        </div>
-
         {/* Pure WebGL HTML5 <canvas> surface (NO <video> element in DOM) */}
         <canvas
           ref={canvasRef}
@@ -1061,12 +1028,6 @@ export const LocalModeCanvasPlayer = forwardRef<
 
         {/* Pure HTML5 <audio> element for synchronized audio track in Drive mode */}
         <audio ref={audioRef} preload="auto" style={{ display: 'none' }} />
-
-        {/* Bottom Status Telemetry Pill */}
-        <div className="canvas-mode-stage__footer">
-          <span className="canvas-mode-stage__source">{sourceLabel}</span>
-          <span className="canvas-mode-stage__status">{statusText}</span>
-        </div>
       </div>
     );
   }

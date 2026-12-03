@@ -183,7 +183,9 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                   <strong>{userProfile.name}</strong>
                   <span>
                     <CheckCircle2 size={11} />{' '}
-                    {savedAccounts.length > 1
+                    {!userProfile.accessToken
+                      ? 'Renovando...'
+                      : savedAccounts.length > 1
                       ? `${savedAccounts.length} contas`
                       : 'Trocar conta'}
                   </span>
@@ -732,15 +734,17 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                           {acc.email && <small>{acc.email}</small>}
                           <span
                             className={`account-status-chip ${
-                              isActive
+                              isActive && isTokenValid
                                 ? 'account-status-chip--active'
                                 : isTokenValid
                                 ? 'account-status-chip--ready'
                                 : 'account-status-chip--expired'
                             }`}
                           >
-                            {isActive
-                              ? 'Ativa agora'
+                            {isActive && isTokenValid
+                              ? 'Ativa agora • renovação automática'
+                              : isActive
+                              ? 'Selecionada • toque para renovar agora'
                               : isTokenValid
                               ? 'Sessão válida • troca instantânea'
                               : 'Sessão expirada • toque para autenticar'}
