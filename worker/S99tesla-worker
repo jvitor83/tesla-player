@@ -1,0 +1,70 @@
+#!/bin/sh
+
+APP_DIR="/opt/etc/tesla-worker"
+PY_BIN="/opt/bin/python3"
+PID_FILE="/tmp/tesla-worker.pid"
+LOG_FILE="/tmp/tesla-worker.log"
+TOKEN_FILE="$APP_DIR/.token"
+
+export PORT=8787
+export HOST="127.0.0.1"
+export WORKER_TOKEN_FILE="$TOKEN_FILE"
+
+is_running() {
+  [ -s "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null
+}
+
+start() {
+  if is_running; then
+    echo "tesla-worker ja esta em execucao (PID $(cat "$PID_FILE"))."
+    return 0
+  fi
+  if [ -z "$WORKER_TOKEN" ] && [ ! -s "$TOKEN_FILE" ]; then
+    echo "ERRO: Token nao encontrado em $TOKEN_FILE."
+    echo "Gere um token com: $PY_BIN -c 'import secrets; print(secrets.token_urlsafe(32))' > $TOKEN_FILE && chmod 600 $TOKEN_FILE"
+    return 1
+  fi
+  rm -f "$PID_FILE"
+  echo "Iniciando tesla-worker..."
+  cd "$APP_DIR" || exit 1
+  ( unset LD_LIBRARY_PATH; exec "$PY_BIN" -u "$APP_DIR/server.py" </dev/null >>"$LOG_FILE" 2>&1 ) &
+  echo $! > "$PID_FILE"
+  sleep 1
+  if is_running; then
+    echo "tesla-worker iniciado com sucesso (PID $(cat "$PID_FILE"))."
+  else
+    echo "Falha ao iniciar. Verifique $LOG_FILE"
+    return 1
+  fi
+}
+
+stop() {
+  if ! is_running; then
+    echo "tesla-worker nao esta em execucao."
+    rm -f "$PID_FILE"
+    return 0
+  fi
+  PID=$(cat "$PID_FILE")
+  echo "Parando tesla-worker (PID $PID)..."
+  kill "$PID" 2>/dev/null
+  sleep 1
+  kill -9 "$PID" 2>/dev/null
+  rm -f "$PID_FILE"
+  echo "tesla-worker parado."
+}
+
+status() {
+  if is_running; then
+    echo "Rodando (PID $(cat "$PID_FILE"))"
+  else
+    echo "Parado"
+  fi
+}
+
+case "$1" in
+  start)   start ;;
+  stop)    stop ;;
+  restart) stop; start ;;
+  status|check) status ;;
+  *) echo "Uso: $0 {start|stop|restart|status}" ; exit 1 ;;
+esac

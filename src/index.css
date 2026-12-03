@@ -85,14 +85,6 @@ a {
   overflow: hidden;
 }
 
-/* MCU2 Intel Atom Eco Mode — Disables expensive animations and blurs */
-.tesla-shell--mcu2-eco *,
-.tesla-shell--mcu2-eco *::before,
-.tesla-shell--mcu2-eco *::after {
-  transition-duration: 0ms !important;
-  backdrop-filter: none !important;
-}
-
 /* ==========================================================================
    LEFT FIXED NAVIGATION DOCK (COMPACT)
    ========================================================================== */
@@ -318,17 +310,10 @@ a {
   color: #6df0a3;
 }
 
-.touch-pill-btn--mode-local,
-.touch-pill-btn--mode-backendless {
+.touch-pill-btn--mode-local {
   background-color: rgba(62, 106, 225, 0.24);
   border-color: rgba(114, 152, 255, 0.65);
   color: #93b4ff;
-}
-
-.touch-pill-btn--mode-external {
-  background-color: rgba(245, 165, 36, 0.22);
-  border-color: rgba(245, 165, 36, 0.65);
-  color: #ffd17a;
 }
 
 /* Video Stage & Anti-Hardware-Overlay Compositor Force for Tesla Drive Mode */
@@ -353,20 +338,7 @@ a {
   will-change: transform, opacity, filter;
 }
 
-.player-deck__iframe-host,
-.player-deck__iframe-host iframe,
-.player-deck__fallback-iframe {
-  width: 100%;
-  height: 100%;
-  border: 0;
-  display: block;
-  transform: translate3d(0, 0, 0) rotate(0.002deg);
-  filter: contrast(1.001);
-  opacity: 0.999;
-  will-change: transform, opacity;
-}
-
-/* Local Mode & External Mode (<canvas> + <audio>) Stage Styles */
+/* Canvas (<canvas> + <audio>) Stage Styles */
 .canvas-mode-stage {
   position: relative;
   width: 100%;
@@ -415,17 +387,10 @@ a {
   backdrop-filter: blur(6px);
 }
 
-.canvas-mode-badge--local,
-.canvas-mode-badge--backendless {
+.canvas-mode-badge--local {
   color: #93b4ff;
   border-color: rgba(114, 152, 255, 0.5);
   background: rgba(20, 36, 78, 0.85);
-}
-
-.canvas-mode-badge--external {
-  color: #ffd17a;
-  border-color: rgba(245, 165, 36, 0.5);
-  background: rgba(65, 42, 10, 0.85);
 }
 
 .canvas-hud-btn {
@@ -449,121 +414,12 @@ a {
   border-color: rgba(122, 162, 255, 0.7);
 }
 
-.canvas-hud-select-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 24px;
-  padding: 0 6px;
-  border-radius: 5px;
-  background: rgba(16, 20, 28, 0.88);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  color: var(--text-primary);
-  font-size: 0.66rem;
-}
-
-.canvas-hud-select {
-  background: transparent;
-  border: 0;
-  color: var(--text-primary);
-  font-size: 0.66rem;
-  font-weight: 600;
-  outline: none;
-  max-width: 135px;
-}
-
-.canvas-hud-select option {
-  background: #10141c;
-  color: #f5f7fa;
-}
-
-.canvas-mode-stage__url-bar {
-  position: absolute;
-  top: 36px;
-  left: 6px;
-  right: 6px;
-  z-index: 7;
-  display: flex;
-  gap: 5px;
-  padding: 5px;
-  border-radius: 6px;
-  background: rgba(10, 13, 19, 0.94);
-  border: 1px solid var(--border-strong);
-}
-
-.canvas-mode-stage__url-input {
-  flex: 1;
-  min-width: 0;
-  padding: 4px 8px;
-  border-radius: 4px;
-  border: 1px solid var(--border-subtle);
-  background: #06080c;
-  color: var(--text-primary);
-  font-size: 0.7rem;
-}
-
-.canvas-mode-stage__logs-panel {
-  position: absolute;
-  top: 36px;
-  left: 6px;
-  right: 6px;
-  z-index: 7;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 6px;
-  border-radius: 6px;
-  background: rgba(10, 13, 19, 0.94);
-  border: 1px solid var(--border-strong);
-  max-height: 140px;
-  overflow-y: auto;
-}
-
-.canvas-mode-stage__logs-panel .canvas-mode-stage__url-bar {
-  position: static;
-  padding: 0;
-  border: 0;
-  background: transparent;
-}
-
-.canvas-mode-stage__log-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font-family: monospace;
-  font-size: 0.64rem;
-  color: var(--text-secondary);
-}
-
-.canvas-mode-stage__log-item {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .canvas-mode-stage__canvas {
   width: 100%;
   height: 100%;
   object-fit: contain;
   display: block;
   cursor: pointer;
-}
-
-.canvas-mode-stage__ogv-mount {
-  width: 100%;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-
-.ogv-wasm-canvas-host,
-.ogv-wasm-canvas-host canvas {
-  width: 100% !important;
-  height: 100% !important;
-  object-fit: contain !important;
-  display: block !important;
 }
 
 .canvas-mode-stage__footer {

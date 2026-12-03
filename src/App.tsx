@@ -2,7 +2,6 @@ import { useState, useEffect, useCallback } from 'react';
 import type {
   ModuleId,
   YoutubeTabId,
-  HardwareProfile,
   YouTubeVideo,
   YouTubePlaylist,
   YouTubeSubscription,
@@ -37,7 +36,6 @@ const STORAGE_KEYS = {
   USER_PROFILE: 'tesla_play_oauth_profile_v1',
   WATCH_HISTORY: 'tesla_play_watch_history_v1',
   LIKED_VIDEOS: 'tesla_play_liked_videos_v1',
-  HARDWARE_PROFILE: 'tesla_play_mcu_profile_v1',
 };
 
 function normalizeLegacyVideoList(list: YouTubeVideo[]): YouTubeVideo[] {
@@ -49,18 +47,10 @@ function normalizeLegacyVideoList(list: YouTubeVideo[]): YouTubeVideo[] {
 }
 
 export function App() {
-  // Navigation State (Drive mode is always standard)
+  // Navigation State (Drive mode is always standard, 1080p default)
   const [activeModule, setActiveModule] = useState<ModuleId>('youtube');
   const [activeYoutubeTab, setActiveYoutubeTab] = useState<YoutubeTabId>('home');
   const [isViewportMaximized, setIsViewportMaximized] = useState<boolean>(false);
-
-  // Hardware Optimization Profile (MCU2 Atom 720p vs MCU3 Ryzen 1080p)
-  const [hardwareProfile, setHardwareProfile] = useState<HardwareProfile>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.HARDWARE_PROFILE);
-    return saved === 'MCU2_ATOM' || saved === 'MCU3_RYZEN' ? saved : 'MCU3_RYZEN';
-  });
-
-  const resolution = hardwareProfile === 'MCU2_ATOM' ? 'hd720' : 'hd1080';
 
   // Cloud Config (Environment variables or localStorage)
   const [cloudConfig, setCloudConfig] = useState<CloudConfig>(() => {
@@ -150,14 +140,6 @@ export function App() {
   // API Loading & Status Feedback
   const [isLoadingApi, setIsLoadingApi] = useState<boolean>(false);
   const [apiStatusBanner, setApiStatusBanner] = useState<string | null>(null);
-
-  const handleToggleHardwareProfile = useCallback(() => {
-    setHardwareProfile((prev) => {
-      const next = prev === 'MCU2_ATOM' ? 'MCU3_RYZEN' : 'MCU2_ATOM';
-      localStorage.setItem(STORAGE_KEYS.HARDWARE_PROFILE, next);
-      return next;
-    });
-  }, []);
 
   // Keyboard Escape handler to exit CSS Viewport Maximization
   useEffect(() => {
@@ -498,10 +480,10 @@ export function App() {
         const customVideo: YouTubeVideo = {
           id: directVideoId,
           title: `Vídeo Direto YouTube (${directVideoId})`,
-          channelTitle: 'Carregamento Direto via /embed/VIDEO_ID',
+          channelTitle: 'Carregamento Direto YouTube',
           thumbnail: `https://i.ytimg.com/vi/${directVideoId}/hqdefault.jpg`,
           publishedAt: 'Agora',
-          duration: 'HD EMBED',
+          duration: '1080p',
         };
         setVideos((prev) => [
           customVideo,
@@ -509,9 +491,7 @@ export function App() {
         ]);
         handleSelectVideo(customVideo, [customVideo, ...queue], 'Link Direto');
         setActiveYoutubeTab('home');
-        setApiStatusBanner(
-          `Reproduzindo diretamente /embed/${directVideoId} na YouTube IFrame Player API.`
-        );
+        setApiStatusBanner(`Reproduzindo vídeo direto (${directVideoId}).`);
         return;
       }
 
@@ -620,11 +600,7 @@ export function App() {
   const isCurrentVideoLiked = likedVideos.some((v) => v.id === currentVideo.id);
 
   return (
-    <div
-      className={`tesla-shell tesla-shell--drive-active ${
-        hardwareProfile === 'MCU2_ATOM' ? 'tesla-shell--mcu2-eco' : ''
-      }`}
-    >
+    <div className="tesla-shell tesla-shell--drive-active">
       {/* Left Navigation Dock (YouTube & More soon) */}
       <TeslaDock
         activeModule={activeModule}
@@ -641,8 +617,6 @@ export function App() {
               queue={queue}
               currentQueueIndex={currentQueueIndex}
               activePlaylistTitle={activePlaylistTitle}
-              hardwareProfile={hardwareProfile}
-              resolution={resolution}
               isViewportMaximized={isViewportMaximized}
               isLiked={isCurrentVideoLiked}
               onToggleViewportMaximize={() =>
@@ -655,7 +629,6 @@ export function App() {
               }}
               onNextVideo={handleNextVideo}
               onPrevVideo={handlePrevVideo}
-              onToggleHardwareProfile={handleToggleHardwareProfile}
               onToggleLike={handleToggleLike}
             />
 

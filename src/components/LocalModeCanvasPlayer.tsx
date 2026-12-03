@@ -23,12 +23,6 @@ export interface CanvasPlayerHandle {
   resync: () => void;
 }
 
-export interface ExternalMp4StreamOverride {
-  mp4Url: string;
-  audioUrl?: string;
-  instanceName: string;
-}
-
 interface LocalModeCanvasPlayerProps {
   videoId: string;
   videoTitle: string;
@@ -38,15 +32,6 @@ interface LocalModeCanvasPlayerProps {
   onPlayStateChange: (playing: boolean) => void;
   onMuteStateChange: (muted: boolean) => void;
   onEnded: () => void;
-  externalStreamOverride?: ExternalMp4StreamOverride | null;
-  hideHud?: boolean;
-  onTelemetryUpdate?: (info: {
-    currentTimeSec: number;
-    durationSec: number;
-    codecLabel: string;
-    statusText: string;
-    sourceLabel: string;
-  }) => void;
 }
 
 interface ExtractedVideoSample {
@@ -89,9 +74,6 @@ export const LocalModeCanvasPlayer = forwardRef<
       onPlayStateChange,
       onMuteStateChange,
       onEnded,
-      externalStreamOverride = null,
-      hideHud = false,
-      onTelemetryUpdate,
     },
     ref
   ) => {
@@ -140,7 +122,6 @@ export const LocalModeCanvasPlayer = forwardRef<
     const onPlayStateChangeRef = useRef(onPlayStateChange);
     const onMuteStateChangeRef = useRef(onMuteStateChange);
     const onEndedRef = useRef(onEnded);
-    const onTelemetryUpdateRef = useRef(onTelemetryUpdate);
     const videoTitleRef = useRef(videoTitle);
 
     useEffect(() => {
@@ -150,7 +131,6 @@ export const LocalModeCanvasPlayer = forwardRef<
       onPlayStateChangeRef.current = onPlayStateChange;
       onMuteStateChangeRef.current = onMuteStateChange;
       onEndedRef.current = onEnded;
-      onTelemetryUpdateRef.current = onTelemetryUpdate;
       videoTitleRef.current = videoTitle;
     }, [
       isPlaying,
@@ -159,26 +139,7 @@ export const LocalModeCanvasPlayer = forwardRef<
       onPlayStateChange,
       onMuteStateChange,
       onEnded,
-      onTelemetryUpdate,
       videoTitle,
-    ]);
-
-    useEffect(() => {
-      onTelemetryUpdateRef.current?.({
-        currentTimeSec,
-        durationSec,
-        codecLabel: `${dimensionsLabel} • ${fpsEstimate}fps • ${naluCounter} NALUs`,
-        statusText,
-        sourceLabel,
-      });
-    }, [
-      currentTimeSec,
-      durationSec,
-      dimensionsLabel,
-      fpsEstimate,
-      naluCounter,
-      statusText,
-      sourceLabel,
     ]);
 
     // Initialize WebGL YUV420 <canvas> renderer
@@ -744,34 +705,9 @@ export const LocalModeCanvasPlayer = forwardRef<
       onPlayStateChangeRef.current(true);
 
       try {
-        // 1. If ExternalModeCanvasPlayer passed a resolved MP4 stream override, stream it directly
-        if (externalStreamOverride?.mp4Url) {
-          const label = `youtube.com/watch?v=${videoId} (${externalStreamOverride.instanceName})`;
-          setSourceLabel(label);
-          setStatusText(
-            `Demuxando stream YouTube "${videoTitleRef.current.slice(
-              0,
-              36
-            )}" (${videoId}) via ${externalStreamOverride.instanceName}...`
-          );
-          const ok = await streamAndDemuxMp4Url(
-            externalStreamOverride.mp4Url,
-            externalStreamOverride.audioUrl || externalStreamOverride.mp4Url,
-            label,
-            sessionId
-          );
-          if (!ok && sessionId === loadSessionIdRef.current) {
-            setIsBufferingStream(false);
-            setStreamError(
-              `Não foi possível extrair quadros H.264 do stream (${videoId}).`
-            );
-          }
-          return;
-        }
-
         const cfWorkerUrl = getSavedCloudflareWorkerUrl();
 
-        // 2. If Cloudflare Worker Gateway is configured, resolve dynamic stream for ANY videoId immediately!
+        // 1. If Cloudflare Worker Gateway is configured, resolve dynamic stream for ANY videoId immediately!
         if (cfWorkerUrl) {
           setSourceLabel(`youtube.com/watch?v=${videoId} (Cloudflare Worker)`);
           setStatusText(
@@ -797,7 +733,7 @@ export const LocalModeCanvasPlayer = forwardRef<
           }
         }
 
-        // 3. Check if videoId is one of the 8 pre-packaged catalog streams
+        // 2. Check if videoId is one of the 8 pre-packaged catalog streams
         const catalogEntry = getStreamForYouTubeVideoId(videoId);
         if (catalogEntry) {
           setSourceLabel(`youtube.com/watch?v=${videoId} (itag=18)`);
@@ -816,7 +752,7 @@ export const LocalModeCanvasPlayer = forwardRef<
           return;
         }
 
-        // 4. User selected a video from their logged-in playlist, liked videos, subscriptions, or search:
+        // 3. User selected a video from their logged-in playlist, liked videos, subscriptions, or search:
         // NEVER play a default catalog video! Resolve the exact YouTube videoId via CORS instances.
         setSourceLabel(`youtube.com/watch?v=${videoId} (itag=18 CORS)`);
         setStatusText(
@@ -845,7 +781,7 @@ export const LocalModeCanvasPlayer = forwardRef<
               `O stream retornado para "${videoTitleRef.current}" (${videoId}) não contém átomos MP4 H.264 compatíveis.`
             );
             setStatusText(
-              `Falha ao demuxar MP4 (${videoId}). Tente clicar em Reconectar ou usar o modo IFrame.`
+              `Falha ao demuxar MP4 (${videoId}). Tente clicar em Reconectar.`
             );
           }
         } else {
@@ -853,12 +789,12 @@ export const LocalModeCanvasPlayer = forwardRef<
           const specific = describeStreamResolutionError(resolved);
           setStreamError(
             specific ||
-              `As instâncias públicas CORS (Piped / Invidious) bloquearam ou limitaram temporariamente a extração direta de "${videoTitleRef.current}" (${videoId}).`
+              `As instâncias públicas CORS (Piped / Invidious) bloquearam ou limitaram temporariamente a extração direta de "${videoTitleRef.current}" (${videoId}). Configure o Cloudflare Worker para tentar novamente.`
           );
           setStatusText(
             specific
-              ? `Stream indisponível para (${videoId}). Alterne para o modo IFrame.`
-              : `Stream direto indisponível nas instâncias públicas para (${videoId}). Clique em Reconectar ou alterne o modo.`
+              ? `Stream indisponível para (${videoId}).`
+              : `Stream direto indisponível nas instâncias públicas para (${videoId}). Clique em Reconectar ou configure o Cloudflare Worker.`
           );
         }
       } catch (err) {
@@ -872,12 +808,7 @@ export const LocalModeCanvasPlayer = forwardRef<
           setStatusText(`Erro no stream (${videoId}): ${msg}`);
         }
       }
-    }, [
-      externalStreamOverride,
-      resetActivePlayback,
-      streamAndDemuxMp4Url,
-      videoId,
-    ]);
+    }, [resetActivePlayback, streamAndDemuxMp4Url, videoId]);
 
     const startVideoSessionRef = useRef(startVideoSession);
     useEffect(() => {
@@ -896,7 +827,7 @@ export const LocalModeCanvasPlayer = forwardRef<
           }
         }
       };
-    }, [videoId, externalStreamOverride?.mp4Url]);
+    }, [videoId]);
 
     // Clean up Web Worker on unmount
     useEffect(() => {
@@ -1023,56 +954,48 @@ export const LocalModeCanvasPlayer = forwardRef<
     };
 
     return (
-      <div
-        className="canvas-mode-stage"
-        id={hideHud ? undefined : 'local-mode-canvas-stage'}
-        style={hideHud ? { width: '100%', height: '100%' } : undefined}
-      >
+      <div className="canvas-mode-stage" id="local-mode-canvas-stage">
         {/* Top Overlay Diagnostics for Serverless YouTube Stream -> MP4Box.js + TinyH264 WASM Worker */}
-        {!hideHud && (
-          <div className="canvas-mode-stage__hud">
-            <div className="canvas-mode-stage__badges">
-              <span className="canvas-mode-badge canvas-mode-badge--local">
-                <Cpu size={12} />
-                <span>
-                  BACKENDLESS MODE • MP4Box.js + TinyH264 WASM Worker (WebGL)
-                </span>
-              </span>
-              <span className="canvas-mode-badge">
-                {dimensionsLabel} • {fpsEstimate}fps • {naluCounter} NALUs
-              </span>
-              <span className="canvas-mode-badge">
-                {formatTime(currentTimeSec)} / {formatTime(durationSec)}
-              </span>
-            </div>
-
-            <div className="canvas-mode-stage__actions">
-              <span
-                className="canvas-mode-badge"
-                title={`YouTube Stream Source: https://www.youtube.com/watch?v=${videoId}`}
-              >
-                <Radio size={11} />
-                <span>yt:{videoId}</span>
-              </span>
-
-              <button
-                id="btn-local-reload-stream"
-                type="button"
-                className="canvas-hud-btn"
-                onClick={() => startVideoSession()}
-                title="Reconectar e demuxar stream YouTube (itag=18) no Web Worker WASM"
-              >
-                <RefreshCw size={12} />
-                <span>Reconectar</span>
-              </button>
-            </div>
+        <div className="canvas-mode-stage__hud">
+          <div className="canvas-mode-stage__badges">
+            <span className="canvas-mode-badge canvas-mode-badge--local">
+              <Cpu size={12} />
+              <span>MP4Box.js + TinyH264 WASM Worker (WebGL)</span>
+            </span>
+            <span className="canvas-mode-badge">
+              {dimensionsLabel} • {fpsEstimate}fps • {naluCounter} NALUs
+            </span>
+            <span className="canvas-mode-badge">
+              {formatTime(currentTimeSec)} / {formatTime(durationSec)}
+            </span>
           </div>
-        )}
+
+          <div className="canvas-mode-stage__actions">
+            <span
+              className="canvas-mode-badge"
+              title={`YouTube Stream Source: https://www.youtube.com/watch?v=${videoId}`}
+            >
+              <Radio size={11} />
+              <span>yt:{videoId}</span>
+            </span>
+
+            <button
+              id="btn-local-reload-stream"
+              type="button"
+              className="canvas-hud-btn"
+              onClick={() => startVideoSession()}
+              title="Reconectar e demuxar stream YouTube (itag=18) no Web Worker WASM"
+            >
+              <RefreshCw size={12} />
+              <span>Reconectar</span>
+            </button>
+          </div>
+        </div>
 
         {/* Pure WebGL HTML5 <canvas> surface (NO <video> element in DOM) */}
         <canvas
           ref={canvasRef}
-          id={hideHud ? 'external-mp4-h264-canvas' : 'local-mode-h264-canvas'}
+          id="local-mode-h264-canvas"
           className="canvas-mode-stage__canvas"
           width={640}
           height={360}
@@ -1140,12 +1063,10 @@ export const LocalModeCanvasPlayer = forwardRef<
         <audio ref={audioRef} preload="auto" style={{ display: 'none' }} />
 
         {/* Bottom Status Telemetry Pill */}
-        {!hideHud && (
-          <div className="canvas-mode-stage__footer">
-            <span className="canvas-mode-stage__source">{sourceLabel}</span>
-            <span className="canvas-mode-stage__status">{statusText}</span>
-          </div>
-        )}
+        <div className="canvas-mode-stage__footer">
+          <span className="canvas-mode-stage__source">{sourceLabel}</span>
+          <span className="canvas-mode-stage__status">{statusText}</span>
+        </div>
       </div>
     );
   }

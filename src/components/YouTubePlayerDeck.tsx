@@ -10,23 +10,17 @@ import {
   VolumeX,
   Maximize2,
   Minimize2,
-  Cpu,
   ListMusic,
   Heart,
   ExternalLink,
   Repeat,
   RefreshCw,
-  Layers,
-  Globe,
-  MonitorPlay,
   Cloud,
+  KeyRound,
+  Copy,
+  Check,
 } from 'lucide-react';
-import type {
-  YouTubeVideo,
-  HardwareProfile,
-  ResolutionQuality,
-  PlaybackMode,
-} from '../types/tesla';
+import type { YouTubeVideo } from '../types/tesla';
 import {
   installDriveVideoGuard,
   activateWebAudioKeepAlive,
@@ -35,204 +29,86 @@ import {
   LocalModeCanvasPlayer,
   type CanvasPlayerHandle,
 } from './LocalModeCanvasPlayer';
-import { ExternalModeCanvasPlayer } from './ExternalModeCanvasPlayer';
 import {
   getSavedCloudflareWorkerUrl,
   setSavedCloudflareWorkerUrl,
+  getSavedCloudflareWorkerToken,
+  setSavedCloudflareWorkerToken,
+  applyWorkerConfigFromUrlHash,
+  buildWorkerMagicLink,
 } from '../services/corsStreamResolver';
-
-declare global {
-  interface Window {
-    YT?: {
-      Player: new (
-        elementId: string | HTMLElement,
-        options: {
-          host?: string;
-          videoId: string;
-          playerVars?: Record<string, string | number>;
-          events?: {
-            onReady?: (event: { target: YTPlayerInstance }) => void;
-            onStateChange?: (event: {
-              data: number;
-              target: YTPlayerInstance;
-            }) => void;
-            onError?: (event: { data: number }) => void;
-          };
-        }
-      ) => YTPlayerInstance;
-      PlayerState?: {
-        ENDED: number;
-        PLAYING: number;
-        PAUSED: number;
-        BUFFERING: number;
-        CUED: number;
-      };
-    };
-    onYouTubeIframeAPIReady?: () => void;
-  }
-}
-
-interface YTPlayerInstance {
-  loadVideoById: (
-    videoIdOrOptions:
-      | string
-      | { videoId: string; startSeconds?: number; suggestedQuality?: string }
-  ) => void;
-  playVideo: () => void;
-  pauseVideo: () => void;
-  seekTo: (seconds: number, allowSeekAhead: boolean) => void;
-  getCurrentTime: () => number;
-  getDuration: () => number;
-  mute: () => void;
-  unMute: () => void;
-  isMuted: () => boolean;
-  setVolume: (volume: number) => void;
-  setPlaybackQuality: (suggestedQuality: string) => void;
-  getPlayerState: () => number;
-  destroy: () => void;
-}
 
 interface YouTubePlayerDeckProps {
   currentVideo: YouTubeVideo;
   queue: YouTubeVideo[];
   currentQueueIndex: number;
   activePlaylistTitle?: string;
-  hardwareProfile: HardwareProfile;
-  resolution: ResolutionQuality;
   isViewportMaximized: boolean;
   isLiked: boolean;
   onToggleViewportMaximize: () => void;
   onSelectQueueVideo: (video: YouTubeVideo, index: number) => void;
   onNextVideo: () => void;
   onPrevVideo: () => void;
-  onToggleHardwareProfile: () => void;
   onToggleLike: (video: YouTubeVideo) => void;
 }
-
-const PLAYBACK_MODE_STORAGE_KEY = 'tesla_play_playback_mode_v1';
 
 export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
   currentVideo,
   queue,
   currentQueueIndex,
   activePlaylistTitle,
-  hardwareProfile,
-  resolution,
   isViewportMaximized,
   isLiked,
   onToggleViewportMaximize,
   onSelectQueueVideo,
   onNextVideo,
   onPrevVideo,
-  onToggleHardwareProfile,
   onToggleLike,
 }) => {
-  const playerContainerRef = useRef<HTMLDivElement | null>(null);
-  const playerInstanceRef = useRef<YTPlayerInstance | null>(null);
   const canvasPlayerRef = useRef<CanvasPlayerHandle | null>(null);
   const compositorCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const userPausedRef = useRef<boolean>(false);
-  const lastKnownTimeRef = useRef<number>(0);
-
-  const [playbackMode, setPlaybackMode] = useState<PlaybackMode>(() => {
-    const saved = localStorage.getItem(PLAYBACK_MODE_STORAGE_KEY);
-    if (
-      saved === 'backendless' ||
-      saved === 'local' ||
-      saved === 'external' ||
-      saved === 'iframe'
-    ) {
-      return saved === 'local' ? 'backendless' : saved;
-    }
-    return 'backendless';
-  });
 
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [autoContinuousPlay, setAutoContinuousPlay] = useState<boolean>(true);
   const [showQueueDrawer, setShowQueueDrawer] = useState<boolean>(false);
   const [wakeLockActive, setWakeLockActive] = useState<boolean>(false);
-  const [apiReady, setApiReady] = useState<boolean>(Boolean(window.YT?.Player));
   const [showCfModal, setShowCfModal] = useState<boolean>(false);
   const [cfWorkerUrlInput, setCfWorkerUrlInput] = useState<string>(() =>
     getSavedCloudflareWorkerUrl()
   );
+  const [cfWorkerTokenInput, setCfWorkerTokenInput] = useState<string>(() =>
+    getSavedCloudflareWorkerToken()
+  );
   const [cfWorkerActive, setCfWorkerActive] = useState<boolean>(() =>
     Boolean(getSavedCloudflareWorkerUrl())
   );
+  const [copiedMagicLink, setCopiedMagicLink] = useState<boolean>(false);
 
-  const onNextVideoRef = useRef(onNextVideo);
-  const autoContinuousPlayRef = useRef(autoContinuousPlay);
-  const resolutionRef = useRef(resolution);
-  const playbackModeRef = useRef(playbackMode);
-
-  useEffect(() => {
-    onNextVideoRef.current = onNextVideo;
-    autoContinuousPlayRef.current = autoContinuousPlay;
-    resolutionRef.current = resolution;
-    playbackModeRef.current = playbackMode;
-  }, [onNextVideo, autoContinuousPlay, resolution, playbackMode]);
-
-  const handleSelectPlaybackMode = useCallback((mode: PlaybackMode) => {
-    // If leaving iframe mode, destroy YT instance cleanly
-    if (mode !== 'iframe' && playerInstanceRef.current) {
-      try {
-        playerInstanceRef.current.destroy();
-      } catch {
-        // ignore
-      }
-      playerInstanceRef.current = null;
-    }
-    setPlaybackMode(mode);
-    localStorage.setItem(PLAYBACK_MODE_STORAGE_KEY, mode);
-    userPausedRef.current = false;
+  // Force video decoder resync at current timestamp
+  const forceVideoDecoderResync = useCallback(() => {
+    canvasPlayerRef.current?.resync();
     setIsPlaying(true);
   }, []);
 
-  // Force video decoder resync at current timestamp
-  const forceVideoDecoderResync = useCallback(
-    (microNudgeOnly = false) => {
-      if (playbackModeRef.current !== 'iframe') {
-        if (!microNudgeOnly) {
-          canvasPlayerRef.current?.resync();
-          setIsPlaying(true);
-        }
-        return;
-      }
-
-      const player = playerInstanceRef.current;
-      if (!player || userPausedRef.current) return;
-      try {
-        const currentSec =
-          player.getCurrentTime() || lastKnownTimeRef.current || 0;
-        if (microNudgeOnly) {
-          player.playVideo();
-          if (currentSec > 0) {
-            player.seekTo(currentSec + 0.04, true);
-          }
-        } else {
-          player.loadVideoById({
-            videoId: currentVideo.id,
-            startSeconds: Math.max(0, currentSec),
-            suggestedQuality: resolutionRef.current,
-          });
-          player.playVideo();
-        }
-        setIsPlaying(true);
-      } catch {
-        // ignore if player not ready
-      }
-    },
-    [currentVideo.id]
-  );
-
-  // Install OS/Browser Drive Video Guard & Network Handover Listener
+  // Support applying #worker=...&token=... dynamically if pasted while app is open
   useEffect(() => {
-    installDriveVideoGuard(() => {
-      if (!userPausedRef.current && playbackModeRef.current === 'iframe') {
-        forceVideoDecoderResync(true);
+    const onHashChange = () => {
+      const result = applyWorkerConfigFromUrlHash();
+      if (result.applied) {
+        setCfWorkerUrlInput(result.workerUrl);
+        setCfWorkerTokenInput(result.workerToken);
+        setCfWorkerActive(Boolean(result.workerUrl));
+        forceVideoDecoderResync();
       }
-    });
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, [forceVideoDecoderResync]);
+
+  // Install OS/Browser Drive Video Guard & WebAudio Keep-Alive
+  useEffect(() => {
+    installDriveVideoGuard();
 
     const handleFirstInteraction = () => {
       activateWebAudioKeepAlive();
@@ -241,18 +117,10 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
       passive: true,
     });
 
-    const handleNetworkOnline = () => {
-      if (!userPausedRef.current && playbackModeRef.current === 'iframe') {
-        forceVideoDecoderResync(false);
-      }
-    };
-    window.addEventListener('online', handleNetworkOnline);
-
     return () => {
       window.removeEventListener('pointerdown', handleFirstInteraction);
-      window.removeEventListener('online', handleNetworkOnline);
     };
-  }, [forceVideoDecoderResync]);
+  }, []);
 
   // Continuous Canvas Compositor Heartbeat
   useEffect(() => {
@@ -278,34 +146,6 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
     return () => window.cancelAnimationFrame(rafId);
   }, []);
 
-  // Active 450ms Watchdog for IFrame Mode
-  useEffect(() => {
-    if (playbackMode !== 'iframe') return;
-
-    const interval = window.setInterval(() => {
-      const player = playerInstanceRef.current;
-      if (!player) return;
-      try {
-        const currentSec = player.getCurrentTime();
-        if (typeof currentSec === 'number' && currentSec > 0) {
-          lastKnownTimeRef.current = currentSec;
-        }
-        const state = player.getPlayerState();
-        if (!userPausedRef.current && (state === 2 || state === 5)) {
-          player.playVideo();
-          if (currentSec > 0) {
-            player.seekTo(currentSec + 0.03, true);
-          }
-          setIsPlaying(true);
-        }
-      } catch {
-        // ignore
-      }
-    }, 450);
-
-    return () => window.clearInterval(interval);
-  }, [playbackMode]);
-
   // Request Screen Wake Lock for continuous playback in Tesla browser
   useEffect(() => {
     let wakeLockObj: WakeLockSentinel | null = null;
@@ -330,203 +170,18 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
     };
   }, []);
 
-  // Load YouTube IFrame Player API script once
-  useEffect(() => {
-    if (window.YT?.Player) {
-      return;
-    }
-
-    const existingScript = document.querySelector(
-      'script[src="https://www.youtube.com/iframe_api"]'
-    );
-    if (!existingScript) {
-      const tag = document.createElement('script');
-      tag.src = 'https://www.youtube.com/iframe_api';
-      tag.async = true;
-      document.body.appendChild(tag);
-    }
-
-    const prevCallback = window.onYouTubeIframeAPIReady;
-    window.onYouTubeIframeAPIReady = () => {
-      if (prevCallback) prevCallback();
-      setApiReady(true);
-    };
-  }, []);
-
-  // Initialize YT.Player instance when in IFrame mode
-  useEffect(() => {
-    if (
-      playbackMode !== 'iframe' ||
-      !apiReady ||
-      !playerContainerRef.current ||
-      !window.YT?.Player
-    ) {
-      return;
-    }
-
-    userPausedRef.current = false;
-    lastKnownTimeRef.current = 0;
-
-    if (playerInstanceRef.current) {
-      try {
-        playerInstanceRef.current.loadVideoById({
-          videoId: currentVideo.id,
-          suggestedQuality: resolution,
-        });
-        playerInstanceRef.current.setPlaybackQuality(resolution);
-        return;
-      } catch {
-        // Recreate if instance became stale
-      }
-    }
-
-    const mountNode = document.createElement('div');
-    playerContainerRef.current.innerHTML = '';
-    playerContainerRef.current.appendChild(mountNode);
-
-    const player = new window.YT.Player(mountNode, {
-      host: 'https://www.youtube-nocookie.com',
-      videoId: currentVideo.id,
-      playerVars: {
-        autoplay: 1,
-        controls: 1,
-        rel: 0,
-        modestbranding: 1,
-        playsinline: 1,
-        enablejsapi: 1,
-        iv_load_policy: 3,
-        vq: resolution,
-        origin: window.location.origin,
-      },
-      events: {
-        onReady: (event) => {
-          try {
-            event.target.setPlaybackQuality(resolution);
-            event.target.playVideo();
-            setIsPlaying(true);
-          } catch {
-            // Ignore autoplay restriction before first touch
-          }
-        },
-        onStateChange: (event) => {
-          if (event.data === 1) {
-            setIsPlaying(true);
-            try {
-              event.target.setPlaybackQuality(resolution);
-            } catch {
-              // ignore
-            }
-          } else if (event.data === 2) {
-            if (!userPausedRef.current) {
-              try {
-                const t = event.target.getCurrentTime() || 0;
-                event.target.playVideo();
-                if (t > 0) {
-                  event.target.seekTo(t + 0.03, true);
-                }
-                setIsPlaying(true);
-              } catch {
-                setIsPlaying(false);
-              }
-            } else {
-              setIsPlaying(false);
-            }
-          } else if (event.data === 0 && autoContinuousPlayRef.current) {
-            userPausedRef.current = false;
-            onNextVideoRef.current();
-          }
-        },
-      },
-    });
-
-    playerInstanceRef.current = player;
-  }, [playbackMode, apiReady, currentVideo.id, resolution]);
-
-  // Apply resolution quality change dynamically when MCU profile switches
-  useEffect(() => {
-    if (playbackMode === 'iframe' && playerInstanceRef.current) {
-      try {
-        playerInstanceRef.current.setPlaybackQuality(resolution);
-      } catch {
-        // ignore if player not ready yet
-      }
-    }
-  }, [playbackMode, resolution]);
-
   const handleTogglePlay = useCallback(() => {
     activateWebAudioKeepAlive();
+    canvasPlayerRef.current?.togglePlay();
+  }, []);
 
-    if (playbackMode !== 'iframe') {
-      canvasPlayerRef.current?.togglePlay();
-      return;
-    }
-
-    const player = playerInstanceRef.current;
-    if (!player) return;
-    try {
-      const state = player.getPlayerState();
-      if (state === 1) {
-        userPausedRef.current = true;
-        (
-          window as unknown as { __teslaAllowMediaPause?: boolean }
-        ).__teslaAllowMediaPause = true;
-        player.pauseVideo();
-        (
-          window as unknown as { __teslaAllowMediaPause?: boolean }
-        ).__teslaAllowMediaPause = false;
-        setIsPlaying(false);
-      } else {
-        userPausedRef.current = false;
-        player.playVideo();
-        setIsPlaying(true);
-      }
-    } catch {
-      setIsPlaying((prev) => !prev);
-    }
-  }, [playbackMode]);
-
-  const handleSeekOffset = useCallback(
-    (deltaSeconds: number) => {
-      if (playbackMode !== 'iframe') {
-        canvasPlayerRef.current?.seekBy(deltaSeconds);
-        return;
-      }
-
-      const player = playerInstanceRef.current;
-      if (!player) return;
-      try {
-        const current = player.getCurrentTime() || 0;
-        const target = Math.max(0, current + deltaSeconds);
-        userPausedRef.current = false;
-        player.seekTo(target, true);
-        player.playVideo();
-      } catch {
-        // ignore
-      }
-    },
-    [playbackMode]
-  );
+  const handleSeekOffset = useCallback((deltaSeconds: number) => {
+    canvasPlayerRef.current?.seekBy(deltaSeconds);
+  }, []);
 
   const handleToggleMute = useCallback(() => {
-    if (playbackMode !== 'iframe') {
-      canvasPlayerRef.current?.toggleMute();
-      return;
-    }
-
-    const player = playerInstanceRef.current;
-    if (!player) return;
-    try {
-      if (player.isMuted()) {
-        player.unMute();
-        setIsMuted(false);
-      } else {
-        player.mute();
-        setIsMuted(true);
-      }
-    } catch {
-      setIsMuted((prev) => !prev);
-    }
-  }, [playbackMode]);
+    canvasPlayerRef.current?.toggleMute();
+  }, []);
 
   return (
     <section
@@ -536,69 +191,14 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
       }`}
       aria-label="Reprodutor Integrado YouTube"
     >
-      {/* Top Status, Engine Mode Switcher & Viewport Bar */}
+      {/* Top Status & Viewport Bar */}
       <div className="player-deck__topbar">
         <div className="player-deck__meta-badge-group">
-          <button
-            id="btn-mode-backendless"
-            type="button"
-            className={`touch-pill-btn ${
-              playbackMode === 'backendless' || playbackMode === 'local'
-                ? 'touch-pill-btn--mode-local'
-                : ''
-            }`}
-            onClick={() => handleSelectPlaybackMode('backendless')}
-            title="Backendless mode: mp4box.js + tinyh264 / Broadway WASM renderizando no <canvas> + <audio> (Sem tag <video>)"
-          >
-            <Layers size={13} />
-            <span>Backendless</span>
-          </button>
-
-          <button
-            id="btn-mode-external"
-            type="button"
-            className={`touch-pill-btn ${
-              playbackMode === 'external' ? 'touch-pill-btn--mode-external' : ''
-            }`}
-            onClick={() => handleSelectPlaybackMode('external')}
-            title="External mode: APIs públicas Piped / Invidious CORS + decodificador WebAssembly ogv.js + <canvas> + <audio>"
-          >
-            <Globe size={13} />
-            <span>External mode</span>
-          </button>
-
-          <button
-            id="btn-mode-iframe"
-            type="button"
-            className={`touch-pill-btn ${
-              playbackMode === 'iframe' ? 'touch-pill-btn--active' : ''
-            }`}
-            onClick={() => handleSelectPlaybackMode('iframe')}
-            title="Modo IFrame tradicional (/embed/VIDEO_ID)"
-          >
-            <MonitorPlay size={13} />
-            <span>IFrame</span>
-          </button>
-
-          <button
-            id="btn-toggle-mcu-profile"
-            type="button"
-            className="touch-pill-btn"
-            onClick={onToggleHardwareProfile}
-            title="Alternar resolução entre 720p (MCU2 Atom) e 1080p (MCU3 Ryzen)"
-          >
-            <Cpu size={13} />
-            <span>{hardwareProfile === 'MCU2_ATOM' ? '720p' : '1080p'}</span>
-          </button>
-
           <button
             id="btn-resync-video-stream"
             type="button"
             className="touch-pill-btn"
-            onClick={() => {
-              userPausedRef.current = false;
-              forceVideoDecoderResync(false);
-            }}
+            onClick={forceVideoDecoderResync}
             title="Destravar e sincronizar quadro de vídeo no segundo atual"
           >
             <RefreshCw size={13} />
@@ -614,10 +214,10 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
               cfWorkerActive ? 'touch-pill-btn--mode-local' : ''
             }`}
             onClick={() => setShowCfModal(true)}
-            title="Configurar Cloudflare Worker Gateway para desbloquear streaming direto do YouTube"
+            title="Configurar Stream Worker Gateway (URL e Token de Acesso)"
           >
             <Cloud size={13} />
-            <span>{cfWorkerActive ? 'Cloudflare Ativo' : 'Cloudflare Worker'}</span>
+            <span>{cfWorkerActive ? 'Worker Ativo' : 'Stream Worker'}</span>
           </button>
 
           <button
@@ -639,61 +239,19 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
         </div>
       </div>
 
-      {/* Main Video Stage: Backendless mode (<canvas> + <audio>) | External mode (<canvas> + <audio>) | IFrame */}
+      {/* Main Video Stage: Canvas + Audio Player (NO <video> tag) */}
       <div className="player-deck__stage player-deck__stage--drive-compositor">
-        {(playbackMode === 'backendless' || playbackMode === 'local') && (
-          <LocalModeCanvasPlayer
-            ref={canvasPlayerRef}
-            videoId={currentVideo.id}
-            videoTitle={currentVideo.title}
-            isPlaying={isPlaying}
-            isMuted={isMuted}
-            autoContinuousPlay={autoContinuousPlay}
-            onPlayStateChange={(playing) => {
-              userPausedRef.current = !playing;
-              setIsPlaying(playing);
-            }}
-            onMuteStateChange={(muted) => setIsMuted(muted)}
-            onEnded={onNextVideo}
-          />
-        )}
-
-        {playbackMode === 'external' && (
-          <ExternalModeCanvasPlayer
-            ref={canvasPlayerRef}
-            videoId={currentVideo.id}
-            videoTitle={currentVideo.title}
-            isPlaying={isPlaying}
-            isMuted={isMuted}
-            autoContinuousPlay={autoContinuousPlay}
-            onPlayStateChange={(playing) => {
-              userPausedRef.current = !playing;
-              setIsPlaying(playing);
-            }}
-            onMuteStateChange={(muted) => setIsMuted(muted)}
-            onEnded={onNextVideo}
-          />
-        )}
-
-        {playbackMode === 'iframe' && (
-          <>
-            <div
-              ref={playerContainerRef}
-              className="player-deck__iframe-host"
-              id="yt-iframe-mount"
-            />
-
-            {!apiReady && (
-              <iframe
-                className="player-deck__fallback-iframe"
-                src={`https://www.youtube-nocookie.com/embed/${currentVideo.id}?autoplay=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1&vq=${resolution}`}
-                title={currentVideo.title}
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                allowFullScreen
-              />
-            )}
-          </>
-        )}
+        <LocalModeCanvasPlayer
+          ref={canvasPlayerRef}
+          videoId={currentVideo.id}
+          videoTitle={currentVideo.title}
+          isPlaying={isPlaying}
+          isMuted={isMuted}
+          autoContinuousPlay={autoContinuousPlay}
+          onPlayStateChange={(playing) => setIsPlaying(playing)}
+          onMuteStateChange={(muted) => setIsMuted(muted)}
+          onEnded={onNextVideo}
+        />
 
         {/* Transparent Canvas Heartbeat */}
         <canvas
@@ -843,11 +401,11 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
 
           <a
             id="link-open-embed-tab"
-            href={`https://www.youtube-nocookie.com/embed/${currentVideo.id}?autoplay=1`}
+            href={`https://www.youtube.com/watch?v=${currentVideo.id}`}
             target="_blank"
             rel="noreferrer"
             className="transport-btn"
-            title="Abrir stream /embed direto em nova aba"
+            title="Abrir vídeo no YouTube em nova aba"
           >
             <ExternalLink size={15} />
           </a>
@@ -863,9 +421,7 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
                 Fila de Reprodução Contínua:{' '}
                 {activePlaylistTitle || 'Seleção Atual'}
               </strong>
-              <span>
-                Avanço automático ativado para o modo {playbackMode.toUpperCase()}
-              </span>
+              <span>Avanço automático ativado na fila de reprodução</span>
             </div>
             <button
               id="btn-close-queue-drawer"
@@ -907,7 +463,7 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
         </div>
       )}
 
-      {/* Cloudflare Worker Gateway Modal */}
+      {/* Stream Worker Gateway Modal */}
       {showCfModal && (
         <div
           className="cf-modal-backdrop"
@@ -919,7 +475,7 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
             <div className="cf-modal-header">
               <div className="cf-modal-title">
                 <Cloud size={20} className="cf-modal-icon" />
-                <h3>Cloudflare Worker Gateway</h3>
+                <h3>Stream Worker Gateway</h3>
               </div>
               <button
                 type="button"
@@ -931,51 +487,104 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
             </div>
 
             <p className="cf-modal-desc">
-              O Cloudflare Worker contorna o bloqueio de bot do YouTube e injeta cabeçalhos CORS, permitindo que qualquer vídeo seja reproduzido no modo <strong>Backendless</strong> ou <strong>External</strong> no Tesla sem usar a tag &lt;video&gt;.
+              Configure a URL e o token de acesso do seu Worker Python (ex.:
+              Asuswrt-Merlin / Tailscale). Você também pode configurar tudo com
+              1 clique abrindo{' '}
+              <code>#worker=URL&amp;token=SEU_TOKEN</code> no navegador do Tesla.
             </p>
 
             <div className="cf-modal-form-group">
-              <label htmlFor="cf-worker-url-input">URL do seu Worker Cloudflare:</label>
+              <label htmlFor="cf-worker-url-input">URL do Worker:</label>
               <input
                 id="cf-worker-url-input"
                 type="url"
-                placeholder="https://tesla-player-stream.seu-subdominio.workers.dev"
+                placeholder="https://seu-roteador.ts.net"
                 value={cfWorkerUrlInput}
                 onChange={(e) => setCfWorkerUrlInput(e.target.value)}
                 className="cf-modal-input"
               />
+            </div>
+
+            <div className="cf-modal-form-group">
+              <label htmlFor="cf-worker-token-input">
+                <KeyRound
+                  size={12}
+                  style={{ verticalAlign: 'middle', marginRight: 5 }}
+                />
+                Token de Acesso (Bearer Auth):
+              </label>
+              <input
+                id="cf-worker-token-input"
+                type="password"
+                placeholder="Conteúdo de /opt/etc/tesla-worker/.token"
+                value={cfWorkerTokenInput}
+                onChange={(e) => setCfWorkerTokenInput(e.target.value)}
+                className="cf-modal-input"
+                autoComplete="off"
+              />
               <span className="cf-modal-hint">
-                Consulte o arquivo <code>cloudflare-worker/README.md</code> para o passo a passo de implantação em 2 minutos (plano grátis).
+                Consulte <code>worker/README.md</code> para gerar o token no
+                Asuswrt-Merlin e usar o link mágico <code>#worker=...&amp;token=...</code>.
               </span>
             </div>
 
             <div className="cf-modal-actions">
+              {cfWorkerUrlInput.trim() && (
+                <button
+                  type="button"
+                  className="touch-pill-btn"
+                  onClick={() => {
+                    const link = buildWorkerMagicLink(
+                      cfWorkerUrlInput,
+                      cfWorkerTokenInput
+                    );
+                    if (navigator.clipboard) {
+                      navigator.clipboard.writeText(link).catch(() => undefined);
+                      setCopiedMagicLink(true);
+                      window.setTimeout(() => setCopiedMagicLink(false), 2500);
+                    }
+                  }}
+                  title="Copia um link com #worker=...&token=... que configura o Tesla automaticamente sem digitar"
+                >
+                  {copiedMagicLink ? <Check size={13} /> : <Copy size={13} />}
+                  <span>
+                    {copiedMagicLink ? 'Link Copiado!' : 'Copiar Link (#)'}
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
                 className="touch-pill-btn touch-pill-btn--danger"
                 onClick={() => {
                   setSavedCloudflareWorkerUrl('');
+                  setSavedCloudflareWorkerToken('');
                   setCfWorkerUrlInput('');
+                  setCfWorkerTokenInput('');
                   setCfWorkerActive(false);
                   setShowCfModal(false);
-                  forceVideoDecoderResync(false);
+                  forceVideoDecoderResync();
                 }}
               >
-                Remover Gateway
+                Remover
               </button>
 
               <button
                 type="button"
                 className="touch-pill-btn touch-pill-btn--primary"
                 onClick={() => {
-                  const cleaned = cfWorkerUrlInput.trim().replace(/\/+$/, '');
-                  setSavedCloudflareWorkerUrl(cleaned);
-                  setCfWorkerActive(Boolean(cleaned));
+                  const cleanedUrl = cfWorkerUrlInput
+                    .trim()
+                    .replace(/\/+$/, '');
+                  const cleanedToken = cfWorkerTokenInput.trim();
+                  setSavedCloudflareWorkerUrl(cleanedUrl);
+                  setSavedCloudflareWorkerToken(cleanedToken);
+                  setCfWorkerActive(Boolean(cleanedUrl));
                   setShowCfModal(false);
-                  forceVideoDecoderResync(false);
+                  forceVideoDecoderResync();
                 }}
               >
-                Salvar & Conectar
+                Salvar &amp; Conectar
               </button>
             </div>
           </div>

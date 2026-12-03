@@ -1,0 +1,58 @@
+# Tesla Player - Python Stream Worker (Asuswrt-Merlin / Entware)
+
+Lightweight zero-dependency Python 3 HTTP stream gateway for resolving and proxying YouTube MP4/AAC streams with CORS and `Range` support, designed to run on a home router with **Asuswrt-Merlin** + **Entware**.
+
+## Security Model
+
+- **Fail-closed Bearer Auth**: The worker refuses to start unless `WORKER_TOKEN` or `/opt/etc/tesla-worker/.token` is set.
+- **HMAC-SHA256 Signed Proxy URLs**: `GET /info` requires `Authorization: Bearer <token>` and returns time-limited (6h) HMAC-signed `/proxy?url=...&exp=...&sig=...` URLs, so `<audio>` and `fetch()` both work without exposing your master token in media URLs.
+- **SSRF Protection**: `/proxy` strictly allows only `https://*.googlevideo.com` targets, preventing any access to LAN/router addresses.
+
+## Files
+
+- [`server.py`](./server.py): Zero-dependency Python 3 server (`ThreadingHTTPServer`) streaming in 64 KB chunks without buffering videos in RAM.
+- [`S99tesla-worker`](./S99tesla-worker): Entware init script for `/opt/etc/init.d/S99tesla-worker`.
+
+## Installation on Asuswrt-Merlin (Entware)
+
+```sh
+mkdir -p /opt/etc/tesla-worker
+cp worker/server.py /opt/etc/tesla-worker/server.py
+cp worker/S99tesla-worker /opt/etc/init.d/S99tesla-worker
+chmod +x /opt/etc/init.d/S99tesla-worker
+
+# Generate a strong secret token (keep this private!)
+/opt/bin/python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > /opt/etc/tesla-worker/.token
+chmod 600 /opt/etc/tesla-worker/.token
+
+# View your token so you can put it in your setup link
+cat /opt/etc/tesla-worker/.token
+
+# Start the worker
+/opt/etc/init.d/S99tesla-worker start
+```
+
+Manage the service with:
+
+```sh
+/opt/etc/init.d/S99tesla-worker {start|stop|restart|status}
+```
+
+## One-Click Setup in the Tesla Browser (No Typing!)
+
+Open this URL once in your Tesla browser (or save it as a private bookmark):
+
+```text
+https://jvitor83.github.io/tesla-player/#worker=https://YOUR-HOST.ts.net&token=YOUR_SECRET_TOKEN
+```
+
+- Because it uses `#` (URL fragment), the token is **never sent to GitHub Pages** or any server logs.
+- The app automatically saves both URL and token to `localStorage` and immediately clears `#...` from the address bar.
+- You can also inspect, edit, or copy the setup link anytime from the **Worker** button in the top bar.
+
+## Endpoints
+
+- `GET /health`: Public health check (`{"status": "ok", "auth": "required", ...}`).
+- `GET /info?id=VIDEO_ID`: Requires `Authorization: Bearer <token>`. Returns video metadata and HMAC-signed `mp4StreamUrl` / `audioUrl`.
+- `GET /stream?id=VIDEO_ID[&type=audio]`: Requires `Authorization: Bearer <token>`. Streams resolved video or audio directly.
+- `GET /proxy?url=ENCODED_URL&exp=TS&sig=HMAC`: Requires valid HMAC signature (or Bearer token) and `https://*.googlevideo.com` target host.

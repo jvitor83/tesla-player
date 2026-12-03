@@ -47,6 +47,17 @@ export const PUBLIC_CORS_INSTANCES: PublicStreamInstance[] = [
 ];
 
 export const CF_WORKER_URL_STORAGE_KEY = 'tesla_player_cf_worker_url';
+export const CF_WORKER_TOKEN_STORAGE_KEY = 'tesla_player_cf_worker_token';
+
+const inFlightResolutions = new Map<string, Promise<ResolvedCorsStream>>();
+const recentResolutionCache = new Map<
+  string,
+  { expiresAt: number; result: ResolvedCorsStream }
+>();
+
+export function clearStreamResolutionCache(): void {
+  recentResolutionCache.clear();
+}
 
 export function getSavedCloudflareWorkerUrl(): string {
   try {
@@ -59,20 +70,120 @@ export function getSavedCloudflareWorkerUrl(): string {
 export function setSavedCloudflareWorkerUrl(url: string): void {
   try {
     if (url.trim()) {
-      localStorage.setItem(CF_WORKER_URL_STORAGE_KEY, url.trim().replace(/\/+$/, ''));
+      localStorage.setItem(
+        CF_WORKER_URL_STORAGE_KEY,
+        url.trim().replace(/\/+$/, '')
+      );
     } else {
       localStorage.removeItem(CF_WORKER_URL_STORAGE_KEY);
     }
+    clearStreamResolutionCache();
   } catch {
     // ignore
   }
+}
+
+export function getSavedCloudflareWorkerToken(): string {
+  try {
+    return (localStorage.getItem(CF_WORKER_TOKEN_STORAGE_KEY) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function setSavedCloudflareWorkerToken(token: string): void {
+  try {
+    if (token.trim()) {
+      localStorage.setItem(CF_WORKER_TOKEN_STORAGE_KEY, token.trim());
+    } else {
+      localStorage.removeItem(CF_WORKER_TOKEN_STORAGE_KEY);
+    }
+    clearStreamResolutionCache();
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Reads `#worker=https://...&token=...` from the URL hash fragment (never sent to servers),
+ * persists the values into localStorage, and immediately scrubs the hash from the address bar.
+ */
+export function applyWorkerConfigFromUrlHash(): {
+  applied: boolean;
+  workerUrl: string;
+  workerToken: string;
+} {
+  if (typeof window === 'undefined') {
+    return { applied: false, workerUrl: '', workerToken: '' };
+  }
+  const rawHash = window.location.hash.replace(/^#/, '');
+  if (!rawHash) {
+    return {
+      applied: false,
+      workerUrl: getSavedCloudflareWorkerUrl(),
+      workerToken: getSavedCloudflareWorkerToken(),
+    };
+  }
+
+  const params = new URLSearchParams(rawHash);
+  const hashWorker = (
+    params.get('worker') ||
+    params.get('workerUrl') ||
+    ''
+  ).trim();
+  const hashToken = (params.get('token') || '').trim();
+
+  if (!hashWorker && !hashToken) {
+    return {
+      applied: false,
+      workerUrl: getSavedCloudflareWorkerUrl(),
+      workerToken: getSavedCloudflareWorkerToken(),
+    };
+  }
+
+  if (hashWorker) {
+    setSavedCloudflareWorkerUrl(hashWorker);
+  }
+  if (hashToken) {
+    setSavedCloudflareWorkerToken(hashToken);
+  }
+
+  // Immediately wipe credentials from the browser address bar
+  try {
+    window.history.replaceState(
+      null,
+      '',
+      window.location.pathname + window.location.search
+    );
+  } catch {
+    // ignore
+  }
+
+  return {
+    applied: true,
+    workerUrl: getSavedCloudflareWorkerUrl(),
+    workerToken: getSavedCloudflareWorkerToken(),
+  };
+}
+
+export function buildWorkerMagicLink(workerUrl: string, token: string): string {
+  const base =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}${window.location.pathname}`
+      : 'https://jvitor83.github.io/tesla-player/';
+  const params = new URLSearchParams();
+  const cleanedUrl = workerUrl.trim().replace(/\/+$/, '');
+  const cleanedToken = token.trim();
+  if (cleanedUrl) params.set('worker', cleanedUrl);
+  if (cleanedToken) params.set('token', cleanedToken);
+  const qs = params.toString();
+  return qs ? `${base}#${qs}` : base;
 }
 
 export interface CatalogStreamEntry {
   videoId: string;
   title: string;
   mp4Url: string;
-  webmUrl: string;
 }
 
 export const YOUTUBE_VIDEO_STREAM_MAP: Record<string, CatalogStreamEntry> = {
@@ -80,50 +191,42 @@ export const YOUTUBE_VIDEO_STREAM_MAP: Record<string, CatalogStreamEntry> = {
     videoId: 'CFGLoQIhmow',
     title: 'lofi hip hop mix - beats to relax/study/drive to',
     mp4Url: './media/videos/CFGLoQIhmow.mp4',
-    webmUrl: './media/videos/CFGLoQIhmow.webm',
   },
   Qfj4urMF8CU: {
     videoId: 'Qfj4urMF8CU',
     title: 'Cybercab | The Future is Autonomous (Tesla Official)',
     mp4Url: './media/videos/Qfj4urMF8CU.mp4',
-    webmUrl: './media/videos/Qfj4urMF8CU.webm',
   },
   'usZ9os-5b-M': {
     videoId: 'usZ9os-5b-M',
     title:
       'NASA ISS 4K: Earth From Inside the International Space Station Cupola',
     mp4Url: './media/videos/usZ9os-5b-M.mp4',
-    webmUrl: './media/videos/usZ9os-5b-M.webm',
   },
   'aqz-KE-bpKQ': {
     videoId: 'aqz-KE-bpKQ',
     title: 'Big Buck Bunny 60fps 4K - Blender Open Movie Official',
     mp4Url: './media/videos/aqz-KE-bpKQ.mp4',
-    webmUrl: './media/videos/aqz-KE-bpKQ.webm',
   },
   eRsGyueVLvQ: {
     videoId: 'eRsGyueVLvQ',
     title: 'Sintel - Third Open Movie by Blender Foundation',
     mp4Url: './media/videos/eRsGyueVLvQ.mp4',
-    webmUrl: './media/videos/eRsGyueVLvQ.webm',
   },
   R6MlUcmOul8: {
     videoId: 'R6MlUcmOul8',
     title: 'Tears of Steel - Blender VFX Open Movie (Sci-Fi 1080p)',
     mp4Url: './media/videos/R6MlUcmOul8.mp4',
-    webmUrl: './media/videos/R6MlUcmOul8.webm',
   },
   TlWYgGyNnJo: {
     videoId: 'TlWYgGyNnJo',
     title: '1 A.M Chill Session - synthwave / retrobeats to drive to',
     mp4Url: './media/videos/TlWYgGyNnJo.mp4',
-    webmUrl: './media/videos/TlWYgGyNnJo.webm',
   },
   WhWc3b3KhnY: {
     videoId: 'WhWc3b3KhnY',
     title: 'Spring - Blender Open Movie (Blender Studio Official)',
     mp4Url: './media/videos/WhWc3b3KhnY.mp4',
-    webmUrl: './media/videos/WhWc3b3KhnY.webm',
   },
 };
 
@@ -143,7 +246,6 @@ export interface ResolvedCorsStream {
   videoId: string;
   youtubeUrl: string;
   title?: string;
-  webmUrl: string;
   mp4Url: string;
   audioUrl?: string;
   codecLabel: string;
@@ -164,14 +266,17 @@ export function describeStreamResolutionError(
   resolved: Pick<ResolvedCorsStream, 'errorCode' | 'errorMessage'>
 ): string | null {
   switch (resolved.errorCode) {
+    case 'WORKER_UNAUTHORIZED':
+    case 'HTTP_401':
+      return 'Token de acesso do Worker inválido ou ausente (HTTP 401). Configure o token nas configurações do Worker ou abra seu link de configuração (#worker=...&token=...).';
     case 'YOUTUBE_BOT_CHECK':
-      return 'O YouTube bloqueou o IP do Cloudflare Worker com a verificação anti-bot ("Sign in to confirm you\'re not a bot"). Isso não é corrigível pelo servidor — use o modo IFrame (oficial) para este vídeo.';
+      return 'O YouTube bloqueou o IP do Worker com a verificação anti-bot ("Sign in to confirm you\'re not a bot"). Tente outro vídeo ou verifique a configuração do Worker.';
     case 'WORKER_UNREACHABLE':
-      return `Não foi possível contatar o Cloudflare Worker (${resolved.errorMessage || 'timeout'}). Verifique a URL configurada.`;
+      return `Não foi possível contatar o Worker (${resolved.errorMessage || 'timeout'}). Verifique a URL configurada.`;
     case undefined:
       return null;
     default:
-      return `O Cloudflare Worker não conseguiu resolver o vídeo: ${resolved.errorMessage || resolved.errorCode}.`;
+      return `O Worker não conseguiu resolver o vídeo: ${resolved.errorMessage || resolved.errorCode}.`;
   }
 }
 
@@ -274,20 +379,6 @@ async function querySingleInstance(
     const vStreams = nonLbryStreams.length > 0 ? nonLbryStreams : allVStreams;
     const aStreams = data.audioStreams || [];
 
-    // Only pick muxed (non-videoOnly) WebM for OGV.js, or adaptive WebM if audio is available
-    const webmStream =
-      vStreams.find(
-        (s) =>
-          (s.mimeType?.includes('webm') ||
-            s.format?.toUpperCase().includes('WEBM')) &&
-          !s.videoOnly
-      ) ||
-      vStreams.find(
-        (s) =>
-          s.mimeType?.includes('webm') ||
-          s.format?.toUpperCase().includes('WEBM')
-      );
-
     // Prefer itag=18 (360p muxed H.264 MP4)
     const mp4Stream =
       vStreams.find((s) => s.itag === 18) ||
@@ -305,29 +396,24 @@ async function querySingleInstance(
 
     const bestAudio =
       aStreams.find((a) => a.url && a.mimeType?.includes('mp4')) ||
-      aStreams.find((a) => a.url && a.mimeType?.includes('webm')) ||
       aStreams[0];
 
-    if (!webmStream?.url && !mp4Stream?.url) {
-      logs.push(`${instance.name}: Sem streams diretos disponíveis.`);
-      throw new Error('No direct streams');
+    if (!mp4Stream?.url) {
+      logs.push(`${instance.name}: Sem streams MP4 diretos disponíveis.`);
+      throw new Error('No direct MP4 streams');
     }
 
-    const candidateUrl = mp4Stream?.url || webmStream?.url;
-    if (candidateUrl) {
-      const probe = await fetchWithTimeout(candidateUrl, 6000, {
-        headers: { Range: 'bytes=0-32767' },
-      });
-      if (!probe.ok && probe.status !== 206) {
-        logs.push(`${instance.name} proxy: HTTP ${probe.status}`);
-        throw new Error(`Proxy HTTP ${probe.status}`);
-      }
+    const probe = await fetchWithTimeout(mp4Stream.url, 6000, {
+      headers: { Range: 'bytes=0-32767' },
+    });
+    if (!probe.ok && probe.status !== 206) {
+      logs.push(`${instance.name} proxy: HTTP ${probe.status}`);
+      throw new Error(`Proxy HTTP ${probe.status}`);
     }
 
-    const resolvedAudioUrl =
-      mp4Stream && !mp4Stream.videoOnly
-        ? mp4Stream.url
-        : bestAudio?.url || mp4Stream?.url || webmStream?.url;
+    const resolvedAudioUrl = !mp4Stream.videoOnly
+      ? mp4Stream.url
+      : bestAudio?.url || mp4Stream.url;
 
     logs.push(
       `${instance.name}: Stream YouTube (${normalizedId}) ativo via CORS.`
@@ -336,11 +422,9 @@ async function querySingleInstance(
       videoId: normalizedId,
       youtubeUrl,
       title: data.title,
-      webmUrl: webmStream && !webmStream.videoOnly ? webmStream.url || '' : '',
-      mp4Url: mp4Stream?.url || '',
+      mp4Url: mp4Stream.url,
       audioUrl: resolvedAudioUrl,
-      codecLabel:
-        mp4Stream?.codec || webmStream?.codec || 'itag=18 H.264 / AAC (MP4)',
+      codecLabel: mp4Stream.codec || 'itag=18 H.264 / AAC (MP4)',
       instanceName: `${instance.name} • YouTube (${normalizedId})`,
       isFallback: false,
       logs,
@@ -376,38 +460,23 @@ async function querySingleInstance(
           f.type?.includes('video/mp4'))
     );
 
-    const webmCandidate = formatStreams.find(
-      (f) =>
-        f.url && (f.container === 'webm' || f.type?.includes('video/webm'))
-    );
-
     const audioCandidate = adaptiveFormats.find(
       (f) =>
         f.url &&
-        (f.type?.includes('audio/mp4') ||
-          f.type?.includes('audio/webm') ||
-          f.type?.includes('audio/'))
+        (f.type?.includes('audio/mp4') || f.type?.includes('audio/'))
     );
 
-    if (!muxedMp4?.url && !webmCandidate?.url) {
-      logs.push(`${instance.name}: Sem formatStreams disponíveis.`);
-      throw new Error('No formatStreams');
+    if (!muxedMp4?.url) {
+      logs.push(`${instance.name}: Sem formatStreams MP4 disponíveis.`);
+      throw new Error('No MP4 formatStreams');
     }
 
-    const resolvedMp4 = muxedMp4?.url
-      ? withLocalCorsParam(muxedMp4.url, instance.baseUrl)
-      : '';
-    const resolvedWebm = webmCandidate?.url
-      ? withLocalCorsParam(webmCandidate.url, instance.baseUrl)
-      : '';
-    const resolvedAudio = muxedMp4?.url
-      ? resolvedMp4
-      : audioCandidate?.url
+    const resolvedMp4 = withLocalCorsParam(muxedMp4.url, instance.baseUrl);
+    const resolvedAudio = audioCandidate?.url
       ? withLocalCorsParam(audioCandidate.url, instance.baseUrl)
-      : resolvedWebm;
+      : resolvedMp4;
 
-    const probeUrl = resolvedMp4 || resolvedWebm;
-    const probe = await fetchWithTimeout(probeUrl, 6000, {
+    const probe = await fetchWithTimeout(resolvedMp4, 6000, {
       headers: { Range: 'bytes=0-32767' },
     });
     const contentType = (probe.headers.get('content-type') || '').toLowerCase();
@@ -431,13 +500,9 @@ async function querySingleInstance(
       videoId: normalizedId,
       youtubeUrl,
       title: data.title,
-      webmUrl: resolvedWebm,
       mp4Url: resolvedMp4,
       audioUrl: resolvedAudio,
-      codecLabel:
-        muxedMp4?.encoding ||
-        webmCandidate?.encoding ||
-        'itag=18 H.264 / AAC (local=true)',
+      codecLabel: muxedMp4.encoding || 'itag=18 H.264 / AAC (local=true)',
       instanceName: `${instance.name} • YouTube (${normalizedId})`,
       isFallback: false,
       logs,
@@ -445,22 +510,12 @@ async function querySingleInstance(
   }
 }
 
-const inFlightResolutions = new Map<string, Promise<ResolvedCorsStream>>();
-const recentResolutionCache = new Map<
-  string,
-  { expiresAt: number; result: ResolvedCorsStream }
->();
-
 export async function resolveCorsStreamsForVideo(
   videoId: string,
-  preferredInstanceId?: string,
-  customInstanceUrl?: string,
   forceRefresh = false
 ): Promise<ResolvedCorsStream> {
   const normalizedId = LEGACY_VIDEO_ID_MAP[videoId] || videoId;
-  const cacheKey = `${normalizedId}|${preferredInstanceId || ''}|${
-    customInstanceUrl || ''
-  }`;
+  const cacheKey = normalizedId;
 
   if (!forceRefresh) {
     const inFlight = inFlightResolutions.get(cacheKey);
@@ -478,15 +533,22 @@ export async function resolveCorsStreamsForVideo(
     const catalogEntry = getStreamForYouTubeVideoId(normalizedId);
     const logs: string[] = [`Source YouTube URL: ${youtubeUrl}`];
     const cfWorkerUrl = getSavedCloudflareWorkerUrl();
+    const cfWorkerToken = getSavedCloudflareWorkerToken();
     let cfErrorCode: string | undefined;
     let cfErrorMessage: string | undefined;
 
-    // 1. If user configured a Cloudflare Worker Gateway, prioritize it!
+    // 1. If user configured a Stream Worker Gateway, prioritize it!
     if (cfWorkerUrl) {
       try {
-        logs.push(`Consultando Cloudflare Worker Gateway: ${cfWorkerUrl}/info?id=${normalizedId}`);
+        logs.push(`Consultando Stream Worker Gateway: ${cfWorkerUrl}/info?id=${normalizedId}`);
+        const workerHeaders: Record<string, string> = {
+          Accept: 'application/json',
+        };
+        if (cfWorkerToken) {
+          workerHeaders.Authorization = `Bearer ${cfWorkerToken}`;
+        }
         const cfRes = await fetchWithTimeout(`${cfWorkerUrl}/info?id=${normalizedId}`, 15000, {
-          headers: { Accept: 'application/json' },
+          headers: workerHeaders,
         });
         if (cfRes.ok) {
           const cfData = (await cfRes.json()) as {
@@ -497,16 +559,15 @@ export async function resolveCorsStreamsForVideo(
             source?: string;
           };
           if (cfData.mp4StreamUrl) {
-            logs.push(`Cloudflare Worker resolveu com sucesso: ${cfData.mp4StreamUrl}`);
+            logs.push(`Worker resolveu com sucesso: ${cfData.mp4StreamUrl}`);
             const cfResult: ResolvedCorsStream = {
               videoId: normalizedId,
               youtubeUrl,
               title: cfData.title || `YouTube (${normalizedId})`,
-              webmUrl: cfData.mp4StreamUrl,
               mp4Url: cfData.mp4StreamUrl,
               audioUrl: cfData.audioUrl || cfData.mp4StreamUrl,
-              codecLabel: cfData.codec || 'itag=18 H.264 / AAC (Cloudflare Worker)',
-              instanceName: 'Cloudflare Worker Gateway',
+              codecLabel: cfData.codec || 'itag=18 H.264 / AAC (Stream Worker)',
+              instanceName: 'Stream Worker Gateway',
               isFallback: false,
               logs,
             };
@@ -537,37 +598,9 @@ export async function resolveCorsStreamsForVideo(
       }
     }
 
-    const instancesToTry: PublicStreamInstance[] = [];
-
-    if (customInstanceUrl && customInstanceUrl.trim()) {
-      const cleaned = customInstanceUrl.trim().replace(/\/+$/, '');
-      const isPiped = cleaned.includes('piped');
-      instancesToTry.push({
-        id: 'custom-instance',
-        name: `Custom (${cleaned})`,
-        type: isPiped ? 'piped' : 'invidious',
-        baseUrl: cleaned,
-      });
-    }
-
-    if (preferredInstanceId) {
-      const found = PUBLIC_CORS_INSTANCES.find(
-        (inst) => inst.id === preferredInstanceId
-      );
-      if (found) {
-        instancesToTry.push(found);
-      }
-    }
-
-    for (const inst of PUBLIC_CORS_INSTANCES) {
-      if (!instancesToTry.some((i) => i.id === inst.id)) {
-        instancesToTry.push(inst);
-      }
-    }
-
     // Try instances sequentially (max 3) to avoid flooding the browser network queue.
     // Skip them entirely when a Cloudflare Worker is configured (it already reported the outcome).
-    for (const inst of cfWorkerUrl ? [] : instancesToTry.slice(0, 3)) {
+    for (const inst of cfWorkerUrl ? [] : PUBLIC_CORS_INSTANCES.slice(0, 3)) {
       try {
         const winner = await querySingleInstance(inst, normalizedId, logs);
         recentResolutionCache.set(cacheKey, {
@@ -582,16 +615,15 @@ export async function resolveCorsStreamsForVideo(
 
     if (catalogEntry) {
       logs.push(
-        `Stream YouTube (${normalizedId}) servido via proxy CORS embarcado (itag=18 H.264 + VP8 WebM).`
+        `Stream YouTube (${normalizedId}) servido via proxy CORS embarcado (itag=18 H.264).`
       );
       const catalogResult: ResolvedCorsStream = {
         videoId: normalizedId,
         youtubeUrl,
         title: catalogEntry.title,
-        webmUrl: catalogEntry.webmUrl,
         mp4Url: catalogEntry.mp4Url,
         audioUrl: catalogEntry.mp4Url,
-        codecLabel: 'YouTube itag=18 (H.264 / VP8 WASM)',
+        codecLabel: 'YouTube itag=18 (H.264 WASM)',
         instanceName: `YouTube Stream (${normalizedId})`,
         isFallback: false,
         logs,
@@ -612,7 +644,6 @@ export async function resolveCorsStreamsForVideo(
       videoId: normalizedId,
       youtubeUrl,
       title: undefined,
-      webmUrl: '',
       mp4Url: '',
       audioUrl: '',
       codecLabel: cfErrorCode ? 'Bloqueado no Cloudflare Worker' : 'Indisponível nas instâncias públicas',

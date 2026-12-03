@@ -101,13 +101,13 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
     },
     {
       step: '04',
-      title: 'Player Embarcado, Viewport CSS 100% & Hardware MCU2/MCU3',
+      title: 'Player Canvas + WASM, Viewport CSS 100% & 1080p Padrão',
       status: 'Implementado',
       done: true,
       items: [
-        'YouTube IFrame Player API (/embed/VIDEO_ID) com avanço automático de playlists',
+        'Reprodução direta em WebGL <canvas> + <audio> (MP4Box.js + TinyH264 WASM / WebCodecs) com avanço automático de playlists',
         'Maximização de Viewport via CSS (100vw/100dvh) sem acionar o modo Tesla Theater nativo',
-        'Controle de resolução 720p (MCU2 Intel Atom) e 1080p (MCU3 AMD Ryzen)',
+        'Qualidade padrão 1080p otimizada com Cloudflare Worker Gateway opcional',
       ],
     },
   ];
@@ -324,15 +324,15 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
             <div className="arch-mini-box">
               <Tv size={20} />
               <div>
-                <strong>Bypass X-Frame-Options</strong>
-                <span>UI própria via Data API v3 + /embed/VIDEO_ID</span>
+                <strong>Player WebGL &lt;canvas&gt;</strong>
+                <span>MP4Box.js + TinyH264 WASM / WebCodecs + &lt;audio&gt;</span>
               </div>
             </div>
             <div className="arch-mini-box">
               <Cpu size={20} />
               <div>
-                <strong>MCU2 Atom &amp; MCU3 Ryzen</strong>
-                <span>Seletor 720p/1080p e CSS 100% Viewport</span>
+                <strong>1080p Padrão</strong>
+                <span>Viewport CSS 100% e Cloudflare Worker Gateway</span>
               </div>
             </div>
             <div className="arch-mini-box">

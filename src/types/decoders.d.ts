@@ -47,38 +47,3 @@ declare module 'tinyh264/es/TinyH264Decoder' {
 declare module 'tinyh264/es/TinyH264Worker' {
   export function init(): Promise<void>;
 }
-
-interface OGVPlayerElement extends HTMLElement {
-  src: string;
-  autoplay: boolean;
-  muted: boolean;
-  loop: boolean;
-  volume: number;
-  currentTime: number;
-  duration: number;
-  paused: boolean;
-  ended: boolean;
-  videoWidth?: number;
-  videoHeight?: number;
-  play: () => Promise<void> | void;
-  pause: () => void;
-  stop?: () => void;
-}
-
-interface OGVPlayerConstructor {
-  new (options?: {
-    webGL?: boolean;
-    forceWebGL?: boolean;
-    worker?: boolean;
-    threading?: boolean;
-  }): OGVPlayerElement;
-}
-
-interface OGVLoaderGlobal {
-  base: string;
-}
-
-interface Window {
-  OGVPlayer?: OGVPlayerConstructor;
-  OGVLoader?: OGVLoaderGlobal;
-}
