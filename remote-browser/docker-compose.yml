@@ -1,0 +1,63 @@
+services:
+  remote-chrome:
+    image: lscr.io/linuxserver/chrome:latest
+    platform: linux/amd64
+    container_name: tesla-remote-chrome
+    restart: unless-stopped
+    shm_size: "1gb"
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TZ:-America/Sao_Paulo}
+
+      # Optional initial URL or Chrome CLI flags
+      CHROME_CLI: ${START_URL:-https://www.google.com}
+
+      # HTTP Basic Auth protecting access to this remote browser container
+      CUSTOM_USER: ${CONTAINER_USER:-tesla}
+      PASSWORD: ${CONTAINER_PASSWORD:?Set CONTAINER_PASSWORD in .env before starting}
+      TITLE: "Tesla Remote Browser"
+
+      # Clean single-app look (no window borders, webcam, gamepad, or printing)
+      NO_DECOR: "true"
+      NO_WEBCAM: "true"
+      NO_GAMEPAD: "true"
+      SELKIES_PRINTING_ENABLED: "false"
+      SELKIES_ENABLE_SHARING: "false"
+
+      # Zero-<video> Tesla Drive transport:
+      # H.264 over WebSockets -> WebCodecs <canvas> + Opus AudioWorklet
+      SELKIES_MODE: "websockets"
+      SELKIES_ENCODER: "h264enc,jpeg"
+      SELKIES_VIDEO_STREAMING_MODE: "true"
+      SELKIES_FRAMERATE: "24"
+      SELKIES_RATE_CONTROL_MODE: "cbr,crf"
+      SELKIES_CONGESTION_CONTROL: "true"
+      SELKIES_VIDEO_BITRATE: "2500"
+      SELKIES_MANUAL_WIDTH: "1280"
+      SELKIES_MANUAL_HEIGHT: "720"
+
+      # Audio streaming (Opus via PulseAudio -> WebAudio AudioWorklet)
+      SELKIES_AUDIO_ENABLED: "true"
+      SELKIES_AUDIO_ON_START: "true"
+      SELKIES_AUDIO_BITRATE: "128000"
+
+      # Allow embedding inside tesla-player (GitHub Pages / localhost)
+      SELKIES_FRAME_ANCESTORS: ${FRAME_ANCESTORS:-https://jvitor83.github.io http://localhost:5173 'self'}
+
+    ports:
+      # Port 3000 (HTTP): expose behind Tailscale Serve/Funnel or reverse proxy for valid HTTPS
+      - "127.0.0.1:3000:3000"
+      # Port 3001 (self-signed HTTPS): quick local test at https://localhost:3001
+      - "127.0.0.1:3001:3001"
+
+    volumes:
+      # Persists browser sessions, cookies, bookmarks, and Widevine CDM across restarts
+      - remote_chrome_config:/config
+
+    # Optional: pass through Intel/AMD GPU for hardware H.264 encoding (e.g. HP EliteDesk / Intel N100)
+    # devices:
+    #   - /dev/dri:/dev/dri
+
+volumes:
+  remote_chrome_config:
