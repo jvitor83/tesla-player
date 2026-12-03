@@ -15,6 +15,7 @@ import {
   AlertCircle,
   Link2,
   ListPlus,
+  Flame,
 } from 'lucide-react';
 import type {
   YoutubeTabId,
@@ -24,8 +25,11 @@ import type {
   GoogleUserProfile,
 } from '../types/tesla';
 
+export type HomeFeedMode = 'feed' | 'trending' | 'search';
+
 interface YouTubeModulePanelProps {
   activeTab: YoutubeTabId;
+  homeFeedMode: HomeFeedMode;
   videos: YouTubeVideo[];
   playlists: YouTubePlaylist[];
   selectedPlaylist: YouTubePlaylist | null;
@@ -37,6 +41,8 @@ interface YouTubeModulePanelProps {
   isLoadingApi: boolean;
   apiStatusBanner: string | null;
   onSelectTab: (tab: YoutubeTabId) => void;
+  onSelectHomeFeed: () => void;
+  onSelectTrending: () => void;
   onSearchSubmit: (query: string) => void;
   onSelectVideo: (video: YouTubeVideo, customQueue?: YouTubeVideo[], playlistTitle?: string) => void;
   onSelectPlaylist: (playlist: YouTubePlaylist) => void;
@@ -50,6 +56,7 @@ interface YouTubeModulePanelProps {
 
 export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
   activeTab,
+  homeFeedMode,
   videos,
   playlists,
   selectedPlaylist,
@@ -61,6 +68,8 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
   isLoadingApi,
   apiStatusBanner,
   onSelectTab,
+  onSelectHomeFeed,
+  onSelectTrending,
   onSearchSubmit,
   onSelectVideo,
   onSelectPlaylist,
@@ -237,63 +246,102 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
 
       {/* Tab Content Area */}
       <div className="yt-panel__content">
-        {/* TAB 1: HOME / SEARCH RESULTS */}
+        {/* TAB 1: HOME (SUBSCRIPTION FEED / TRENDING / SEARCH RESULTS) */}
         {activeTab === 'home' && (
-          <div className="yt-video-grid">
-            {videos.map((video) => {
-              const isPlayingNow = video.id === currentVideo.id;
-              return (
-                <article
-                  key={video.id}
-                  className={`yt-video-card ${
-                    isPlayingNow ? 'yt-video-card--playing' : ''
+          <div className="yt-library-view">
+            <div className="yt-library-subbar">
+              <div className="yt-library-toggles">
+                <button
+                  id="btn-home-feed"
+                  type="button"
+                  className={`touch-pill-btn ${
+                    homeFeedMode === 'feed' ? 'touch-pill-btn--primary' : ''
                   }`}
+                  onClick={onSelectHomeFeed}
                 >
-                  <button
-                    id={`btn-play-video-${video.id}`}
-                    type="button"
-                    className="yt-video-card__touch-area"
-                    onClick={() =>
-                      onSelectVideo(video, videos, 'Catálogo Principal')
-                    }
-                  >
-                    <div className="yt-video-card__thumb-wrap">
-                      <img
-                        src={video.thumbnail}
-                        alt={video.title}
-                        loading="lazy"
-                        className="yt-video-card__thumb"
-                      />
-                      {video.duration && (
-                        <span
-                          className={`yt-video-card__duration ${
-                            video.duration === 'AO VIVO'
-                              ? 'yt-video-card__duration--live'
-                              : ''
-                          }`}
-                        >
-                          {video.duration}
-                        </span>
-                      )}
-                      <div className="yt-video-card__play-overlay">
-                        <Play size={24} fill="currentColor" />
-                        <span>{isPlayingNow ? 'Reproduzindo' : 'Reproduzir'}</span>
-                      </div>
-                    </div>
+                  <Compass size={16} />
+                  <span>Feed de Inscrições</span>
+                </button>
+                <button
+                  id="btn-home-trending"
+                  type="button"
+                  className={`touch-pill-btn ${
+                    homeFeedMode === 'trending' ? 'touch-pill-btn--primary' : ''
+                  }`}
+                  onClick={onSelectTrending}
+                  disabled={isLoadingApi}
+                >
+                  <Flame size={16} />
+                  <span>Em Alta</span>
+                </button>
+              </div>
+            </div>
 
-                    <div className="yt-video-card__body">
-                      <h3 className="yt-video-card__title">{video.title}</h3>
-                      <div className="yt-video-card__meta">
-                        <span className="yt-video-card__channel">
-                          {video.channelTitle}
-                        </span>
-                        {video.viewCount && <span>· {video.viewCount}</span>}
+            <div className="yt-video-grid">
+              {videos.map((video) => {
+                const isPlayingNow = video.id === currentVideo.id;
+                const queueTitle =
+                  homeFeedMode === 'trending'
+                    ? 'Em Alta'
+                    : homeFeedMode === 'search'
+                    ? 'Resultados da Busca'
+                    : 'Feed de Inscrições';
+                return (
+                  <article
+                    key={video.id}
+                    className={`yt-video-card ${
+                      isPlayingNow ? 'yt-video-card--playing' : ''
+                    }`}
+                  >
+                    <button
+                      id={`btn-play-video-${video.id}`}
+                      type="button"
+                      className="yt-video-card__touch-area"
+                      onClick={() => onSelectVideo(video, videos, queueTitle)}
+                    >
+                      <div className="yt-video-card__thumb-wrap">
+                        <img
+                          src={video.thumbnail}
+                          alt={video.title}
+                          loading="lazy"
+                          className="yt-video-card__thumb"
+                        />
+                        {video.duration && (
+                          <span
+                            className={`yt-video-card__duration ${
+                              video.duration === 'AO VIVO'
+                                ? 'yt-video-card__duration--live'
+                                : ''
+                            }`}
+                          >
+                            {video.duration}
+                          </span>
+                        )}
+                        <div className="yt-video-card__play-overlay">
+                          <Play size={24} fill="currentColor" />
+                          <span>
+                            {isPlayingNow ? 'Reproduzindo' : 'Reproduzir'}
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                  </button>
-                </article>
-              );
-            })}
+
+                      <div className="yt-video-card__body">
+                        <h3 className="yt-video-card__title">{video.title}</h3>
+                        <div className="yt-video-card__meta">
+                          <span className="yt-video-card__channel">
+                            {video.channelTitle}
+                          </span>
+                          {video.publishedAt && (
+                            <span>· {video.publishedAt}</span>
+                          )}
+                          {video.viewCount && <span>· {video.viewCount}</span>}
+                        </div>
+                      </div>
+                    </button>
+                  </article>
+                );
+              })}
+            </div>
           </div>
         )}
 

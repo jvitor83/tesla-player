@@ -23,11 +23,17 @@ import {
   fetchPlaylistItems,
   fetchLikedVideos,
   fetchUserSubscriptions,
+  fetchSubscriptionFeed,
+  fetchChannelUploads,
+  fetchTrendingVideos,
   searchYouTubeVideos,
 } from './services/youtubeApi';
 import { TeslaDock } from './components/TeslaDock';
 import { YouTubePlayerDeck } from './components/YouTubePlayerDeck';
-import { YouTubeModulePanel } from './components/YouTubeModulePanel';
+import {
+  YouTubeModulePanel,
+  type HomeFeedMode,
+} from './components/YouTubeModulePanel';
 import { ReservedModuleView } from './components/ReservedModuleView';
 import { RoadmapAndCloudView } from './components/RoadmapAndCloudView';
 
@@ -94,6 +100,9 @@ export function App() {
 
   // YouTube Data State
   const [videos, setVideos] = useState<YouTubeVideo[]>(DEFAULT_FEATURED_VIDEOS);
+  const [subscriptionFeed, setSubscriptionFeed] = useState<YouTubeVideo[]>([]);
+  const [trendingVideos, setTrendingVideos] = useState<YouTubeVideo[]>([]);
+  const [homeFeedMode, setHomeFeedMode] = useState<HomeFeedMode>('feed');
   const [playlists, setPlaylists] = useState<YouTubePlaylist[]>(DEFAULT_PLAYLISTS);
   const [selectedPlaylist, setSelectedPlaylist] = useState<YouTubePlaylist | null>(
     DEFAULT_PLAYLISTS[0]
@@ -218,11 +227,11 @@ export function App() {
     });
   }, []);
 
-  // Synchronize playlists.list, videos.list (myRating=like) and subscriptions.list via YouTube Data API v3
+  // Synchronize playlists.list, videos.list (myRating=like), subscriptions.list and Home subscription feed via YouTube Data API v3
   const syncYoutubeAccountData = useCallback(async (accessToken: string) => {
     setIsLoadingApi(true);
     setApiStatusBanner(
-      'Sincronizando playlists.list, vídeos com Gostei e inscrições via YouTube Data API v3...'
+      'Sincronizando feed de inscrições, playlists e vídeos com Gostei via YouTube Data API v3...'
     );
     try {
       const [userPlaylists, userLiked, userSubs] = await Promise.allSettled([
@@ -231,7 +240,18 @@ export function App() {
         fetchUserSubscriptions(accessToken),
       ]);
 
-      let loadedUserVideoList = false;
+      // Start building chronological subscription feed immediately in parallel with playlist hydration
+      const feedPromise: Promise<YouTubeVideo[]> =
+        userSubs.status === 'fulfilled' && userSubs.value.length > 0
+          ? fetchSubscriptionFeed(userSubs.value, accessToken).catch(() => [])
+          : Promise.resolve([]);
+
+      if (userSubs.status === 'fulfilled' && userSubs.value.length > 0) {
+        setSubscriptions(userSubs.value);
+      }
+
+      let loadedPlayerQueue = false;
+      let fallbackHomeVideos: YouTubeVideo[] = [];
 
       if (
         userPlaylists.status === 'fulfilled' &&
@@ -242,7 +262,10 @@ export function App() {
           try {
             const items = await fetchPlaylistItems(pl.id, accessToken);
             pl.items = items;
-            if (items.length > 0 && (!activePl.items || activePl.items.length === 0)) {
+            if (
+              items.length > 0 &&
+              (!activePl.items || activePl.items.length === 0)
+            ) {
               activePl = pl;
             }
           } catch {
@@ -252,33 +275,49 @@ export function App() {
         setPlaylists([...userPlaylists.value, ...DEFAULT_PLAYLISTS]);
         setSelectedPlaylist(activePl);
         if (activePl.items && activePl.items.length > 0) {
-          setVideos(activePl.items);
+          fallbackHomeVideos = activePl.items;
           setQueue(activePl.items);
           setCurrentQueueIndex(0);
           setCurrentVideo(activePl.items[0]);
           setActivePlaylistTitle(activePl.title);
-          setActiveYoutubeTab('playlists');
-          loadedUserVideoList = true;
+          loadedPlayerQueue = true;
         }
       }
 
       if (userLiked.status === 'fulfilled' && userLiked.value.length > 0) {
         setLikedVideos(userLiked.value);
-        if (!loadedUserVideoList) {
-          setVideos(userLiked.value);
+        if (fallbackHomeVideos.length === 0) {
+          fallbackHomeVideos = userLiked.value;
+        }
+        if (!loadedPlayerQueue) {
           setQueue(userLiked.value);
           setCurrentQueueIndex(0);
           setCurrentVideo(userLiked.value[0]);
           setActivePlaylistTitle('Vídeos com Gostei');
+          loadedPlayerQueue = true;
         }
       }
 
-      if (userSubs.status === 'fulfilled' && userSubs.value.length > 0) {
-        setSubscriptions(userSubs.value);
+      const feedVideos = await feedPromise;
+      setTrendingVideos([]);
+      setHomeFeedMode('feed');
+      if (feedVideos.length > 0) {
+        setSubscriptionFeed(feedVideos);
+        setVideos(feedVideos);
+        if (!loadedPlayerQueue) {
+          setQueue(feedVideos);
+          setCurrentQueueIndex(0);
+          setCurrentVideo(feedVideos[0]);
+          setActivePlaylistTitle('Feed de Inscrições');
+        }
+      } else if (fallbackHomeVideos.length > 0) {
+        setVideos(fallbackHomeVideos);
       }
 
       setApiStatusBanner(
-        'Conta Google sincronizada com sucesso via YouTube Data API v3 (escopo youtube.readonly).'
+        feedVideos.length > 0
+          ? `Conta sincronizada: ${feedVideos.length} vídeos recentes das suas inscrições no Início.`
+          : 'Conta Google sincronizada com sucesso via YouTube Data API v3 (escopo youtube.readonly).'
       );
       setTimeout(() => setApiStatusBanner(null), 5000);
     } catch (err) {
@@ -352,6 +391,10 @@ export function App() {
     }
     setUserProfile(null);
     localStorage.removeItem(STORAGE_KEYS.USER_PROFILE);
+    setSubscriptionFeed([]);
+    setTrendingVideos([]);
+    setHomeFeedMode('feed');
+    setVideos(DEFAULT_FEATURED_VIDEOS);
     setPlaylists(DEFAULT_PLAYLISTS);
     setSubscriptions(DEFAULT_SUBSCRIPTIONS);
     setApiStatusBanner('Sessão Google OAuth 2.0 encerrada.');
@@ -464,12 +507,71 @@ export function App() {
     [userProfile, cloudConfig.youtubeApiKey, handleSelectVideo]
   );
 
+  // Switch Home tab to Subscription Feed
+  const handleSelectHomeFeed = useCallback(() => {
+    setActiveYoutubeTab('home');
+    setHomeFeedMode('feed');
+    setVideos(
+      subscriptionFeed.length > 0 ? subscriptionFeed : DEFAULT_FEATURED_VIDEOS
+    );
+    setApiStatusBanner(null);
+  }, [subscriptionFeed]);
+
+  // Switch Home tab to Em Alta (mostPopular)
+  const handleSelectTrending = useCallback(async () => {
+    setActiveYoutubeTab('home');
+    setHomeFeedMode('trending');
+
+    if (trendingVideos.length > 0) {
+      setVideos(trendingVideos);
+      setApiStatusBanner(null);
+      return;
+    }
+
+    if (!userProfile?.accessToken && !cloudConfig.youtubeApiKey) {
+      setApiStatusBanner(
+        'Faça login com o Google OAuth ou configure uma YouTube API Key para carregar os vídeos Em Alta.'
+      );
+      return;
+    }
+
+    setIsLoadingApi(true);
+    setApiStatusBanner('Carregando vídeos Em Alta no YouTube...');
+    try {
+      const results = await fetchTrendingVideos(
+        userProfile?.accessToken,
+        cloudConfig.youtubeApiKey,
+        'BR'
+      );
+      if (results.length > 0) {
+        setTrendingVideos(results);
+        setVideos(results);
+        setApiStatusBanner(null);
+      } else {
+        setApiStatusBanner('Nenhum vídeo Em Alta retornado no momento.');
+      }
+    } catch (err) {
+      setApiStatusBanner(
+        err instanceof Error
+          ? err.message
+          : 'Erro ao carregar vídeos Em Alta.'
+      );
+    } finally {
+      setIsLoadingApi(false);
+    }
+  }, [trendingVideos, userProfile?.accessToken, cloudConfig.youtubeApiKey]);
+
   // Search Videos or Direct Video URL / ID
   const handleSearchSubmit = useCallback(
     async (query: string) => {
       const trimmed = query.trim();
       if (!trimmed) {
-        setVideos(DEFAULT_FEATURED_VIDEOS);
+        setHomeFeedMode('feed');
+        setVideos(
+          subscriptionFeed.length > 0
+            ? subscriptionFeed
+            : DEFAULT_FEATURED_VIDEOS
+        );
         setApiStatusBanner(null);
         return;
       }
@@ -491,11 +593,13 @@ export function App() {
         ]);
         handleSelectVideo(customVideo, [customVideo, ...queue], 'Link Direto');
         setActiveYoutubeTab('home');
+        setHomeFeedMode('search');
         setApiStatusBanner(`Reproduzindo vídeo direto (${directVideoId}).`);
         return;
       }
 
       setActiveYoutubeTab('home');
+      setHomeFeedMode('search');
 
       if (userProfile?.accessToken || cloudConfig.youtubeApiKey) {
         setIsLoadingApi(true);
@@ -522,8 +626,12 @@ export function App() {
         }
       }
 
+      const baseCatalog =
+        subscriptionFeed.length > 0
+          ? subscriptionFeed
+          : DEFAULT_FEATURED_VIDEOS;
       const lower = trimmed.toLowerCase();
-      const filtered = DEFAULT_FEATURED_VIDEOS.filter(
+      const filtered = baseCatalog.filter(
         (v) =>
           v.title.toLowerCase().includes(lower) ||
           v.channelTitle.toLowerCase().includes(lower) ||
@@ -538,7 +646,7 @@ export function App() {
             : `Exibindo ${filtered.length} resultado(s) do catálogo embarcado. Conecte o Google OAuth ou API Key para buscar em todo o YouTube.`
         );
       } else {
-        setVideos(DEFAULT_FEATURED_VIDEOS);
+        setVideos(baseCatalog);
         setApiStatusBanner(
           `Dica: Cole qualquer link ou ID de vídeo do YouTube na busca para tocá-lo imediatamente, ou configure sua API Key nas configurações.`
         );
@@ -549,22 +657,23 @@ export function App() {
       cloudConfig.youtubeApiKey,
       handleSelectVideo,
       queue,
+      subscriptionFeed,
     ]
   );
 
-  // Load videos from a subscribed channel
+  // Load videos from a subscribed channel (uses low-quota UU... uploads playlist)
   const handleSelectSubscriptionChannel = useCallback(
     async (sub: YouTubeSubscription) => {
       setActiveYoutubeTab('home');
+      setHomeFeedMode('search');
       if (userProfile?.accessToken || cloudConfig.youtubeApiKey) {
         setIsLoadingApi(true);
         setApiStatusBanner(`Carregando envios de ${sub.title}...`);
         try {
-          const channelVideos = await searchYouTubeVideos(
-            '',
+          const channelVideos = await fetchChannelUploads(
+            sub.channelId,
             userProfile?.accessToken,
-            cloudConfig.youtubeApiKey,
-            sub.channelId
+            cloudConfig.youtubeApiKey
           );
           if (channelVideos.length > 0) {
             setVideos(channelVideos);
@@ -634,6 +743,7 @@ export function App() {
 
             <YouTubeModulePanel
               activeTab={activeYoutubeTab}
+              homeFeedMode={homeFeedMode}
               videos={videos}
               playlists={playlists}
               selectedPlaylist={selectedPlaylist}
@@ -644,7 +754,19 @@ export function App() {
               userProfile={userProfile}
               isLoadingApi={isLoadingApi}
               apiStatusBanner={apiStatusBanner}
-              onSelectTab={setActiveYoutubeTab}
+              onSelectTab={(tab) => {
+                if (tab === 'home') {
+                  if (homeFeedMode === 'trending' && trendingVideos.length > 0) {
+                    setVideos(trendingVideos);
+                  } else if (subscriptionFeed.length > 0) {
+                    setHomeFeedMode('feed');
+                    setVideos(subscriptionFeed);
+                  }
+                }
+                setActiveYoutubeTab(tab);
+              }}
+              onSelectHomeFeed={handleSelectHomeFeed}
+              onSelectTrending={handleSelectTrending}
               onSearchSubmit={handleSearchSubmit}
               onSelectVideo={handleSelectVideo}
               onSelectPlaylist={handleSelectPlaylist}

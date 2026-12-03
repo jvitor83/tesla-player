@@ -89,6 +89,21 @@ export function formatShortDate(isoDate?: string): string {
   }
 }
 
+export function formatRelativeDate(isoDate?: string): string {
+  if (!isoDate) return '';
+  const ts = Date.parse(isoDate);
+  if (Number.isNaN(ts)) return isoDate;
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return 'agora';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `há ${diffMin} min`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return `há ${diffHours}h`;
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays < 30) return `há ${diffDays}d`;
+  return formatShortDate(isoDate);
+}
+
 export async function fetchGoogleUserProfile(
   accessToken: string,
   expiresInSeconds = 3600
@@ -322,7 +337,8 @@ export async function fetchUserSubscriptions(
   const url = new URL(`${YOUTUBE_API_BASE}/subscriptions`);
   url.searchParams.set('part', 'snippet,contentDetails');
   url.searchParams.set('mine', 'true');
-  url.searchParams.set('maxResults', '24');
+  url.searchParams.set('order', 'relevance');
+  url.searchParams.set('maxResults', '30');
 
   const res = await fetch(url.toString(), {
     headers: {
@@ -355,6 +371,291 @@ export async function fetchUserSubscriptions(
     title: item.snippet?.title || 'Canal Inscrito',
     description: item.snippet?.description || '',
     thumbnail: pickBestThumbnail(item.snippet?.thumbnails),
+  }));
+}
+
+interface RawUploadsPlaylistItem {
+  snippet?: {
+    title?: string;
+    description?: string;
+    channelTitle?: string;
+    channelId?: string;
+    videoOwnerChannelTitle?: string;
+    videoOwnerChannelId?: string;
+    publishedAt?: string;
+    thumbnails?: RawThumbnailMap;
+    resourceId?: {
+      videoId?: string;
+    };
+  };
+  contentDetails?: {
+    videoId?: string;
+    videoPublishedAt?: string;
+  };
+}
+
+async function fetchVideoMetadataBatch(
+  videoIds: string[],
+  accessToken?: string,
+  apiKey?: string
+): Promise<Map<string, { duration?: string; viewCount?: string }>> {
+  const map = new Map<string, { duration?: string; viewCount?: string }>();
+  if (videoIds.length === 0) return map;
+
+  const url = new URL(`${YOUTUBE_API_BASE}/videos`);
+  url.searchParams.set('part', 'contentDetails,statistics');
+  url.searchParams.set('id', videoIds.slice(0, 50).join(','));
+  if (apiKey && !accessToken) {
+    url.searchParams.set('key', apiKey);
+  }
+
+  const headers: Record<string, string> = {};
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  }
+
+  try {
+    const res = await fetch(url.toString(), { headers });
+    if (!res.ok) return map;
+    const data = (await res.json()) as {
+      items?: Array<{
+        id: string;
+        contentDetails?: { duration?: string };
+        statistics?: { viewCount?: string };
+      }>;
+    };
+    for (const item of data.items || []) {
+      map.set(item.id, {
+        duration: parseIsoDuration(item.contentDetails?.duration),
+        viewCount: item.statistics?.viewCount
+          ? `${Number(item.statistics.viewCount).toLocaleString('pt-BR')} visualizações`
+          : undefined,
+      });
+    }
+  } catch {
+    // Non-fatal metadata enrichment failure
+  }
+  return map;
+}
+
+/**
+ * Fetches latest uploads for a single channel via its native UU... uploads playlist (1 quota unit).
+ */
+export async function fetchChannelUploads(
+  channelId: string,
+  accessToken?: string,
+  apiKey?: string,
+  maxResults = 16
+): Promise<YouTubeVideo[]> {
+  if (!channelId.startsWith('UC') || channelId.length < 4) {
+    return searchYouTubeVideos('', accessToken, apiKey, channelId);
+  }
+  const uploadsPlaylistId = `UU${channelId.slice(2)}`;
+  const url = new URL(`${YOUTUBE_API_BASE}/playlistItems`);
+  url.searchParams.set('part', 'snippet,contentDetails');
+  url.searchParams.set('playlistId', uploadsPlaylistId);
+  url.searchParams.set('maxResults', String(maxResults));
+  if (apiKey && !accessToken) {
+    url.searchParams.set('key', apiKey);
+  }
+
+  const headers: Record<string, string> = {};
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  }
+
+  const res = await fetch(url.toString(), { headers });
+  if (!res.ok) {
+    return searchYouTubeVideos('', accessToken, apiKey, channelId);
+  }
+
+  const data = (await res.json()) as { items?: RawUploadsPlaylistItem[] };
+  const videos: YouTubeVideo[] = [];
+  for (const item of data.items || []) {
+    const videoId =
+      item.contentDetails?.videoId || item.snippet?.resourceId?.videoId || '';
+    const title = item.snippet?.title || '';
+    if (!videoId || title === 'Private video' || title === 'Deleted video') {
+      continue;
+    }
+    const isoDate =
+      item.contentDetails?.videoPublishedAt || item.snippet?.publishedAt;
+    videos.push({
+      id: videoId,
+      title,
+      channelTitle:
+        item.snippet?.videoOwnerChannelTitle ||
+        item.snippet?.channelTitle ||
+        'YouTube',
+      channelId:
+        item.snippet?.videoOwnerChannelId ||
+        item.snippet?.channelId ||
+        channelId,
+      thumbnail: pickBestThumbnail(item.snippet?.thumbnails, videoId),
+      publishedAt: formatRelativeDate(isoDate),
+      description: item.snippet?.description || '',
+    });
+  }
+
+  const meta = await fetchVideoMetadataBatch(
+    videos.map((v) => v.id),
+    accessToken,
+    apiKey
+  );
+  return videos.map((v) => {
+    const extra = meta.get(v.id);
+    return extra ? { ...v, ...extra } : v;
+  });
+}
+
+/**
+ * Builds a chronological Home feed from the latest uploads of the user's subscribed channels.
+ * Uses each channel's native UU... uploads playlist (1 quota unit/channel + 1 batched videos.list call).
+ */
+export async function fetchSubscriptionFeed(
+  subscriptions: YouTubeSubscription[],
+  accessToken: string,
+  maxChannels = 20,
+  perChannel = 3
+): Promise<YouTubeVideo[]> {
+  const eligible = subscriptions
+    .filter((s) => s.channelId.startsWith('UC') && s.channelId.length >= 4)
+    .slice(0, maxChannels);
+
+  if (eligible.length === 0) return [];
+
+  const results = await Promise.allSettled(
+    eligible.map(async (sub) => {
+      const uploadsPlaylistId = `UU${sub.channelId.slice(2)}`;
+      const url = new URL(`${YOUTUBE_API_BASE}/playlistItems`);
+      url.searchParams.set('part', 'snippet,contentDetails');
+      url.searchParams.set('playlistId', uploadsPlaylistId);
+      url.searchParams.set('maxResults', String(perChannel));
+
+      const res = await fetch(url.toString(), {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!res.ok) return [];
+
+      const data = (await res.json()) as { items?: RawUploadsPlaylistItem[] };
+      const entries: Array<{ video: YouTubeVideo; publishedMs: number }> = [];
+      for (const item of data.items || []) {
+        const videoId =
+          item.contentDetails?.videoId ||
+          item.snippet?.resourceId?.videoId ||
+          '';
+        const title = item.snippet?.title || '';
+        if (!videoId || title === 'Private video' || title === 'Deleted video') {
+          continue;
+        }
+        const isoDate =
+          item.contentDetails?.videoPublishedAt || item.snippet?.publishedAt;
+        const parsedMs = isoDate ? Date.parse(isoDate) : 0;
+        entries.push({
+          publishedMs: Number.isNaN(parsedMs) ? 0 : parsedMs,
+          video: {
+            id: videoId,
+            title,
+            channelTitle:
+              item.snippet?.videoOwnerChannelTitle ||
+              item.snippet?.channelTitle ||
+              sub.title,
+            channelId: sub.channelId,
+            thumbnail: pickBestThumbnail(item.snippet?.thumbnails, videoId),
+            publishedAt: formatRelativeDate(isoDate),
+            description: item.snippet?.description || '',
+          },
+        });
+      }
+      return entries;
+    })
+  );
+
+  const seen = new Set<string>();
+  const collected: Array<{ video: YouTubeVideo; publishedMs: number }> = [];
+  for (const r of results) {
+    if (r.status !== 'fulfilled') continue;
+    for (const entry of r.value) {
+      if (seen.has(entry.video.id)) continue;
+      seen.add(entry.video.id);
+      collected.push(entry);
+    }
+  }
+
+  collected.sort((a, b) => b.publishedMs - a.publishedMs);
+  const topVideos = collected.slice(0, 32).map((e) => e.video);
+
+  const meta = await fetchVideoMetadataBatch(
+    topVideos.map((v) => v.id),
+    accessToken
+  );
+  return topVideos.map((v) => {
+    const extra = meta.get(v.id);
+    return extra ? { ...v, ...extra } : v;
+  });
+}
+
+/**
+ * YouTube Data API v3: videos.list (chart=mostPopular) — 1 quota unit.
+ */
+export async function fetchTrendingVideos(
+  accessToken?: string,
+  apiKey?: string,
+  regionCode = 'BR',
+  maxResults = 24
+): Promise<YouTubeVideo[]> {
+  const url = new URL(`${YOUTUBE_API_BASE}/videos`);
+  url.searchParams.set('part', 'snippet,contentDetails,statistics');
+  url.searchParams.set('chart', 'mostPopular');
+  url.searchParams.set('regionCode', regionCode);
+  url.searchParams.set('maxResults', String(maxResults));
+  if (apiKey && !accessToken) {
+    url.searchParams.set('key', apiKey);
+  }
+
+  const headers: Record<string, string> = {};
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  }
+
+  const res = await fetch(url.toString(), { headers });
+  if (!res.ok) {
+    const errBody = await res.text();
+    throw new Error(`Erro ao carregar vídeos Em Alta (${res.status}): ${errBody}`);
+  }
+
+  const data = (await res.json()) as {
+    items?: Array<{
+      id: string;
+      snippet?: {
+        title?: string;
+        channelTitle?: string;
+        channelId?: string;
+        publishedAt?: string;
+        description?: string;
+        thumbnails?: RawThumbnailMap;
+      };
+      contentDetails?: {
+        duration?: string;
+      };
+      statistics?: {
+        viewCount?: string;
+      };
+    }>;
+  };
+
+  return (data.items || []).map((item) => ({
+    id: item.id,
+    title: item.snippet?.title || 'Vídeo em Alta',
+    channelTitle: item.snippet?.channelTitle || 'YouTube',
+    channelId: item.snippet?.channelId,
+    thumbnail: pickBestThumbnail(item.snippet?.thumbnails, item.id),
+    publishedAt: formatRelativeDate(item.snippet?.publishedAt),
+    duration: parseIsoDuration(item.contentDetails?.duration),
+    viewCount: item.statistics?.viewCount
+      ? `${Number(item.statistics.viewCount).toLocaleString('pt-BR')} visualizações`
+      : undefined,
+    description: item.snippet?.description,
   }));
 }
 
