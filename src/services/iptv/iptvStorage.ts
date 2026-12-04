@@ -1,4 +1,4 @@
-import type { IptvStoredPlaylist } from '../../types/tesla';
+import type { IptvChannel, IptvStoredPlaylist } from '../../types/tesla';
 
 const DB_NAME = 'tesla_play_iptv_db_v1';
 const DB_VERSION = 1;
@@ -6,7 +6,17 @@ const STORE_NAME = 'playlists';
 const ACTIVE_PLAYLIST_KEY = 'active_playlist';
 
 const LAST_CHANNEL_KEY = 'tesla_play_iptv_last_channel_id_v1';
+const LAST_CHANNEL_SNAPSHOT_KEY = 'tesla_play_iptv_last_channel_v1';
+const LAST_GROUP_KEY = 'tesla_play_iptv_last_group_v1';
 const LAST_URL_KEY = 'tesla_play_iptv_last_playlist_url_v1';
+const LAST_ACTIVE_SOURCE_KEY = 'tesla_play_iptv_active_source_v1';
+const LIVE_ONLY_KEY = 'tesla_play_iptv_live_only_v1';
+
+export interface StoredIptvActiveSource {
+  sourceType: 'url' | 'file';
+  sourceUrl?: string;
+  name?: string;
+}
 
 function openIptvDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -53,6 +63,16 @@ export async function loadStoredIptvPlaylist(): Promise<IptvStoredPlaylist | nul
 export async function saveStoredIptvPlaylist(
   playlist: IptvStoredPlaylist
 ): Promise<boolean> {
+  // Always persist lightweight source metadata first so reload recovers even if IndexedDB hits quota
+  if (playlist.meta.sourceUrl) {
+    saveLastIptvPlaylistUrl(playlist.meta.sourceUrl);
+  }
+  saveLastActiveIptvSource({
+    sourceType: playlist.meta.sourceType,
+    sourceUrl: playlist.meta.sourceUrl,
+    name: playlist.meta.name,
+  });
+
   try {
     const db = await openIptvDatabase();
     await new Promise<void>((resolve, reject) => {
@@ -72,9 +92,6 @@ export async function saveStoredIptvPlaylist(
         reject(tx.error || new Error('IndexedDB transaction aborted'));
       };
     });
-    if (playlist.meta.sourceUrl) {
-      saveLastIptvPlaylistUrl(playlist.meta.sourceUrl);
-    }
     return true;
   } catch {
     return false;
@@ -102,6 +119,9 @@ export async function clearStoredIptvPlaylist(): Promise<void> {
   }
   try {
     localStorage.removeItem(LAST_CHANNEL_KEY);
+    localStorage.removeItem(LAST_CHANNEL_SNAPSHOT_KEY);
+    localStorage.removeItem(LAST_GROUP_KEY);
+    localStorage.removeItem(LAST_ACTIVE_SOURCE_KEY);
   } catch {
     // ignore
   }
@@ -127,6 +147,77 @@ export function saveLastIptvChannelId(channelId: string): void {
   }
 }
 
+export function loadLastIptvChannel(): IptvChannel | null {
+  try {
+    const raw = localStorage.getItem(LAST_CHANNEL_SNAPSHOT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<IptvChannel> | null;
+    if (
+      parsed &&
+      typeof parsed.id === 'string' &&
+      parsed.id &&
+      typeof parsed.url === 'string' &&
+      parsed.url &&
+      typeof parsed.name === 'string'
+    ) {
+      return {
+        id: parsed.id,
+        name: parsed.name,
+        url: parsed.url,
+        group: typeof parsed.group === 'string' && parsed.group ? parsed.group : 'Geral',
+        logo: typeof parsed.logo === 'string' ? parsed.logo : undefined,
+        tvgId: typeof parsed.tvgId === 'string' ? parsed.tvgId : undefined,
+        tvgName: typeof parsed.tvgName === 'string' ? parsed.tvgName : undefined,
+        userAgent: typeof parsed.userAgent === 'string' ? parsed.userAgent : undefined,
+        referrer: typeof parsed.referrer === 'string' ? parsed.referrer : undefined,
+        streamKind:
+          parsed.streamKind === 'hls' ||
+          parsed.streamKind === 'ts' ||
+          parsed.streamKind === 'mp4'
+            ? parsed.streamKind
+            : 'unknown',
+      };
+    }
+  } catch {
+    // ignore malformed storage
+  }
+  return null;
+}
+
+export function saveLastIptvChannel(channel: IptvChannel | null): void {
+  try {
+    if (channel) {
+      localStorage.setItem(LAST_CHANNEL_KEY, channel.id);
+      localStorage.setItem(LAST_CHANNEL_SNAPSHOT_KEY, JSON.stringify(channel));
+    } else {
+      localStorage.removeItem(LAST_CHANNEL_KEY);
+      localStorage.removeItem(LAST_CHANNEL_SNAPSHOT_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function loadLastIptvGroup(): string {
+  try {
+    return localStorage.getItem(LAST_GROUP_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveLastIptvGroup(group: string): void {
+  try {
+    if (group) {
+      localStorage.setItem(LAST_GROUP_KEY, group);
+    } else {
+      localStorage.removeItem(LAST_GROUP_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
+
 export function loadLastIptvPlaylistUrl(): string {
   try {
     return localStorage.getItem(LAST_URL_KEY) || '';
@@ -140,6 +231,61 @@ export function saveLastIptvPlaylistUrl(url: string): void {
     if (url.trim()) {
       localStorage.setItem(LAST_URL_KEY, url.trim());
     }
+  } catch {
+    // ignore
+  }
+}
+
+export function loadLastActiveIptvSource(): StoredIptvActiveSource | null {
+  try {
+    const raw = localStorage.getItem(LAST_ACTIVE_SOURCE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredIptvActiveSource> | null;
+    if (
+      parsed &&
+      (parsed.sourceType === 'url' || parsed.sourceType === 'file')
+    ) {
+      return {
+        sourceType: parsed.sourceType,
+        sourceUrl:
+          typeof parsed.sourceUrl === 'string' ? parsed.sourceUrl : undefined,
+        name: typeof parsed.name === 'string' ? parsed.name : undefined,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function saveLastActiveIptvSource(
+  source: StoredIptvActiveSource | null
+): void {
+  try {
+    if (source) {
+      localStorage.setItem(LAST_ACTIVE_SOURCE_KEY, JSON.stringify(source));
+    } else {
+      localStorage.removeItem(LAST_ACTIVE_SOURCE_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function loadIptvLiveOnlyMode(): boolean {
+  try {
+    const raw = localStorage.getItem(LIVE_ONLY_KEY);
+    if (raw === '0') return false;
+    if (raw === '1') return true;
+  } catch {
+    // ignore
+  }
+  return true;
+}
+
+export function saveIptvLiveOnlyMode(liveOnly: boolean): void {
+  try {
+    localStorage.setItem(LIVE_ONLY_KEY, liveOnly ? '1' : '0');
   } catch {
     // ignore
   }

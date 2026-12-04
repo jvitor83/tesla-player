@@ -23,6 +23,7 @@ interface IptvChannelPanelProps {
   selectedGroup: string;
   groupSearchQuery: string;
   liveOnlyMode: boolean;
+  isRestoringPlaylist: boolean;
   isLoadingList: boolean;
   loadProgressText: string | null;
   listNotice: string | null;
@@ -49,6 +50,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
   selectedGroup,
   groupSearchQuery,
   liveOnlyMode,
+  isRestoringPlaylist,
   isLoadingList,
   loadProgressText,
   listNotice,
@@ -67,13 +69,12 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [urlInput, setUrlInput] = useState<string>(defaultUrlInput);
-  const [showLoaderBox, setShowLoaderBox] = useState<boolean>(
-    totalChannelCount === 0
-  );
+  const [showLoaderBox, setShowLoaderBox] = useState<boolean>(false);
   const [visibleGroupsCount, setVisibleGroupsCount] =
     useState<number>(GROUPS_PAGE_SIZE);
 
-  const isLoaderVisible = showLoaderBox || totalChannelCount === 0;
+  const isLoaderVisible =
+    showLoaderBox || (totalChannelCount === 0 && !isRestoringPlaylist);
 
   const filteredGroups = useMemo(() => {
     const q = groupSearchQuery.trim().toLowerCase();
@@ -336,7 +337,16 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
 
       {/* Groups Grid (Right Side) */}
       <div className="iptv-groups-scroll" role="tablist" aria-label="Agrupamentos IPTV">
-        {totalChannelCount === 0 ? (
+        {totalChannelCount === 0 && isRestoringPlaylist ? (
+          <div className="iptv-empty-state">
+            <RefreshCw size={28} className="spin-icon" />
+            <h3>Restaurando última lista IPTV...</h3>
+            <p>
+              {loadProgressText ||
+                'Carregando agrupamentos e canais salvos localmente.'}
+            </p>
+          </div>
+        ) : totalChannelCount === 0 ? (
           <div className="iptv-empty-state">
             <Tv size={36} />
             <h3>Carregue sua lista IPTV</h3>

@@ -15,10 +15,16 @@ import {
 } from '../services/iptv/xtreamLoader';
 import {
   clearStoredIptvPlaylist,
+  loadIptvLiveOnlyMode,
+  loadLastActiveIptvSource,
+  loadLastIptvChannel,
   loadLastIptvChannelId,
+  loadLastIptvGroup,
   loadLastIptvPlaylistUrl,
   loadStoredIptvPlaylist,
-  saveLastIptvChannelId,
+  saveIptvLiveOnlyMode,
+  saveLastIptvChannel,
+  saveLastIptvGroup,
   saveStoredIptvPlaylist,
 } from '../services/iptv/iptvStorage';
 import {
@@ -60,6 +66,22 @@ function formatMb(bytes: number): string {
   return (bytes / (1024 * 1024)).toFixed(1).replace('.', ',');
 }
 
+function findMatchingChannel(
+  list: IptvChannel[],
+  targetId?: string,
+  targetUrl?: string
+): IptvChannel | null {
+  if (targetId) {
+    const byId = list.find((c) => c.id === targetId);
+    if (byId) return byId;
+  }
+  if (targetUrl) {
+    const byUrl = list.find((c) => c.url === targetUrl);
+    if (byUrl) return byUrl;
+  }
+  return null;
+}
+
 export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
   isViewportMaximized,
   onToggleViewportMaximize,
@@ -68,16 +90,21 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
     null
   );
   const [channels, setChannels] = useState<IptvChannel[]>([]);
-  const [currentChannel, setCurrentChannel] = useState<IptvChannel | null>(
-    null
+  const [currentChannel, setCurrentChannel] = useState<IptvChannel | null>(() =>
+    loadLastIptvChannel()
   );
-  const [selectedGroup, setSelectedGroup] = useState<string>('ALL');
+  const [selectedGroup, setSelectedGroup] = useState<string>(
+    () => loadLastIptvGroup() || loadLastIptvChannel()?.group || 'ALL'
+  );
   const [groupSearchQuery, setGroupSearchQuery] = useState<string>('');
   const [channelSearchQuery, setChannelSearchQuery] = useState<string>('');
   const deferredChannelSearch = useDeferredValue(channelSearchQuery);
   const [showChannelDrawer, setShowChannelDrawer] = useState<boolean>(true);
 
-  const [liveOnlyMode, setLiveOnlyMode] = useState<boolean>(true);
+  const [liveOnlyMode, setLiveOnlyMode] = useState<boolean>(() =>
+    loadIptvLiveOnlyMode()
+  );
+  const [isRestoringPlaylist, setIsRestoringPlaylist] = useState<boolean>(true);
   const [isLoadingList, setIsLoadingList] = useState<boolean>(false);
   const [loadProgressText, setLoadProgressText] = useState<string | null>(null);
   const [listNotice, setListNotice] = useState<string | null>(null);
@@ -87,6 +114,16 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
   const [defaultUrlInput] = useState<string>(() => loadLastIptvPlaylistUrl());
 
   const loadAbortRef = useRef<AbortController | null>(null);
+  const currentChannelRef = useRef<IptvChannel | null>(currentChannel);
+  const selectedGroupRef = useRef<string>(selectedGroup);
+
+  useEffect(() => {
+    currentChannelRef.current = currentChannel;
+  }, [currentChannel]);
+
+  useEffect(() => {
+    selectedGroupRef.current = selectedGroup;
+  }, [selectedGroup]);
 
   // Shared Stream Worker Gateway modal state
   const [showWorkerModal, setShowWorkerModal] = useState<boolean>(false);
@@ -120,30 +157,6 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isViewportMaximized]);
-
-  // Restore saved playlist & last channel from IndexedDB on mount
-  useEffect(() => {
-    let cancelled = false;
-    loadStoredIptvPlaylist()
-      .then((stored) => {
-        if (cancelled || !stored) return;
-        setPlaylistMeta(stored.meta);
-        setChannels(stored.channels);
-        const lastId = loadLastIptvChannelId();
-        const match =
-          stored.channels.find((c) => c.id === lastId) ||
-          stored.channels[0] ||
-          null;
-        setCurrentChannel(match);
-        if (match?.group) {
-          setSelectedGroup(match.group);
-        }
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   // Support #worker=...&token=... magic links while IPTV module is open
   useEffect(() => {
@@ -192,15 +205,21 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
   const selectedGroupLabel =
     selectedGroup === 'ALL' ? 'Todos os Canais' : selectedGroup;
 
+  const handleToggleLiveOnlyMode = useCallback((liveOnly: boolean) => {
+    setLiveOnlyMode(liveOnly);
+    saveIptvLiveOnlyMode(liveOnly);
+  }, []);
+
   const handleSelectGroup = useCallback((group: string) => {
     setSelectedGroup(group);
+    saveLastIptvGroup(group);
     setChannelSearchQuery('');
     setShowChannelDrawer(true);
   }, []);
 
   const handleSelectChannel = useCallback((channel: IptvChannel) => {
     setCurrentChannel(channel);
-    saveLastIptvChannelId(channel.id);
+    saveLastIptvChannel(channel);
   }, []);
 
   const handleNextChannel = useCallback(() => {
@@ -240,7 +259,8 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
     async (
       parsedChannels: IptvChannel[],
       meta: IptvPlaylistMeta,
-      notice?: string | null
+      notice?: string | null,
+      options?: { preserveSelection?: boolean }
     ): Promise<boolean> => {
       if (parsedChannels.length === 0) {
         setListError(
@@ -250,10 +270,37 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         return false;
       }
 
-      const first = parsedChannels[0];
+      const prevSource = loadLastActiveIptvSource();
+      const sameSourceUrl = Boolean(
+        meta.sourceUrl && prevSource?.sourceUrl === meta.sourceUrl
+      );
+      const shouldPreserve = Boolean(options?.preserveSelection) || sameSourceUrl;
+
+      const existingChannel = currentChannelRef.current || loadLastIptvChannel();
+      const matched = shouldPreserve
+        ? findMatchingChannel(
+            parsedChannels,
+            existingChannel?.id || loadLastIptvChannelId(),
+            existingChannel?.url
+          )
+        : null;
+      const chosenChannel = matched || parsedChannels[0];
+
+      const desiredGroup = shouldPreserve
+        ? selectedGroupRef.current || loadLastIptvGroup()
+        : '';
+      const hasDesiredGroup =
+        desiredGroup === 'ALL' ||
+        (Boolean(desiredGroup) &&
+          parsedChannels.some((c) => c.group === desiredGroup));
+      const chosenGroup = hasDesiredGroup
+        ? desiredGroup
+        : chosenChannel.group || 'ALL';
+
       setChannels(parsedChannels);
       setPlaylistMeta(meta);
-      setSelectedGroup(first.group || 'ALL');
+      setSelectedGroup(chosenGroup);
+      saveLastIptvGroup(chosenGroup);
       setGroupSearchQuery('');
       setChannelSearchQuery('');
       setShowChannelDrawer(true);
@@ -261,8 +308,14 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
       setListErrorNeedsWorker(false);
       setListNotice(notice || null);
 
-      setCurrentChannel(first);
-      saveLastIptvChannelId(first.id);
+      const alreadyPlayingSame =
+        currentChannelRef.current &&
+        currentChannelRef.current.id === chosenChannel.id &&
+        currentChannelRef.current.url === chosenChannel.url;
+      if (!alreadyPlayingSame) {
+        setCurrentChannel(chosenChannel);
+      }
+      saveLastIptvChannel(chosenChannel);
 
       setLoadProgressText('Salvando canais localmente (IndexedDB)...');
       await saveStoredIptvPlaylist({ meta, channels: parsedChannels });
@@ -272,7 +325,10 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
   );
 
   const handleLoadFromUrl = useCallback(
-    async (rawUrl: string): Promise<boolean> => {
+    async (
+      rawUrl: string,
+      options?: { preserveSelection?: boolean }
+    ): Promise<boolean> => {
       const cleaned = rawUrl.trim();
       if (!/^https?:\/\//i.test(cleaned)) {
         setListError(
@@ -327,7 +383,8 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
               return await applyParsedPlaylist(
                 xtreamResult.channels,
                 meta,
-                notice
+                notice,
+                options
               );
             }
           } catch (xtErr) {
@@ -406,7 +463,8 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         return await applyParsedPlaylist(
           parsed.channels,
           meta,
-          noticeParts.length > 0 ? noticeParts.join(' · ') : null
+          noticeParts.length > 0 ? noticeParts.join(' · ') : null,
+          options
         );
       } catch (err) {
         if (controller.signal.aborted) return false;
@@ -428,6 +486,77 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
     },
     [applyParsedPlaylist, liveOnlyMode]
   );
+
+  const handleLoadFromUrlRef = useRef(handleLoadFromUrl);
+  useEffect(() => {
+    handleLoadFromUrlRef.current = handleLoadFromUrl;
+  }, [handleLoadFromUrl]);
+
+  // Restore saved playlist, group & last channel from IndexedDB on mount (with auto URL fallback if IDB evicted)
+  useEffect(() => {
+    let cancelled = false;
+
+    const restore = async () => {
+      try {
+        const stored = await loadStoredIptvPlaylist();
+        if (cancelled) return;
+
+        if (stored && stored.channels.length > 0) {
+          setPlaylistMeta(stored.meta);
+          setChannels(stored.channels);
+
+          const savedSnapshot = loadLastIptvChannel();
+          const lastId = savedSnapshot?.id || loadLastIptvChannelId();
+          const match =
+            findMatchingChannel(stored.channels, lastId, savedSnapshot?.url) ||
+            stored.channels[0] ||
+            null;
+
+          if (match) {
+            const alreadyActive =
+              currentChannelRef.current &&
+              currentChannelRef.current.id === match.id &&
+              currentChannelRef.current.url === match.url;
+            if (!alreadyActive) {
+              setCurrentChannel(match);
+            }
+            saveLastIptvChannel(match);
+          }
+
+          const savedGroup = loadLastIptvGroup();
+          const savedGroupExists =
+            savedGroup === 'ALL' ||
+            (Boolean(savedGroup) &&
+              stored.channels.some((c) => c.group === savedGroup));
+          const resolvedGroup = savedGroupExists
+            ? savedGroup
+            : match?.group || 'ALL';
+          setSelectedGroup(resolvedGroup);
+          saveLastIptvGroup(resolvedGroup);
+          return;
+        }
+
+        // IndexedDB had no saved channels (e.g., storage quota eviction); recover from last active URL if available
+        const activeSource = loadLastActiveIptvSource();
+        if (activeSource?.sourceType === 'url' && activeSource.sourceUrl) {
+          await handleLoadFromUrlRef.current(activeSource.sourceUrl, {
+            preserveSelection: true,
+          });
+        }
+      } catch {
+        // ignore restore errors
+      } finally {
+        if (!cancelled) {
+          setIsRestoringPlaylist(false);
+        }
+      }
+    };
+
+    void restore();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const handleLoadFromFile = useCallback(
     async (file: File): Promise<boolean> => {
@@ -505,7 +634,9 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
 
   const handleRefreshUrlPlaylist = useCallback(async () => {
     if (playlistMeta?.sourceType === 'url' && playlistMeta.sourceUrl) {
-      await handleLoadFromUrl(playlistMeta.sourceUrl);
+      await handleLoadFromUrl(playlistMeta.sourceUrl, {
+        preserveSelection: true,
+      });
     }
   }, [handleLoadFromUrl, playlistMeta]);
 
@@ -552,13 +683,14 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         selectedGroup={selectedGroup}
         groupSearchQuery={groupSearchQuery}
         liveOnlyMode={liveOnlyMode}
+        isRestoringPlaylist={isRestoringPlaylist}
         isLoadingList={isLoadingList}
         loadProgressText={loadProgressText}
         listNotice={listNotice}
         listError={listError}
         listErrorNeedsWorker={listErrorNeedsWorker}
         defaultUrlInput={defaultUrlInput}
-        onToggleLiveOnlyMode={setLiveOnlyMode}
+        onToggleLiveOnlyMode={handleToggleLiveOnlyMode}
         onSelectGroup={handleSelectGroup}
         onGroupSearchChange={setGroupSearchQuery}
         onLoadFromUrl={handleLoadFromUrl}

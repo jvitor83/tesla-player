@@ -1214,20 +1214,18 @@ export const IptvCanvasPlayer = forwardRef<
           if (alignedStartPtsRef.current !== null) {
             // 1. Feed Web Audio engine gently (max 4 frames/tick) respecting in-flight async decode duration
             if (audioEngine) {
-              // If video was advancing on fallback wall-clock while AudioContext was suspended,
-              // snap queued audio forward to the current video timestamp the instant AudioContext unlocks.
-              if (
-                audioEngine.isContextRunning() &&
-                !audioEngine.isRunning() &&
-                fallbackClockAnchorRef.current
-              ) {
+              // While video is advancing on fallback wall-clock (e.g. autoplay-suspended right after reload),
+              // trim already-passed audio frames so audioQ never blocks VOD backpressure and audio snaps
+              // instantaneously to the live video position the moment the user taps to unlock Web Audio.
+              if (!audioEngine.isRunning() && fallbackClockAnchorRef.current) {
                 const currentFallbackSec =
                   fallbackClockAnchorRef.current.mediaPtsSec +
                   (performance.now() - fallbackClockAnchorRef.current.perfNowMs) /
                     1000;
+                const trimMargin = audioEngine.isContextRunning() ? 0.04 : 0.25;
                 while (
                   audioQ.length > 0 &&
-                  audioQ[0].ptsSec < currentFallbackSec - 0.04
+                  audioQ[0].ptsSec < currentFallbackSec - trimMargin
                 ) {
                   audioQ.shift();
                 }

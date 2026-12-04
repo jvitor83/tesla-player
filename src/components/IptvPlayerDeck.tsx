@@ -83,8 +83,14 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
     key: filterKey,
     count: DRAWER_PAGE_SIZE,
   });
+  const minVisibleForActive =
+    channelIndex >= 0
+      ? Math.max(DRAWER_PAGE_SIZE, channelIndex + 20)
+      : DRAWER_PAGE_SIZE;
   const visibleCount =
-    pagination.key === filterKey ? pagination.count : DRAWER_PAGE_SIZE;
+    pagination.key === filterKey
+      ? Math.max(pagination.count, minVisibleForActive)
+      : minVisibleForActive;
   const [failedLogos, setFailedLogos] = useState<Set<string>>(() => new Set());
 
   // Scroll drawer back to top when switching selected group or search

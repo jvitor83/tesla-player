@@ -45,6 +45,8 @@ const STORAGE_KEYS = {
   WATCH_HISTORY: 'tesla_play_watch_history_v1',
   LIKED_VIDEOS: 'tesla_play_liked_videos_v1',
   RESUME_STATE: 'tesla_play_resume_state_v1',
+  ACTIVE_MODULE: 'tesla_play_active_module_v1',
+  ACTIVE_YOUTUBE_TAB: 'tesla_play_youtube_tab_v1',
 };
 
 const TOKEN_RENEW_BUFFER_MS = 5 * 60_000; // Renew 5 minutes before 1h expiration
@@ -226,10 +228,53 @@ function removeResumeStateForProfile(profile: GoogleUserProfile): void {
 }
 
 export function App() {
-  // Navigation State (Drive mode is always standard, 1080p default)
-  const [activeModule, setActiveModule] = useState<ModuleId>('youtube');
-  const [activeYoutubeTab, setActiveYoutubeTab] = useState<YoutubeTabId>('home');
+  // Navigation State (persisted across reloads so user returns right where they left off)
+  const [activeModule, setActiveModule] = useState<ModuleId>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.ACTIVE_MODULE);
+      if (saved === 'iptv' || saved === 'youtube') {
+        return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return 'youtube';
+  });
+  const [activeYoutubeTab, setActiveYoutubeTab] = useState<YoutubeTabId>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.ACTIVE_YOUTUBE_TAB);
+      if (
+        saved === 'home' ||
+        saved === 'playlists' ||
+        saved === 'library' ||
+        saved === 'subscriptions'
+      ) {
+        return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return 'home';
+  });
   const [isViewportMaximized, setIsViewportMaximized] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (activeModule === 'youtube' || activeModule === 'iptv') {
+      try {
+        localStorage.setItem(STORAGE_KEYS.ACTIVE_MODULE, activeModule);
+      } catch {
+        // ignore
+      }
+    }
+  }, [activeModule]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.ACTIVE_YOUTUBE_TAB, activeYoutubeTab);
+    } catch {
+      // ignore
+    }
+  }, [activeYoutubeTab]);
 
   // Cloud Config (Environment variables or localStorage)
   const [cloudConfig, setCloudConfig] = useState<CloudConfig>(() => {
@@ -1655,6 +1700,9 @@ export function App() {
       <TeslaDock
         activeModule={activeModule}
         onSelectModule={(mod) => {
+          if (activeModule === 'youtube' && mod !== 'youtube') {
+            flushActiveAccountResume();
+          }
           setIsViewportMaximized(false);
           setActiveModule(mod);
         }}
