@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import {
   Play,
   Pause,
@@ -11,6 +11,10 @@ import {
   Minimize,
   Cloud,
   Radio,
+  ListVideo,
+  Search,
+  Tv,
+  X,
 } from 'lucide-react';
 import type { IptvChannel } from '../types/tesla';
 import {
@@ -23,13 +27,22 @@ import {
   type IptvStreamStatusInfo,
 } from './IptvCanvasPlayer';
 
+const DRAWER_PAGE_SIZE = 120;
+
 interface IptvPlayerDeckProps {
   currentChannel: IptvChannel | null;
+  channelsInGroup: IptvChannel[];
+  selectedGroupLabel: string;
   channelIndex: number;
   totalChannels: number;
+  channelSearchQuery: string;
+  showChannelDrawer: boolean;
   isViewportMaximized: boolean;
   cfWorkerActive: boolean;
   reconnectNonce: number;
+  onChannelSearchChange: (q: string) => void;
+  onSelectChannel: (channel: IptvChannel) => void;
+  onToggleChannelDrawer: () => void;
   onToggleViewportMaximize: () => void;
   onNextChannel: () => void;
   onPrevChannel: () => void;
@@ -38,11 +51,18 @@ interface IptvPlayerDeckProps {
 
 export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
   currentChannel,
+  channelsInGroup,
+  selectedGroupLabel,
   channelIndex,
   totalChannels,
+  channelSearchQuery,
+  showChannelDrawer,
   isViewportMaximized,
   cfWorkerActive,
   reconnectNonce,
+  onChannelSearchChange,
+  onSelectChannel,
+  onToggleChannelDrawer,
   onToggleViewportMaximize,
   onNextChannel,
   onPrevChannel,
@@ -50,6 +70,7 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
 }) => {
   const playerRef = useRef<IptvCanvasPlayerHandle | null>(null);
   const compositorCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const drawerScrollRef = useRef<HTMLDivElement | null>(null);
 
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
   const [isMuted, setIsMuted] = useState<boolean>(false);
@@ -57,6 +78,21 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
   const [streamInfo, setStreamInfo] = useState<IptvStreamStatusInfo>({
     state: 'idle',
   });
+  const filterKey = `${selectedGroupLabel}\0${channelSearchQuery}`;
+  const [pagination, setPagination] = useState<{ key: string; count: number }>({
+    key: filterKey,
+    count: DRAWER_PAGE_SIZE,
+  });
+  const visibleCount =
+    pagination.key === filterKey ? pagination.count : DRAWER_PAGE_SIZE;
+  const [failedLogos, setFailedLogos] = useState<Set<string>>(() => new Set());
+
+  // Scroll drawer back to top when switching selected group or search
+  useEffect(() => {
+    if (drawerScrollRef.current) {
+      drawerScrollRef.current.scrollTop = 0;
+    }
+  }, [filterKey]);
 
   // Trigger reconnect when parent bumps reconnectNonce (e.g. after saving Worker settings)
   const prevReconnectNonceRef = useRef<number>(reconnectNonce);
@@ -144,13 +180,23 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
     playerRef.current?.reconnect();
   }, []);
 
+  const visibleDrawerChannels = useMemo(
+    () => channelsInGroup.slice(0, visibleCount),
+    [channelsInGroup, visibleCount]
+  );
+
   const isLivePlaying = streamInfo.state === 'playing' && isPlaying;
+  const drawerVisible = showChannelDrawer && !isViewportMaximized;
 
   return (
     <section
       id="tesla-iptv-player-deck"
       className={`player-deck ${
-        isViewportMaximized ? 'player-deck--maximized' : ''
+        isViewportMaximized
+          ? 'player-deck--maximized'
+          : drawerVisible
+          ? 'player-deck--queue-open'
+          : ''
       }`}
       aria-label="Reprodutor IPTV em Drive Mode"
     >
@@ -302,6 +348,22 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
           </button>
 
           <button
+            id="btn-iptv-toggle-channels"
+            type="button"
+            className={`transport-btn ${
+              drawerVisible ? 'transport-btn--active' : ''
+            }`}
+            onClick={onToggleChannelDrawer}
+            aria-label="Exibir canais do agrupamento"
+            title="Canais do Agrupamento"
+          >
+            <ListVideo size={16} />
+            <span className="transport-btn__badge">
+              {channelsInGroup.length.toLocaleString('pt-BR')}
+            </span>
+          </button>
+
+          <button
             id="btn-iptv-worker-settings"
             type="button"
             className={`touch-pill-btn ${
@@ -315,6 +377,150 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Left Channel Drawer (same slot & behavior as YouTube Queue Drawer) */}
+      {drawerVisible && (
+        <div
+          id="iptv-left-channel-drawer"
+          className="player-deck__queue-drawer iptv-channel-drawer"
+        >
+          <div className="iptv-channel-drawer__header">
+            <div className="iptv-channel-drawer__heading">
+              <strong title={selectedGroupLabel}>{selectedGroupLabel}</strong>
+              <span>
+                {channelsInGroup.length.toLocaleString('pt-BR')}{' '}
+                {channelsInGroup.length === 1 ? 'canal' : 'canais'}
+              </span>
+            </div>
+
+            <div className="iptv-channel-drawer__controls">
+              <div className="iptv-drawer-search">
+                <Search size={13} className="iptv-drawer-search__icon" />
+                <input
+                  id="iptv-channel-search"
+                  type="text"
+                  value={channelSearchQuery}
+                  onChange={(e) => onChannelSearchChange(e.target.value)}
+                  placeholder="Filtrar canal..."
+                  className="iptv-drawer-search__input"
+                />
+                {channelSearchQuery && (
+                  <button
+                    type="button"
+                    className="iptv-drawer-search__clear"
+                    onClick={() => onChannelSearchChange('')}
+                    aria-label="Limpar busca de canal"
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+
+              <button
+                id="btn-close-iptv-channel-drawer"
+                type="button"
+                className="touch-pill-btn"
+                onClick={onToggleChannelDrawer}
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
+
+          <div
+            ref={drawerScrollRef}
+            className="iptv-channel-drawer__list"
+            role="list"
+          >
+            {channelsInGroup.length === 0 ? (
+              <div className="iptv-drawer-empty">
+                <Tv size={22} />
+                <span>
+                  {channelSearchQuery
+                    ? 'Nenhum canal encontrado neste agrupamento.'
+                    : 'Carregue uma lista e selecione um agrupamento à direita.'}
+                </span>
+              </div>
+            ) : (
+              <>
+                {visibleDrawerChannels.map((ch, idx) => {
+                  const isActive = currentChannel?.id === ch.id;
+                  const showLogo = Boolean(ch.logo && !failedLogos.has(ch.id));
+
+                  return (
+                    <button
+                      key={ch.id}
+                      type="button"
+                      role="listitem"
+                      className={`iptv-drawer-row ${
+                        isActive ? 'iptv-drawer-row--active' : ''
+                      }`}
+                      onClick={() => onSelectChannel(ch)}
+                    >
+                      <span className="iptv-drawer-row__index">{idx + 1}</span>
+                      <div className="iptv-drawer-row__logo-box">
+                        {showLogo ? (
+                          <img
+                            src={ch.logo}
+                            alt=""
+                            loading="lazy"
+                            className="iptv-drawer-row__logo"
+                            onError={() => {
+                              setFailedLogos((prev) => {
+                                const next = new Set(prev);
+                                next.add(ch.id);
+                                return next;
+                              });
+                            }}
+                          />
+                        ) : (
+                          <Tv
+                            size={15}
+                            className="iptv-channel-row__logo-fallback"
+                          />
+                        )}
+                      </div>
+                      <div className="iptv-drawer-row__info">
+                        <strong>{ch.name}</strong>
+                        <small>
+                          {ch.group}
+                          {ch.streamKind !== 'unknown'
+                            ? ` · ${ch.streamKind.toUpperCase()}`
+                            : ''}
+                        </small>
+                      </div>
+                      {isActive && (
+                        <span className="iptv-channel-row__live-pill">
+                          <Radio size={11} />
+                          <span>Tocando</span>
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+
+                {visibleCount < channelsInGroup.length && (
+                  <div className="iptv-load-more">
+                    <button
+                      type="button"
+                      className="touch-pill-btn touch-pill-btn--primary"
+                      onClick={() =>
+                        setPagination({
+                          key: filterKey,
+                          count: visibleCount + DRAWER_PAGE_SIZE,
+                        })
+                      }
+                    >
+                      Mostrar mais canais ({visibleCount.toLocaleString('pt-BR')}{' '}
+                      de {channelsInGroup.length.toLocaleString('pt-BR')})
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </section>
   );
 };

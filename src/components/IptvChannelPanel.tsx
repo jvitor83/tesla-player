@@ -10,19 +10,18 @@ import {
   FolderPlus,
   Cloud,
   AlertCircle,
-  Radio,
   CheckCircle2,
+  Layers,
+  ChevronRight,
 } from 'lucide-react';
-import type { IptvChannel, IptvPlaylistMeta } from '../types/tesla';
+import type { IptvPlaylistMeta } from '../types/tesla';
 
 interface IptvChannelPanelProps {
   playlistMeta: IptvPlaylistMeta | null;
-  channels: IptvChannel[];
-  filteredChannels: IptvChannel[];
+  totalChannelCount: number;
   groups: Array<{ name: string; count: number }>;
   selectedGroup: string;
-  searchQuery: string;
-  currentChannel: IptvChannel | null;
+  groupSearchQuery: string;
   liveOnlyMode: boolean;
   isLoadingList: boolean;
   loadProgressText: string | null;
@@ -32,8 +31,7 @@ interface IptvChannelPanelProps {
   defaultUrlInput: string;
   onToggleLiveOnlyMode: (liveOnly: boolean) => void;
   onSelectGroup: (group: string) => void;
-  onSearchChange: (q: string) => void;
-  onSelectChannel: (channel: IptvChannel) => void;
+  onGroupSearchChange: (q: string) => void;
   onLoadFromUrl: (url: string) => Promise<boolean>;
   onLoadFromFile: (file: File) => Promise<boolean>;
   onCancelLoad: () => void;
@@ -42,16 +40,14 @@ interface IptvChannelPanelProps {
   onOpenWorkerModal: () => void;
 }
 
-const PAGE_SIZE = 120;
+const GROUPS_PAGE_SIZE = 150;
 
 export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
   playlistMeta,
-  channels,
-  filteredChannels,
+  totalChannelCount,
   groups,
   selectedGroup,
-  searchQuery,
-  currentChannel,
+  groupSearchQuery,
   liveOnlyMode,
   isLoadingList,
   loadProgressText,
@@ -61,8 +57,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
   defaultUrlInput,
   onToggleLiveOnlyMode,
   onSelectGroup,
-  onSearchChange,
-  onSelectChannel,
+  onGroupSearchChange,
   onLoadFromUrl,
   onLoadFromFile,
   onCancelLoad,
@@ -73,16 +68,22 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [urlInput, setUrlInput] = useState<string>(defaultUrlInput);
   const [showLoaderBox, setShowLoaderBox] = useState<boolean>(
-    channels.length === 0
+    totalChannelCount === 0
   );
-  const [visibleCount, setVisibleCount] = useState<number>(PAGE_SIZE);
-  const [failedLogos, setFailedLogos] = useState<Set<string>>(() => new Set());
+  const [visibleGroupsCount, setVisibleGroupsCount] =
+    useState<number>(GROUPS_PAGE_SIZE);
 
-  const isLoaderVisible = showLoaderBox || channels.length === 0;
+  const isLoaderVisible = showLoaderBox || totalChannelCount === 0;
 
-  const visibleChannels = useMemo(
-    () => filteredChannels.slice(0, visibleCount),
-    [filteredChannels, visibleCount]
+  const filteredGroups = useMemo(() => {
+    const q = groupSearchQuery.trim().toLowerCase();
+    if (!q) return groups;
+    return groups.filter((g) => g.name.toLowerCase().includes(q));
+  }, [groups, groupSearchQuery]);
+
+  const visibleGroups = useMemo(
+    () => filteredGroups.slice(0, visibleGroupsCount),
+    [filteredGroups, visibleGroupsCount]
   );
 
   const handleUrlSubmit = async (e: React.FormEvent) => {
@@ -92,7 +93,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
     const ok = await onLoadFromUrl(trimmed);
     if (ok) {
       setShowLoaderBox(false);
-      setVisibleCount(PAGE_SIZE);
+      setVisibleGroupsCount(GROUPS_PAGE_SIZE);
     }
   };
 
@@ -103,34 +104,30 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
     const ok = await onLoadFromFile(file);
     if (ok) {
       setShowLoaderBox(false);
-      setVisibleCount(PAGE_SIZE);
+      setVisibleGroupsCount(GROUPS_PAGE_SIZE);
     }
   };
 
-  const handleGroupClick = (groupName: string) => {
-    onSelectGroup(groupName);
-    setVisibleCount(PAGE_SIZE);
-  };
-
-  const handleSearchInput = (val: string) => {
-    onSearchChange(val);
-    setVisibleCount(PAGE_SIZE);
+  const handleGroupSearch = (val: string) => {
+    onGroupSearchChange(val);
+    setVisibleGroupsCount(GROUPS_PAGE_SIZE);
   };
 
   return (
     <section
-      id="tesla-iptv-channel-panel"
+      id="tesla-iptv-groups-panel"
       className="iptv-panel"
-      aria-label="Lista de Canais IPTV"
+      aria-label="Agrupamentos IPTV"
     >
       {/* Top Header Bar */}
       <header className="iptv-panel__header">
         <div className="iptv-panel__heading">
           <div className="iptv-panel__title-row">
             <Tv size={18} className="iptv-panel__title-icon" />
-            <h1>IPTV</h1>
+            <h1>IPTV · Agrupamentos</h1>
             {playlistMeta && (
               <span className="iptv-panel__count-badge">
+                {groups.length.toLocaleString('pt-BR')} grupos ·{' '}
                 {playlistMeta.channelCount.toLocaleString('pt-BR')} canais
               </span>
             )}
@@ -174,7 +171,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
             </button>
           )}
 
-          {channels.length > 0 && (
+          {totalChannelCount > 0 && (
             <button
               id="btn-iptv-clear-list"
               type="button"
@@ -300,164 +297,140 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
         </div>
       )}
 
-      {/* Optional info banner (e.g., Xtream fast mode active or VOD skipped count) */}
-      {listNotice && channels.length > 0 && (
+      {/* Optional info banner */}
+      {listNotice && totalChannelCount > 0 && (
         <div className="iptv-notice-banner">
           <CheckCircle2 size={14} />
           <span>{listNotice}</span>
         </div>
       )}
 
-      {/* Search + Category Pills (shown when a playlist is loaded) */}
-      {channels.length > 0 && (
+      {/* Search Groups Bar */}
+      {totalChannelCount > 0 && (
         <div className="iptv-filters">
           <div className="iptv-search-bar">
             <Search size={15} className="iptv-search-bar__icon" />
             <input
-              id="iptv-channel-search"
+              id="iptv-group-search"
               type="text"
-              value={searchQuery}
-              onChange={(e) => handleSearchInput(e.target.value)}
-              placeholder={`Buscar entre ${channels.length.toLocaleString(
+              value={groupSearchQuery}
+              onChange={(e) => handleGroupSearch(e.target.value)}
+              placeholder={`Buscar entre ${groups.length.toLocaleString(
                 'pt-BR'
-              )} canais...`}
+              )} agrupamentos...`}
               className="iptv-search-bar__input"
             />
-            {searchQuery && (
+            {groupSearchQuery && (
               <button
                 type="button"
                 className="iptv-search-bar__clear"
-                onClick={() => handleSearchInput('')}
-                aria-label="Limpar busca"
+                onClick={() => handleGroupSearch('')}
+                aria-label="Limpar busca de agrupamento"
               >
                 <X size={14} />
               </button>
             )}
           </div>
-
-          {groups.length > 1 && (
-            <div
-              className="iptv-group-pills"
-              role="tablist"
-              aria-label="Categorias IPTV"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={selectedGroup === 'ALL'}
-                className={`touch-pill-btn ${
-                  selectedGroup === 'ALL' ? 'touch-pill-btn--primary' : ''
-                }`}
-                onClick={() => handleGroupClick('ALL')}
-              >
-                Todos ({channels.length.toLocaleString('pt-BR')})
-              </button>
-              {groups.map((grp) => (
-                <button
-                  key={grp.name}
-                  type="button"
-                  role="tab"
-                  aria-selected={selectedGroup === grp.name}
-                  className={`touch-pill-btn ${
-                    selectedGroup === grp.name ? 'touch-pill-btn--primary' : ''
-                  }`}
-                  onClick={() => handleGroupClick(grp.name)}
-                >
-                  {grp.name} ({grp.count.toLocaleString('pt-BR')})
-                </button>
-              ))}
-            </div>
-          )}
         </div>
       )}
 
-      {/* Channel List */}
-      <div className="iptv-channel-list" role="list">
-        {channels.length === 0 ? (
+      {/* Groups Grid (Right Side) */}
+      <div className="iptv-groups-scroll" role="tablist" aria-label="Agrupamentos IPTV">
+        {totalChannelCount === 0 ? (
           <div className="iptv-empty-state">
             <Tv size={36} />
             <h3>Carregue sua lista IPTV</h3>
             <p>
               Cole a URL da sua lista <code>.m3u</code> / <code>get.php</code>{' '}
-              ou envie um arquivo acima. Para listas Xtream grandes (400 MB+), o
-              modo <strong>Apenas TV ao Vivo</strong> usa a API rápida
-              automaticamente.
+              ou envie um arquivo acima. Os agrupamentos aparecem aqui e os
+              canais do agrupamento selecionado aparecem abaixo do player à
+              esquerda.
             </p>
           </div>
-        ) : filteredChannels.length === 0 ? (
+        ) : filteredGroups.length === 0 && groupSearchQuery.trim() ? (
           <div className="iptv-empty-state">
             <Search size={28} />
-            <h3>Nenhum canal encontrado</h3>
-            <p>Tente outro termo de busca ou volte para a categoria Todos.</p>
+            <h3>Nenhum agrupamento encontrado</h3>
+            <p>
+              Tente outro termo de busca ou limpe o filtro para ver todos os{' '}
+              {groups.length.toLocaleString('pt-BR')} agrupamentos.
+            </p>
           </div>
         ) : (
           <>
-            {visibleChannels.map((ch) => {
-              const isActive = currentChannel?.id === ch.id;
-              const showLogo = Boolean(ch.logo && !failedLogos.has(ch.id));
-
-              return (
+            <div className="iptv-groups-grid">
+              {!groupSearchQuery.trim() && (
                 <button
-                  key={ch.id}
                   type="button"
-                  role="listitem"
-                  className={`iptv-channel-row ${
-                    isActive ? 'iptv-channel-row--active' : ''
+                  role="tab"
+                  aria-selected={selectedGroup === 'ALL'}
+                  className={`iptv-group-card ${
+                    selectedGroup === 'ALL' ? 'iptv-group-card--active' : ''
                   }`}
-                  onClick={() => onSelectChannel(ch)}
+                  onClick={() => onSelectGroup('ALL')}
                 >
-                  <div className="iptv-channel-row__logo-box">
-                    {showLogo ? (
-                      <img
-                        src={ch.logo}
-                        alt=""
-                        loading="lazy"
-                        className="iptv-channel-row__logo"
-                        onError={() => {
-                          setFailedLogos((prev) => {
-                            const next = new Set(prev);
-                            next.add(ch.id);
-                            return next;
-                          });
-                        }}
-                      />
-                    ) : (
-                      <Tv
-                        size={18}
-                        className="iptv-channel-row__logo-fallback"
-                      />
-                    )}
+                  <div className="iptv-group-card__icon">
+                    <Layers size={18} />
                   </div>
-
-                  <div className="iptv-channel-row__info">
-                    <strong className="iptv-channel-row__name">{ch.name}</strong>
-                    <span className="iptv-channel-row__meta">
-                      {ch.group}
-                      {ch.streamKind !== 'unknown'
-                        ? ` · ${ch.streamKind.toUpperCase()}`
-                        : ''}
+                  <div className="iptv-group-card__info">
+                    <strong className="iptv-group-card__name">
+                      Todos os Canais
+                    </strong>
+                    <span className="iptv-group-card__count">
+                      {totalChannelCount.toLocaleString('pt-BR')} canais
                     </span>
                   </div>
-
-                  {isActive && (
-                    <span className="iptv-channel-row__live-pill">
-                      <Radio size={12} />
-                      <span>Tocando</span>
-                    </span>
-                  )}
+                  <ChevronRight size={16} className="iptv-group-card__chevron" />
                 </button>
-              );
-            })}
+              )}
 
-            {visibleCount < filteredChannels.length && (
+              {visibleGroups.map((grp) => {
+                const active = selectedGroup === grp.name;
+                return (
+                  <button
+                    key={grp.name}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    className={`iptv-group-card ${
+                      active ? 'iptv-group-card--active' : ''
+                    }`}
+                    onClick={() => onSelectGroup(grp.name)}
+                    title={grp.name}
+                  >
+                    <div className="iptv-group-card__icon">
+                      <Tv size={17} />
+                    </div>
+                    <div className="iptv-group-card__info">
+                      <strong className="iptv-group-card__name">
+                        {grp.name}
+                      </strong>
+                      <span className="iptv-group-card__count">
+                        {grp.count.toLocaleString('pt-BR')}{' '}
+                        {grp.count === 1 ? 'canal' : 'canais'}
+                      </span>
+                    </div>
+                    <ChevronRight
+                      size={16}
+                      className="iptv-group-card__chevron"
+                    />
+                  </button>
+                );
+              })}
+            </div>
+
+            {visibleGroupsCount < filteredGroups.length && (
               <div className="iptv-load-more">
                 <button
                   type="button"
                   className="touch-pill-btn touch-pill-btn--primary"
-                  onClick={() => setVisibleCount((c) => c + PAGE_SIZE)}
+                  onClick={() =>
+                    setVisibleGroupsCount((c) => c + GROUPS_PAGE_SIZE)
+                  }
                 >
-                  Mostrar mais canais ({visibleCount.toLocaleString('pt-BR')} de{' '}
-                  {filteredChannels.length.toLocaleString('pt-BR')})
+                  Mostrar mais agrupamentos (
+                  {visibleGroupsCount.toLocaleString('pt-BR')} de{' '}
+                  {filteredGroups.length.toLocaleString('pt-BR')})
                 </button>
               </div>
             )}

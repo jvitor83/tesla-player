@@ -72,8 +72,10 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
     null
   );
   const [selectedGroup, setSelectedGroup] = useState<string>('ALL');
-  const [searchQuery, setSearchQuery] = useState<string>('');
-  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const [groupSearchQuery, setGroupSearchQuery] = useState<string>('');
+  const [channelSearchQuery, setChannelSearchQuery] = useState<string>('');
+  const deferredChannelSearch = useDeferredValue(channelSearchQuery);
+  const [showChannelDrawer, setShowChannelDrawer] = useState<boolean>(true);
 
   const [liveOnlyMode, setLiveOnlyMode] = useState<boolean>(true);
   const [isLoadingList, setIsLoadingList] = useState<boolean>(false);
@@ -107,6 +109,18 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
     };
   }, []);
 
+  // Reopen channel drawer when exiting maximized mode via Escape
+  useEffect(() => {
+    if (!isViewportMaximized) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowChannelDrawer(true);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isViewportMaximized]);
+
   // Restore saved playlist & last channel from IndexedDB on mount
   useEffect(() => {
     let cancelled = false;
@@ -121,6 +135,9 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
           stored.channels[0] ||
           null;
         setCurrentChannel(match);
+        if (match?.group) {
+          setSelectedGroup(match.group);
+        }
       })
       .catch(() => undefined);
     return () => {
@@ -154,8 +171,8 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
       .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
   }, [channels]);
 
-  const filteredChannels = useMemo(() => {
-    const q = deferredSearchQuery.trim().toLowerCase();
+  const channelsInSelectedGroup = useMemo(() => {
+    const q = deferredChannelSearch.trim().toLowerCase();
     return channels.filter((ch) => {
       if (selectedGroup !== 'ALL' && ch.group !== selectedGroup) {
         return false;
@@ -165,12 +182,21 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         ch.name.toLowerCase().includes(q) || ch.group.toLowerCase().includes(q)
       );
     });
-  }, [channels, deferredSearchQuery, selectedGroup]);
+  }, [channels, deferredChannelSearch, selectedGroup]);
 
   const activeChannelIndex = useMemo(() => {
     if (!currentChannel) return -1;
-    return filteredChannels.findIndex((c) => c.id === currentChannel.id);
-  }, [currentChannel, filteredChannels]);
+    return channelsInSelectedGroup.findIndex((c) => c.id === currentChannel.id);
+  }, [currentChannel, channelsInSelectedGroup]);
+
+  const selectedGroupLabel =
+    selectedGroup === 'ALL' ? 'Todos os Canais' : selectedGroup;
+
+  const handleSelectGroup = useCallback((group: string) => {
+    setSelectedGroup(group);
+    setChannelSearchQuery('');
+    setShowChannelDrawer(true);
+  }, []);
 
   const handleSelectChannel = useCallback((channel: IptvChannel) => {
     setCurrentChannel(channel);
@@ -178,25 +204,30 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
   }, []);
 
   const handleNextChannel = useCallback(() => {
-    if (filteredChannels.length === 0) return;
+    if (channelsInSelectedGroup.length === 0) return;
     const nextIdx =
       activeChannelIndex >= 0
-        ? (activeChannelIndex + 1) % filteredChannels.length
+        ? (activeChannelIndex + 1) % channelsInSelectedGroup.length
         : 0;
-    const nextCh = filteredChannels[nextIdx];
+    const nextCh = channelsInSelectedGroup[nextIdx];
     if (nextCh) handleSelectChannel(nextCh);
-  }, [activeChannelIndex, filteredChannels, handleSelectChannel]);
+  }, [activeChannelIndex, channelsInSelectedGroup, handleSelectChannel]);
 
   const handlePrevChannel = useCallback(() => {
-    if (filteredChannels.length === 0) return;
+    if (channelsInSelectedGroup.length === 0) return;
     const prevIdx =
       activeChannelIndex >= 0
-        ? (activeChannelIndex - 1 + filteredChannels.length) %
-          filteredChannels.length
-        : filteredChannels.length - 1;
-    const prevCh = filteredChannels[prevIdx];
+        ? (activeChannelIndex - 1 + channelsInSelectedGroup.length) %
+          channelsInSelectedGroup.length
+        : channelsInSelectedGroup.length - 1;
+    const prevCh = channelsInSelectedGroup[prevIdx];
     if (prevCh) handleSelectChannel(prevCh);
-  }, [activeChannelIndex, filteredChannels, handleSelectChannel]);
+  }, [activeChannelIndex, channelsInSelectedGroup, handleSelectChannel]);
+
+  const handleToggleViewportMaximize = useCallback(() => {
+    setShowChannelDrawer(isViewportMaximized);
+    onToggleViewportMaximize();
+  }, [isViewportMaximized, onToggleViewportMaximize]);
 
   const handleCancelLoad = useCallback(() => {
     loadAbortRef.current?.abort();
@@ -219,15 +250,17 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         return false;
       }
 
+      const first = parsedChannels[0];
       setChannels(parsedChannels);
       setPlaylistMeta(meta);
-      setSelectedGroup('ALL');
-      setSearchQuery('');
+      setSelectedGroup(first.group || 'ALL');
+      setGroupSearchQuery('');
+      setChannelSearchQuery('');
+      setShowChannelDrawer(true);
       setListError(null);
       setListErrorNeedsWorker(false);
       setListNotice(notice || null);
 
-      const first = parsedChannels[0];
       setCurrentChannel(first);
       saveLastIptvChannelId(first.id);
 
@@ -287,11 +320,9 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
             }
           } catch (xtErr) {
             if (controller.signal.aborted) return false;
-            // If Worker auth/config is missing, surface immediately instead of retrying M3U
             if (xtErr instanceof IptvTransportError && xtErr.needsWorker) {
               throw xtErr;
             }
-            // Otherwise fall back seamlessly to streaming M3U below
             setLoadProgressText(
               'API Xtream indisponível — baixando lista M3U em modo streaming...'
             );
@@ -473,7 +504,8 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
     setChannels([]);
     setCurrentChannel(null);
     setSelectedGroup('ALL');
-    setSearchQuery('');
+    setGroupSearchQuery('');
+    setChannelSearchQuery('');
     setListNotice(null);
     setListError(null);
     setListErrorNeedsWorker(false);
@@ -483,12 +515,19 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
     <div className="youtube-cockpit-grid">
       <IptvPlayerDeck
         currentChannel={currentChannel}
+        channelsInGroup={channelsInSelectedGroup}
+        selectedGroupLabel={selectedGroupLabel}
         channelIndex={activeChannelIndex}
-        totalChannels={filteredChannels.length}
+        totalChannels={channelsInSelectedGroup.length}
+        channelSearchQuery={channelSearchQuery}
+        showChannelDrawer={showChannelDrawer}
         isViewportMaximized={isViewportMaximized}
         cfWorkerActive={workerActive}
         reconnectNonce={reconnectNonce}
-        onToggleViewportMaximize={onToggleViewportMaximize}
+        onChannelSearchChange={setChannelSearchQuery}
+        onSelectChannel={handleSelectChannel}
+        onToggleChannelDrawer={() => setShowChannelDrawer((v) => !v)}
+        onToggleViewportMaximize={handleToggleViewportMaximize}
         onNextChannel={handleNextChannel}
         onPrevChannel={handlePrevChannel}
         onOpenWorkerModal={() => setShowWorkerModal(true)}
@@ -496,12 +535,10 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
 
       <IptvChannelPanel
         playlistMeta={playlistMeta}
-        channels={channels}
-        filteredChannels={filteredChannels}
+        totalChannelCount={channels.length}
         groups={groups}
         selectedGroup={selectedGroup}
-        searchQuery={searchQuery}
-        currentChannel={currentChannel}
+        groupSearchQuery={groupSearchQuery}
         liveOnlyMode={liveOnlyMode}
         isLoadingList={isLoadingList}
         loadProgressText={loadProgressText}
@@ -510,9 +547,8 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         listErrorNeedsWorker={listErrorNeedsWorker}
         defaultUrlInput={defaultUrlInput}
         onToggleLiveOnlyMode={setLiveOnlyMode}
-        onSelectGroup={setSelectedGroup}
-        onSearchChange={setSearchQuery}
-        onSelectChannel={handleSelectChannel}
+        onSelectGroup={handleSelectGroup}
+        onGroupSearchChange={setGroupSearchQuery}
         onLoadFromUrl={handleLoadFromUrl}
         onLoadFromFile={handleLoadFromFile}
         onCancelLoad={handleCancelLoad}
