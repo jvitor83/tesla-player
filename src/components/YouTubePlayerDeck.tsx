@@ -36,6 +36,7 @@ import {
   applyWorkerConfigFromUrlHash,
   buildWorkerMagicLink,
 } from '../services/corsStreamResolver';
+import { useAutoMaximizeOnPlay } from '../hooks/useAutoMaximizeOnPlay';
 
 interface YouTubePlayerDeckProps {
   currentVideo: YouTubeVideo;
@@ -47,6 +48,7 @@ interface YouTubePlayerDeckProps {
   isViewportMaximized: boolean;
   isLiked: boolean;
   onToggleViewportMaximize: () => void;
+  onSetViewportMaximized: (maximized: boolean) => void;
   onSelectQueueVideo: (video: YouTubeVideo, index: number) => void;
   onNextVideo: () => void;
   onPrevVideo: () => void;
@@ -64,6 +66,7 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
   isViewportMaximized,
   isLiked,
   onToggleViewportMaximize,
+  onSetViewportMaximized,
   onSelectQueueVideo,
   onNextVideo,
   onPrevVideo,
@@ -89,10 +92,15 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
     Boolean(getSavedCloudflareWorkerUrl())
   );
   const [copiedMagicLink, setCopiedMagicLink] = useState<boolean>(false);
-  const [playbackTime, setPlaybackTime] = useState<{
+  const [playbackState, setPlaybackState] = useState<{
+    videoId: string;
     current: number;
     duration: number;
-  }>({ current: 0, duration: 0 });
+  }>({ videoId: currentVideo.id, current: 0, duration: 0 });
+  const playbackTime =
+    playbackState.videoId === currentVideo.id
+      ? playbackState
+      : { videoId: currentVideo.id, current: 0, duration: 0 };
 
   const formatPlaybackTime = (sec: number) => {
     const s = Math.max(0, Math.floor(sec));
@@ -107,10 +115,10 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
 
   const handlePlayerTimeUpdate = useCallback(
     (current: number, duration: number) => {
-      setPlaybackTime({ current, duration });
+      setPlaybackState({ videoId: currentVideo.id, current, duration });
       onPlaybackProgress?.(current, duration);
     },
-    [onPlaybackProgress]
+    [currentVideo.id, onPlaybackProgress]
   );
 
   // Force video decoder resync at current timestamp
@@ -215,6 +223,20 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
     setShowQueueDrawer(isViewportMaximized);
     onToggleViewportMaximize();
   }, [isViewportMaximized, onToggleViewportMaximize]);
+
+  const handleAutoMaximize = useCallback(() => {
+    setShowQueueDrawer(false);
+    onSetViewportMaximized(true);
+  }, [onSetViewportMaximized]);
+
+  useAutoMaximizeOnPlay({
+    mediaKey: currentVideo.id,
+    isActivelyPlaying: isPlaying && playbackTime.duration > 0,
+    isViewportMaximized,
+    isModalOpen: showCfModal,
+    delayMs: 3000,
+    onAutoMaximize: handleAutoMaximize,
+  });
 
   // Also reopen playlist queue when exiting maximized mode via Escape key
   useEffect(() => {

@@ -44,6 +44,7 @@ import { IptvChannelPanel } from './IptvChannelPanel';
 interface IptvModuleViewProps {
   isViewportMaximized: boolean;
   onToggleViewportMaximize: () => void;
+  onSetViewportMaximized: (maximized: boolean) => void;
 }
 
 function derivePlaylistNameFromUrl(rawUrl: string): string {
@@ -83,6 +84,7 @@ function findMatchingChannel(
 export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
   isViewportMaximized,
   onToggleViewportMaximize,
+  onSetViewportMaximized,
 }) => {
   const [playlistMeta, setPlaylistMeta] = useState<IptvPlaylistMeta | null>(
     null
@@ -625,12 +627,14 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         channelSearchQuery={channelSearchQuery}
         showChannelDrawer={showChannelDrawer}
         isViewportMaximized={isViewportMaximized}
+        isWorkerModalOpen={showWorkerModal}
         cfWorkerActive={workerActive}
         reconnectNonce={reconnectNonce}
         onChannelSearchChange={setChannelSearchQuery}
         onSelectChannel={handleSelectChannel}
         onToggleChannelDrawer={() => setShowChannelDrawer((v) => !v)}
         onToggleViewportMaximize={handleToggleViewportMaximize}
+        onSetViewportMaximized={onSetViewportMaximized}
         onNextChannel={handleNextChannel}
         onPrevChannel={handlePrevChannel}
         onOpenWorkerModal={() => setShowWorkerModal(true)}

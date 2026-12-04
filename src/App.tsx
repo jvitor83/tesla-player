@@ -1725,6 +1725,7 @@ export function App() {
               onToggleViewportMaximize={() =>
                 setIsViewportMaximized((prev) => !prev)
               }
+              onSetViewportMaximized={setIsViewportMaximized}
               onSelectQueueVideo={handleSelectQueueVideo}
               onNextVideo={handleNextVideo}
               onPrevVideo={handlePrevVideo}
@@ -1786,6 +1787,7 @@ export function App() {
             onToggleViewportMaximize={() =>
               setIsViewportMaximized((prev) => !prev)
             }
+            onSetViewportMaximized={setIsViewportMaximized}
           />
         )}
 

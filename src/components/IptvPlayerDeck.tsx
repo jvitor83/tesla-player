@@ -26,6 +26,7 @@ import {
   type IptvCanvasPlayerHandle,
   type IptvStreamStatusInfo,
 } from './IptvCanvasPlayer';
+import { useAutoMaximizeOnPlay } from '../hooks/useAutoMaximizeOnPlay';
 
 const DRAWER_PAGE_SIZE = 120;
 
@@ -38,12 +39,14 @@ interface IptvPlayerDeckProps {
   channelSearchQuery: string;
   showChannelDrawer: boolean;
   isViewportMaximized: boolean;
+  isWorkerModalOpen: boolean;
   cfWorkerActive: boolean;
   reconnectNonce: number;
   onChannelSearchChange: (q: string) => void;
   onSelectChannel: (channel: IptvChannel) => void;
   onToggleChannelDrawer: () => void;
   onToggleViewportMaximize: () => void;
+  onSetViewportMaximized: (maximized: boolean) => void;
   onNextChannel: () => void;
   onPrevChannel: () => void;
   onOpenWorkerModal: () => void;
@@ -58,12 +61,14 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
   channelSearchQuery,
   showChannelDrawer,
   isViewportMaximized,
+  isWorkerModalOpen,
   cfWorkerActive,
   reconnectNonce,
   onChannelSearchChange,
   onSelectChannel,
   onToggleChannelDrawer,
   onToggleViewportMaximize,
+  onSetViewportMaximized,
   onNextChannel,
   onPrevChannel,
   onOpenWorkerModal,
@@ -72,12 +77,30 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
   const compositorCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawerScrollRef = useRef<HTMLDivElement | null>(null);
 
+  const channelKey = currentChannel
+    ? `${currentChannel.id}\0${currentChannel.url}`
+    : '';
+
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [wakeLockActive, setWakeLockActive] = useState<boolean>(false);
-  const [streamInfo, setStreamInfo] = useState<IptvStreamStatusInfo>({
-    state: 'idle',
+  const [streamState, setStreamState] = useState<{
+    key: string;
+    info: IptvStreamStatusInfo;
+  }>({
+    key: channelKey,
+    info: { state: 'idle' },
   });
+  const streamInfo: IptvStreamStatusInfo =
+    streamState.key === channelKey ? streamState.info : { state: 'idle' };
+
+  const handleStreamInfoChange = useCallback(
+    (info: IptvStreamStatusInfo) => {
+      setStreamState({ key: channelKey, info });
+    },
+    [channelKey]
+  );
+
   const filterKey = `${selectedGroupLabel}\0${channelSearchQuery}`;
   const [pagination, setPagination] = useState<{ key: string; count: number }>({
     key: filterKey,
@@ -186,6 +209,10 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
     playerRef.current?.reconnect();
   }, []);
 
+  const handleAutoMaximize = useCallback(() => {
+    onSetViewportMaximized(true);
+  }, [onSetViewportMaximized]);
+
   const visibleDrawerChannels = useMemo(
     () => channelsInGroup.slice(0, visibleCount),
     [channelsInGroup, visibleCount]
@@ -193,6 +220,15 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
 
   const isLivePlaying = streamInfo.state === 'playing' && isPlaying;
   const drawerVisible = showChannelDrawer && !isViewportMaximized;
+
+  useAutoMaximizeOnPlay({
+    mediaKey: channelKey,
+    isActivelyPlaying: isLivePlaying,
+    isViewportMaximized,
+    isModalOpen: isWorkerModalOpen,
+    delayMs: 3000,
+    onAutoMaximize: handleAutoMaximize,
+  });
 
   return (
     <section
@@ -215,7 +251,7 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
           isMuted={isMuted}
           onPlayStateChange={setIsPlaying}
           onMuteStateChange={setIsMuted}
-          onStreamInfoChange={setStreamInfo}
+          onStreamInfoChange={handleStreamInfoChange}
           onOpenWorkerSettings={onOpenWorkerModal}
         />
 
