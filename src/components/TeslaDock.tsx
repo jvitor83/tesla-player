@@ -1,5 +1,5 @@
 import React from 'react';
-import { PlayCircle, Sparkles } from 'lucide-react';
+import { PlayCircle, Sparkles, Tv } from 'lucide-react';
 import type { ModuleId } from '../types/tesla';
 
 interface TeslaDockProps {
@@ -28,7 +28,7 @@ export const TeslaDock: React.FC<TeslaDockProps> = ({
         </div>
       </div>
 
-      {/* Primary Modules Navigation: Only YouTube and More soon */}
+      {/* Primary Modules Navigation */}
       <nav className="tesla-dock__nav">
         <button
           id="dock-nav-youtube"
@@ -43,6 +43,21 @@ export const TeslaDock: React.FC<TeslaDockProps> = ({
             <PlayCircle size={26} />
           </div>
           <span className="tesla-dock__label">YouTube</span>
+        </button>
+
+        <button
+          id="dock-nav-iptv"
+          type="button"
+          className={`tesla-dock__item ${
+            activeModule === 'iptv' ? 'tesla-dock__item--active' : ''
+          }`}
+          onClick={() => onSelectModule('iptv')}
+          aria-current={activeModule === 'iptv' ? 'page' : undefined}
+        >
+          <div className="tesla-dock__icon-wrap">
+            <Tv size={25} />
+          </div>
+          <span className="tesla-dock__label">IPTV</span>
         </button>
 
         <button

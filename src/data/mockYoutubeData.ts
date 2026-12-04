@@ -201,23 +201,6 @@ export const RESERVED_MODULES: Record<
   Exclude<ReservedModuleSpec['id'], never>,
   ReservedModuleSpec
 > = {
-  iptv: {
-    id: 'iptv',
-    title: 'Streaming & IPTV Automotivo',
-    subtitle: 'Reprodutor nativo HLS (.m3u8) e guia EPG de alto contraste',
-    badge: 'EM BREVE · FASE 2',
-    description:
-      'Módulo dedicado à reprodução de listas M3U/M3U8 e streams HLS adaptativos com buffer otimizado para conexões móveis LTE/5G do veículo.',
-    plannedFeatures: [
-      'Parser de listas M3U/M3U8 e Xtream Codes API no cliente com cache IndexedDB',
-      'Player HTML5 MSE (hls.js) com fallback automático para 720p em conexões móveis instáveis',
-      'Grade de canais por categoria (Notícias, Esportes, Documentários, Infantil) com botões de 56px',
-      'Picture-in-Picture interno e retomada instantânea após reconexão de túnel/garagem',
-    ],
-    protocols: ['HLS (.m3u8)', 'DASH (.mpd)', 'Xtream Codes JSON', 'EPG XMLTV'],
-    etaPhase: 'Fase 2 do Roadmap',
-    hardwareRequirement: 'Compatível com MCU2 (Intel Atom) e MCU3 (AMD Ryzen)',
-  },
   plex: {
     id: 'plex',
     title: 'Servidor Plex & Jellyfin Direct',

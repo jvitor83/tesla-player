@@ -6,11 +6,13 @@ Lightweight zero-dependency Python 3 HTTP stream gateway for resolving and proxy
 
 - **Fail-closed Bearer Auth**: The worker refuses to start unless `WORKER_TOKEN` or `/opt/etc/tesla-worker/.token` is set.
 - **HMAC-SHA256 Signed Proxy URLs**: `GET /info` requires `Authorization: Bearer <token>` and returns time-limited (6h) HMAC-signed `/proxy?url=...&exp=...&sig=...` URLs, so `<audio>` and `fetch()` both work without exposing your master token in media URLs.
-- **SSRF Protection**: `/proxy` strictly allows only `https://*.googlevideo.com` targets, preventing any access to LAN/router addresses.
+- **SSRF Protection**:
+  - `/proxy` strictly allows only `https://*.googlevideo.com` targets (YouTube).
+  - `/iptv/proxy` allows public `http://` and `https://` IPTV targets while strictly blocking all private, loopback, link-local, Tailnet (`100.64.0.0/10`), multicast, and reserved IPs across both initial requests and every redirect hop.
 
 ## Files
 
-- [`server.py`](./server.py): Zero-dependency Python 3 server (`ThreadingHTTPServer`) streaming in 64 KB chunks without buffering videos in RAM.
+- [`server.py`](./server.py): Zero-dependency Python 3 server (`ThreadingHTTPServer`) streaming in 64 KB chunks (32 KB for live IPTV) without buffering videos in RAM.
 - [`S99tesla-worker`](./S99tesla-worker): Entware init script for `/opt/etc/init.d/S99tesla-worker`.
 
 ## Installation on Asuswrt-Merlin (Entware)
@@ -52,7 +54,8 @@ https://jvitor83.github.io/tesla-player/#worker=https://YOUR-HOST.ts.net&token=Y
 
 ## Endpoints
 
-- `GET /health`: Public health check (`{"status": "ok", "auth": "required", ...}`).
+- `GET /health`: Public health check (`{"status": "ok", "auth": "required", "iptvProxy": true, ...}`).
 - `GET /info?id=VIDEO_ID`: Requires `Authorization: Bearer <token>`. Returns video metadata and HMAC-signed `mp4StreamUrl` / `audioUrl`.
 - `GET /stream?id=VIDEO_ID[&type=audio]`: Requires `Authorization: Bearer <token>`. Streams resolved video or audio directly.
 - `GET /proxy?url=ENCODED_URL&exp=TS&sig=HMAC`: Requires valid HMAC signature (or Bearer token) and `https://*.googlevideo.com` target host.
+- `GET /iptv/proxy?url=ENCODED_URL`: Requires `Authorization: Bearer <token>` (or valid HMAC signature). Proxies public `http://` / `https://` IPTV playlists (`.m3u`/`.m3u8`), HLS segments (`.ts`/`.m4s`), and continuous MPEG-TS live streams with CORS headers, `X-Final-URL`, optional `X-IPTV-User-Agent` / `X-IPTV-Referer`, and per-hop SSRF validation.

@@ -1,4 +1,4 @@
-export type ModuleId = 'youtube' | 'more_soon' | 'roadmap';
+export type ModuleId = 'youtube' | 'iptv' | 'more_soon' | 'roadmap';
 
 export type YoutubeTabId = 'home' | 'playlists' | 'library' | 'subscriptions';
 
@@ -47,7 +47,7 @@ export interface CloudConfig {
 }
 
 export interface ReservedModuleSpec {
-  id: 'iptv' | 'plex' | 'games' | 'radio';
+  id: 'plex' | 'games' | 'radio';
   title: string;
   subtitle: string;
   badge: string;
@@ -56,4 +56,32 @@ export interface ReservedModuleSpec {
   protocols: string[];
   etaPhase: string;
   hardwareRequirement: string;
+}
+
+export type IptvStreamKind = 'hls' | 'ts' | 'mp4' | 'unknown';
+
+export interface IptvChannel {
+  id: string;
+  name: string;
+  url: string;
+  group: string;
+  logo?: string;
+  tvgId?: string;
+  tvgName?: string;
+  userAgent?: string;
+  referrer?: string;
+  streamKind: IptvStreamKind;
+}
+
+export interface IptvPlaylistMeta {
+  name: string;
+  sourceType: 'url' | 'file';
+  sourceUrl?: string;
+  channelCount: number;
+  updatedAt: number;
+}
+
+export interface IptvStoredPlaylist {
+  meta: IptvPlaylistMeta;
+  channels: IptvChannel[];
 }

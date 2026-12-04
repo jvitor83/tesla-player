@@ -36,6 +36,7 @@ import {
 } from './components/YouTubeModulePanel';
 import { ReservedModuleView } from './components/ReservedModuleView';
 import { RoadmapAndCloudView } from './components/RoadmapAndCloudView';
+import { IptvModuleView } from './components/IptvModuleView';
 
 const STORAGE_KEYS = {
   CLOUD_CONFIG: 'tesla_play_cloud_config_v1',
@@ -1650,10 +1651,13 @@ export function App() {
 
   return (
     <div className="tesla-shell tesla-shell--drive-active">
-      {/* Left Navigation Dock (YouTube & More soon) */}
+      {/* Left Navigation Dock (YouTube, IPTV & More soon) */}
       <TeslaDock
         activeModule={activeModule}
-        onSelectModule={(mod) => setActiveModule(mod)}
+        onSelectModule={(mod) => {
+          setIsViewportMaximized(false);
+          setActiveModule(mod);
+        }}
       />
 
       {/* Main Content Workspace */}
@@ -1725,6 +1729,16 @@ export function App() {
               }}
             />
           </div>
+        )}
+
+        {/* Active Module: IPTV Live Drive Player */}
+        {activeModule === 'iptv' && (
+          <IptvModuleView
+            isViewportMaximized={isViewportMaximized}
+            onToggleViewportMaximize={() =>
+              setIsViewportMaximized((prev) => !prev)
+            }
+          />
         )}
 
         {/* More Soon Modules View */}

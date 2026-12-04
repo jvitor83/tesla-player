@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  Tv,
   Server,
   Gamepad2,
   Radio,
@@ -23,15 +22,14 @@ export const ReservedModuleView: React.FC<ReservedModuleViewProps> = ({
   onReturnToYoutube,
   onOpenRoadmap,
 }) => {
-  const [selectedId, setSelectedId] = useState<'iptv' | 'plex' | 'games' | 'radio'>('iptv');
+  const [selectedId, setSelectedId] = useState<'plex' | 'games' | 'radio'>('plex');
   const spec: ReservedModuleSpec = RESERVED_MODULES[selectedId];
 
   const moduleOptions: Array<{
-    id: 'iptv' | 'plex' | 'games' | 'radio';
+    id: 'plex' | 'games' | 'radio';
     label: string;
     icon: React.ReactNode;
   }> = [
-    { id: 'iptv', label: 'IPTV / TV', icon: <Tv size={20} /> },
     { id: 'plex', label: 'Plex Server', icon: <Server size={20} /> },
     { id: 'games', label: 'Jogos Web', icon: <Gamepad2 size={20} /> },
     { id: 'radio', label: 'Rádios FM', icon: <Radio size={20} /> },
@@ -39,8 +37,6 @@ export const ReservedModuleView: React.FC<ReservedModuleViewProps> = ({
 
   const renderIcon = () => {
     switch (selectedId) {
-      case 'iptv':
-        return <Tv size={40} />;
       case 'plex':
         return <Server size={40} />;
       case 'games':

@@ -1,0 +1,1274 @@
+import {
+  useEffect,
+  useRef,
+  useState,
+  useCallback,
+  useImperativeHandle,
+  forwardRef,
+} from 'react';
+import { RefreshCw, Cloud, Tv } from 'lucide-react';
+import type { IptvChannel } from '../types/tesla';
+import { WebGLYuvRenderer } from '../utils/webglYuvRenderer';
+import { activateWebAudioKeepAlive } from '../utils/driveVideoGuard';
+import { iptvFetch, IptvTransportError } from '../services/iptv/iptvTransport';
+import {
+  MpegTsDemuxer,
+  type DemuxedAudioFrame,
+  type DemuxedVideoFrame,
+} from '../services/iptv/mpegTsDemuxer';
+import { Fmp4StreamDemuxer } from '../services/iptv/fmp4Demuxer';
+import { runHlsPlaybackLoop } from '../services/iptv/hlsStreamLoader';
+import { LiveAudioEngine } from '../services/iptv/liveAudioEngine';
+
+export interface IptvStreamStatusInfo {
+  state: 'idle' | 'loading' | 'playing' | 'reconnecting' | 'error';
+  resolution?: string;
+  codecLabel?: string;
+  streamMode?: 'HLS' | 'MPEG-TS' | 'MP4';
+  viaWorker?: boolean;
+  audioWarning?: string | null;
+}
+
+export interface IptvCanvasPlayerHandle {
+  togglePlay: () => void;
+  toggleMute: () => void;
+  reconnect: () => void;
+}
+
+interface IptvCanvasPlayerProps {
+  channel: IptvChannel | null;
+  isPlaying: boolean;
+  isMuted: boolean;
+  onPlayStateChange: (playing: boolean) => void;
+  onMuteStateChange: (muted: boolean) => void;
+  onStreamInfoChange?: (info: IptvStreamStatusInfo) => void;
+  onOpenWorkerSettings?: () => void;
+}
+
+interface WorkerPictureReadyMessage {
+  type: 'pictureReady' | 'decoderReady';
+  width?: number;
+  height?: number;
+  renderStateId?: number;
+  data?: ArrayBuffer;
+}
+
+const MAX_ENCODED_VIDEO_QUEUE = 240;
+const MAX_ENCODED_AUDIO_QUEUE = 360;
+const MAX_DECODED_VIDEO_QUEUE = 20;
+const STALL_WATCHDOG_MS = 11_000;
+const MAX_AUTO_RECONNECTS = 4;
+
+function looksLikeTsBytes(bytes: Uint8Array): boolean {
+  const limit = Math.min(bytes.byteLength, 188 * 4);
+  for (let i = 0; i + 188 < limit; i++) {
+    if (bytes[i] === 0x47 && bytes[i + 188] === 0x47) {
+      return true;
+    }
+  }
+  return bytes.byteLength >= 4 && bytes[0] === 0x47;
+}
+
+function looksLikeMp4Bytes(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 8) return false;
+  const tag = String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7]);
+  return tag === 'ftyp' || tag === 'styp' || tag === 'moov' || tag === 'moof';
+}
+
+function looksLikeTextPlaylist(bytes: Uint8Array): boolean {
+  const len = Math.min(bytes.byteLength, 256);
+  let start = 0;
+  // Skip UTF-8 BOM
+  if (len >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    start = 3;
+  }
+  let text = '';
+  for (let i = start; i < len; i++) {
+    text += String.fromCharCode(bytes[i]);
+  }
+  return text.trimStart().startsWith('#EXTM3U');
+}
+
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export const IptvCanvasPlayer = forwardRef<
+  IptvCanvasPlayerHandle,
+  IptvCanvasPlayerProps
+>(
+  (
+    {
+      channel,
+      isPlaying,
+      isMuted,
+      onPlayStateChange,
+      onMuteStateChange,
+      onStreamInfoChange,
+      onOpenWorkerSettings,
+    },
+    ref
+  ) => {
+    const canvasRef = useRef<HTMLCanvasElement | null>(null);
+    const webglRendererRef = useRef<WebGLYuvRenderer | null>(null);
+
+    const sessionIdRef = useRef<number>(0);
+    const abortControllerRef = useRef<AbortController | null>(null);
+    const audioEngineRef = useRef<LiveAudioEngine | null>(null);
+
+    // WebCodecs VideoDecoder & TinyH264 WASM fallback refs
+    const videoDecoderRef = useRef<VideoDecoder | null>(null);
+    const videoDecoderConfigKeyRef = useRef<string>('');
+    const videoDecoderConfiguringRef = useRef<boolean>(false);
+    const videoDecoderSawKeyRef = useRef<boolean>(false);
+    const usingTinyH264Ref = useRef<boolean>(false);
+    const workerRef = useRef<Worker | null>(null);
+    const workerReadyRef = useRef<boolean>(false);
+    const renderStateIdRef = useRef<number>(1);
+
+    // Bounded live queues
+    const encodedVideoQueueRef = useRef<DemuxedVideoFrame[]>([]);
+    const encodedAudioQueueRef = useRef<DemuxedAudioFrame[]>([]);
+    const decodedVideoFramesRef = useRef<VideoFrame[]>([]);
+
+    // Clock & health tracking
+    const fallbackClockAnchorRef = useRef<{
+      mediaPtsSec: number;
+      perfNowMs: number;
+    } | null>(null);
+    const lastFrameRenderedAtRef = useRef<number>(0);
+    const streamConnectedAtRef = useRef<number>(0);
+    const reconnectAttemptsRef = useRef<number>(0);
+    const currentResolutionRef = useRef<string>('');
+    const currentCodecLabelRef = useRef<string>('');
+    const currentStreamModeRef = useRef<'HLS' | 'MPEG-TS' | 'MP4' | undefined>(
+      undefined
+    );
+    const currentViaWorkerRef = useRef<boolean>(false);
+    const audioWarningRef = useRef<string | null>(null);
+
+    const isPlayingRef = useRef<boolean>(isPlaying);
+    const isMutedRef = useRef<boolean>(isMuted);
+    const channelRef = useRef<IptvChannel | null>(channel);
+    const onPlayStateChangeRef = useRef(onPlayStateChange);
+    const onMuteStateChangeRef = useRef(onMuteStateChange);
+    const onStreamInfoChangeRef = useRef(onStreamInfoChange);
+
+    const [statusText, setStatusText] = useState<string>(
+      'Selecione um canal para iniciar a reprodução.'
+    );
+    const [streamError, setStreamError] = useState<string | null>(null);
+    const [needsWorkerCta, setNeedsWorkerCta] = useState<boolean>(false);
+    const [isBuffering, setIsBuffering] = useState<boolean>(false);
+    const [audioWarning, setAudioWarning] = useState<string | null>(null);
+
+    useEffect(() => {
+      isPlayingRef.current = isPlaying;
+      isMutedRef.current = isMuted;
+      channelRef.current = channel;
+      onPlayStateChangeRef.current = onPlayStateChange;
+      onMuteStateChangeRef.current = onMuteStateChange;
+      onStreamInfoChangeRef.current = onStreamInfoChange;
+    }, [
+      channel,
+      isMuted,
+      isPlaying,
+      onMuteStateChange,
+      onPlayStateChange,
+      onStreamInfoChange,
+    ]);
+
+    const emitStreamInfo = useCallback(
+      (state: IptvStreamStatusInfo['state']) => {
+        onStreamInfoChangeRef.current?.({
+          state,
+          resolution: currentResolutionRef.current || undefined,
+          codecLabel: currentCodecLabelRef.current || undefined,
+          streamMode: currentStreamModeRef.current,
+          viaWorker: currentViaWorkerRef.current,
+          audioWarning: audioWarningRef.current,
+        });
+      },
+      []
+    );
+
+    // Initialize WebGL renderer on mount
+    useEffect(() => {
+      if (canvasRef.current && !webglRendererRef.current) {
+        webglRendererRef.current = new WebGLYuvRenderer(canvasRef.current);
+      }
+    }, []);
+
+    const closeAllDecodedVideoFrames = useCallback(() => {
+      const frames = decodedVideoFramesRef.current.splice(0);
+      for (const vf of frames) {
+        try {
+          vf.close();
+        } catch {
+          // ignore
+        }
+      }
+    }, []);
+
+    const closeVideoDecoder = useCallback(() => {
+      if (videoDecoderRef.current) {
+        try {
+          videoDecoderRef.current.close();
+        } catch {
+          // ignore
+        }
+        videoDecoderRef.current = null;
+      }
+      videoDecoderConfigKeyRef.current = '';
+      videoDecoderConfiguringRef.current = false;
+      videoDecoderSawKeyRef.current = false;
+      usingTinyH264Ref.current = false;
+    }, []);
+
+    const postNaluToTinyH264 = useCallback(
+      (nalu: Uint8Array, stateId: number) => {
+        const worker = workerRef.current;
+        if (!worker) return;
+        const copy = new Uint8Array(nalu.byteLength);
+        copy.set(nalu);
+        worker.postMessage(
+          {
+            type: 'decode',
+            data: copy.buffer,
+            offset: 0,
+            length: copy.byteLength,
+            renderStateId: stateId,
+          },
+          [copy.buffer]
+        );
+      },
+      []
+    );
+
+    const ensureTinyH264Worker = useCallback(
+      (spsList: Uint8Array[], ppsList: Uint8Array[]): Promise<number> => {
+        return new Promise((resolve) => {
+          if (!workerRef.current) {
+            const worker = new Worker(
+              new URL('../workers/tinyh264Worker.ts', import.meta.url),
+              { type: 'module' }
+            );
+            worker.addEventListener(
+              'message',
+              (e: MessageEvent<WorkerPictureReadyMessage>) => {
+                const msg = e.data;
+                if (msg.type === 'decoderReady') {
+                  workerReadyRef.current = true;
+                } else if (
+                  msg.type === 'pictureReady' &&
+                  msg.data &&
+                  msg.width &&
+                  msg.height &&
+                  msg.renderStateId === renderStateIdRef.current
+                ) {
+                  const yuv = new Uint8Array(msg.data);
+                  if (!webglRendererRef.current && canvasRef.current) {
+                    webglRendererRef.current = new WebGLYuvRenderer(
+                      canvasRef.current
+                    );
+                  }
+                  webglRendererRef.current?.renderYuv420Frame(
+                    yuv,
+                    msg.width,
+                    msg.height,
+                    msg.width,
+                    msg.height
+                  );
+                  lastFrameRenderedAtRef.current = performance.now();
+                  const resStr = `${msg.width}x${msg.height}`;
+                  if (currentResolutionRef.current !== resStr) {
+                    currentResolutionRef.current = resStr;
+                    setIsBuffering(false);
+                    emitStreamInfo('playing');
+                  }
+                }
+              }
+            );
+            workerRef.current = worker;
+          }
+
+          const prevId = renderStateIdRef.current;
+          if (workerReadyRef.current) {
+            workerRef.current.postMessage({
+              type: 'release',
+              renderStateId: prevId,
+            });
+          }
+          const nextId = prevId + 1;
+          renderStateIdRef.current = nextId;
+
+          const sendParams = () => {
+            for (const sps of spsList) postNaluToTinyH264(sps, nextId);
+            for (const pps of ppsList) postNaluToTinyH264(pps, nextId);
+            resolve(nextId);
+          };
+
+          if (workerReadyRef.current) {
+            sendParams();
+          } else {
+            const onReady = (e: MessageEvent<WorkerPictureReadyMessage>) => {
+              if (e.data?.type === 'decoderReady') {
+                workerRef.current?.removeEventListener('message', onReady);
+                workerReadyRef.current = true;
+                sendParams();
+              }
+            };
+            workerRef.current.addEventListener('message', onReady);
+          }
+        });
+      },
+      [emitStreamInfo, postNaluToTinyH264]
+    );
+
+    const configureVideoDecoderForFrame = useCallback(
+      async (frame: DemuxedVideoFrame, sessionId: number) => {
+        videoDecoderConfiguringRef.current = true;
+        const configKey = `${frame.codec}:${frame.codecString}`;
+
+        try {
+          if (typeof window.VideoDecoder !== 'undefined') {
+            const cfg: VideoDecoderConfig = {
+              codec: frame.codecString,
+              optimizeForLatency: true,
+            };
+            const support = await window.VideoDecoder.isConfigSupported(cfg);
+            if (sessionId !== sessionIdRef.current) return;
+
+            if (support.supported) {
+              closeVideoDecoder();
+              const decoder = new window.VideoDecoder({
+                output: (videoFrame) => {
+                  if (sessionId !== sessionIdRef.current) {
+                    try {
+                      videoFrame.close();
+                    } catch {
+                      // ignore
+                    }
+                    return;
+                  }
+                  const queue = decodedVideoFramesRef.current;
+                  // Keep decoded queue sorted by PTS for B-frame reordering
+                  let inserted = false;
+                  for (let i = queue.length - 1; i >= 0; i--) {
+                    if (queue[i].timestamp <= videoFrame.timestamp) {
+                      queue.splice(i + 1, 0, videoFrame);
+                      inserted = true;
+                      break;
+                    }
+                  }
+                  if (!inserted) {
+                    queue.unshift(videoFrame);
+                  }
+                  while (queue.length > MAX_DECODED_VIDEO_QUEUE) {
+                    const dropped = queue.shift();
+                    try {
+                      dropped?.close();
+                    } catch {
+                      // ignore
+                    }
+                  }
+                },
+                error: () => {
+                  // Wait for next keyframe to recover cleanly
+                  videoDecoderSawKeyRef.current = false;
+                },
+              });
+              decoder.configure(cfg);
+              videoDecoderRef.current = decoder;
+              videoDecoderConfigKeyRef.current = configKey;
+              videoDecoderSawKeyRef.current = false;
+              usingTinyH264Ref.current = false;
+              currentCodecLabelRef.current = `${frame.codec.toUpperCase()} WebCodecs`;
+              return;
+            }
+          }
+
+          // Fallback to TinyH264 WASM worker for H.264 if WebCodecs isn't available
+          if (frame.codec === 'h264') {
+            closeVideoDecoder();
+            await ensureTinyH264Worker(frame.spsList, frame.ppsList);
+            if (sessionId !== sessionIdRef.current) return;
+            usingTinyH264Ref.current = true;
+            videoDecoderConfigKeyRef.current = configKey;
+            videoDecoderSawKeyRef.current = false;
+            currentCodecLabelRef.current = 'H.264 WASM';
+          } else {
+            throw new Error(
+              `Codec de vídeo ${frame.codec.toUpperCase()} (${frame.codecString}) não suportado por este navegador.`
+            );
+          }
+        } catch (err) {
+          if (sessionId === sessionIdRef.current) {
+            const msg =
+              err instanceof Error
+                ? err.message
+                : 'Falha ao inicializar decodificador de vídeo.';
+            setStreamError(msg);
+            setIsBuffering(false);
+            emitStreamInfo('error');
+          }
+        } finally {
+          videoDecoderConfiguringRef.current = false;
+        }
+      },
+      [closeVideoDecoder, emitStreamInfo, ensureTinyH264Worker]
+    );
+
+    const teardownSession = useCallback(() => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+        abortControllerRef.current = null;
+      }
+      closeVideoDecoder();
+      closeAllDecodedVideoFrames();
+      encodedVideoQueueRef.current = [];
+      encodedAudioQueueRef.current = [];
+      fallbackClockAnchorRef.current = null;
+      lastFrameRenderedAtRef.current = 0;
+      streamConnectedAtRef.current = 0;
+      currentResolutionRef.current = '';
+      currentCodecLabelRef.current = '';
+      currentStreamModeRef.current = undefined;
+      currentViaWorkerRef.current = false;
+      audioWarningRef.current = null;
+      setAudioWarning(null);
+
+      if (audioEngineRef.current) {
+        audioEngineRef.current.dispose();
+        audioEngineRef.current = null;
+      }
+      webglRendererRef.current?.clearFrame();
+    }, [closeAllDecodedVideoFrames, closeVideoDecoder]);
+
+    const pushVideoFrameToQueue = useCallback((frame: DemuxedVideoFrame) => {
+      const q = encodedVideoQueueRef.current;
+      q.push(frame);
+      // Ring-buffer cap: if live backlog exceeds limit, trim up to a recent keyframe
+      if (q.length > MAX_ENCODED_VIDEO_QUEUE) {
+        let trimIdx = q.length - Math.floor(MAX_ENCODED_VIDEO_QUEUE / 2);
+        while (trimIdx < q.length - 1 && !q[trimIdx].isKey) {
+          trimIdx += 1;
+        }
+        if (q[trimIdx]?.isKey) {
+          q.splice(0, trimIdx);
+        } else {
+          q.splice(0, q.length - MAX_ENCODED_VIDEO_QUEUE);
+        }
+      }
+    }, []);
+
+    const pushAudioFrameToQueue = useCallback((frame: DemuxedAudioFrame) => {
+      const q = encodedAudioQueueRef.current;
+      q.push(frame);
+      if (q.length > MAX_ENCODED_AUDIO_QUEUE) {
+        q.splice(0, q.length - MAX_ENCODED_AUDIO_QUEUE);
+      }
+    }, []);
+
+    const startChannelSession = useCallback(
+      async (isAutoReconnect = false) => {
+        const activeChannel = channelRef.current;
+        const sessionId = ++sessionIdRef.current;
+        teardownSession();
+
+        if (!activeChannel) {
+          setIsBuffering(false);
+          setStreamError(null);
+          setNeedsWorkerCta(false);
+          setStatusText('Selecione um canal na lista ao lado para reproduzir.');
+          emitStreamInfo('idle');
+          return;
+        }
+
+        if (!isAutoReconnect) {
+          reconnectAttemptsRef.current = 0;
+        }
+
+        const controller = new AbortController();
+        abortControllerRef.current = controller;
+        const signal = controller.signal;
+
+        const audioEngine = new LiveAudioEngine();
+        audioEngine.setMuted(isMutedRef.current);
+        audioEngine.setPaused(!isPlayingRef.current);
+        audioEngineRef.current = audioEngine;
+
+        setStreamError(null);
+        setNeedsWorkerCta(false);
+        setIsBuffering(true);
+        setStatusText(
+          isAutoReconnect
+            ? `Reconectando "${activeChannel.name}" (tentativa ${reconnectAttemptsRef.current}/${MAX_AUTO_RECONNECTS})...`
+            : `Conectando "${activeChannel.name}"...`
+        );
+        emitStreamInfo(isAutoReconnect ? 'reconnecting' : 'loading');
+
+        const handleDiscontinuity = () => {
+          audioEngine.resetTimeline();
+          fallbackClockAnchorRef.current = null;
+          videoDecoderSawKeyRef.current = false;
+        };
+
+        const tsDemuxer = new MpegTsDemuxer({
+          onVideoFrame: pushVideoFrameToQueue,
+          onAudioFrame: pushAudioFrameToQueue,
+          onUnsupportedAudio: (_codec, label) => {
+            if (sessionId !== sessionIdRef.current) return;
+            audioWarningRef.current = label;
+            setAudioWarning(label);
+            emitStreamInfo(
+              lastFrameRenderedAtRef.current > 0 ? 'playing' : 'loading'
+            );
+          },
+        });
+
+        const fmp4Demuxer = new Fmp4StreamDemuxer({
+          onVideoFrame: pushVideoFrameToQueue,
+          onAudioFrame: pushAudioFrameToQueue,
+        });
+
+        const waitForBackpressure = async () => {
+          while (
+            !signal.aborted &&
+            encodedVideoQueueRef.current.length > 150
+          ) {
+            await sleepAbortable(200, signal);
+          }
+        };
+
+        try {
+          const initial = await iptvFetch(activeChannel.url, {
+            signal,
+            timeoutMs: 15000,
+            userAgent: activeChannel.userAgent,
+            referrer: activeChannel.referrer,
+          });
+          if (signal.aborted || sessionId !== sessionIdRef.current) return;
+
+          currentViaWorkerRef.current = initial.viaWorker;
+          streamConnectedAtRef.current = performance.now();
+
+          const contentType = (
+            initial.response.headers.get('content-type') || ''
+          ).toLowerCase();
+          const finalUrl = initial.finalUrl || activeChannel.url;
+          const lowerFinalUrl = finalUrl.toLowerCase();
+
+          const declaredHls =
+            contentType.includes('mpegurl') ||
+            lowerFinalUrl.includes('.m3u8') ||
+            activeChannel.streamKind === 'hls';
+
+          if (declaredHls) {
+            const manifestText = await initial.response.text();
+            if (signal.aborted || sessionId !== sessionIdRef.current) return;
+
+            if (manifestText.trimStart().startsWith('#EXTM3U')) {
+              currentStreamModeRef.current = 'HLS';
+              setStatusText(
+                `Carregando segmentos HLS${
+                  initial.viaWorker ? ' via Stream Worker' : ' (direto)'
+                }...`
+              );
+              emitStreamInfo('loading');
+
+              await runHlsPlaybackLoop(manifestText, finalUrl, {
+                signal,
+                preferWorker: initial.viaWorker,
+                userAgent: activeChannel.userAgent,
+                referrer: activeChannel.referrer,
+                callbacks: {
+                  onStatus: (msg) => {
+                    if (sessionId === sessionIdRef.current) setStatusText(msg);
+                  },
+                  onViaWorkerChange: (via) => {
+                    currentViaWorkerRef.current = via;
+                  },
+                  onDiscontinuity: () => {
+                    tsDemuxer.resetDiscontinuity();
+                    handleDiscontinuity();
+                  },
+                  onInitSegment: (initBytes) => {
+                    fmp4Demuxer.reset();
+                    fmp4Demuxer.push(initBytes);
+                  },
+                  onSegmentBytes: async (bytes, _seg, segContentType) => {
+                    if (signal.aborted || sessionId !== sessionIdRef.current) {
+                      return;
+                    }
+                    await waitForBackpressure();
+                    if (signal.aborted || sessionId !== sessionIdRef.current) {
+                      return;
+                    }
+                    if (
+                      looksLikeMp4Bytes(bytes) ||
+                      segContentType.includes('mp4')
+                    ) {
+                      fmp4Demuxer.push(bytes);
+                      fmp4Demuxer.flush();
+                    } else {
+                      tsDemuxer.push(bytes);
+                      tsDemuxer.flush();
+                    }
+                  },
+                },
+              });
+              return;
+            }
+          }
+
+          // Unknown or raw binary stream: peek first chunk to distinguish HLS text vs MPEG-TS vs MP4
+          if (!initial.response.body) {
+            const allBytes = new Uint8Array(
+              await initial.response.arrayBuffer()
+            );
+            if (signal.aborted || sessionId !== sessionIdRef.current) return;
+
+            if (looksLikeTextPlaylist(allBytes)) {
+              const manifestText = new TextDecoder().decode(allBytes);
+              currentStreamModeRef.current = 'HLS';
+              await runHlsPlaybackLoop(manifestText, finalUrl, {
+                signal,
+                preferWorker: initial.viaWorker,
+                userAgent: activeChannel.userAgent,
+                referrer: activeChannel.referrer,
+                callbacks: {
+                  onViaWorkerChange: (via) => {
+                    currentViaWorkerRef.current = via;
+                  },
+                  onDiscontinuity: () => {
+                    tsDemuxer.resetDiscontinuity();
+                    handleDiscontinuity();
+                  },
+                  onInitSegment: (initBytes) => {
+                    fmp4Demuxer.reset();
+                    fmp4Demuxer.push(initBytes);
+                  },
+                  onSegmentBytes: async (bytes, _seg, segContentType) => {
+                    await waitForBackpressure();
+                    if (
+                      looksLikeMp4Bytes(bytes) ||
+                      segContentType.includes('mp4')
+                    ) {
+                      fmp4Demuxer.push(bytes);
+                      fmp4Demuxer.flush();
+                    } else {
+                      tsDemuxer.push(bytes);
+                      tsDemuxer.flush();
+                    }
+                  },
+                },
+              });
+              return;
+            }
+
+            if (looksLikeMp4Bytes(allBytes)) {
+              currentStreamModeRef.current = 'MP4';
+              fmp4Demuxer.push(allBytes);
+              fmp4Demuxer.flush();
+              return;
+            }
+
+            currentStreamModeRef.current = 'MPEG-TS';
+            tsDemuxer.push(allBytes);
+            tsDemuxer.flush();
+            return;
+          }
+
+          const reader = initial.response.body.getReader();
+          try {
+            const firstRead = await reader.read();
+            if (signal.aborted || sessionId !== sessionIdRef.current) {
+              await reader.cancel().catch(() => undefined);
+              return;
+            }
+            if (firstRead.done || !firstRead.value) {
+              throw new Error('O servidor IPTV encerrou a conexão sem enviar dados.');
+            }
+
+            const firstChunk = firstRead.value;
+
+            // Check if this URL actually returned an HLS manifest without .m3u8 extension
+            if (looksLikeTextPlaylist(firstChunk)) {
+              const chunks: Uint8Array[] = [firstChunk];
+              while (!signal.aborted) {
+                const next = await reader.read();
+                if (next.done || !next.value) break;
+                chunks.push(next.value);
+              }
+              let totalLen = 0;
+              for (const c of chunks) totalLen += c.byteLength;
+              const merged = new Uint8Array(totalLen);
+              let pos = 0;
+              for (const c of chunks) {
+                merged.set(c, pos);
+                pos += c.byteLength;
+              }
+              const manifestText = new TextDecoder().decode(merged);
+              currentStreamModeRef.current = 'HLS';
+              setStatusText(
+                `Carregando segmentos HLS${
+                  initial.viaWorker ? ' via Stream Worker' : ' (direto)'
+                }...`
+              );
+              emitStreamInfo('loading');
+
+              await runHlsPlaybackLoop(manifestText, finalUrl, {
+                signal,
+                preferWorker: initial.viaWorker,
+                userAgent: activeChannel.userAgent,
+                referrer: activeChannel.referrer,
+                callbacks: {
+                  onStatus: (msg) => {
+                    if (sessionId === sessionIdRef.current) setStatusText(msg);
+                  },
+                  onViaWorkerChange: (via) => {
+                    currentViaWorkerRef.current = via;
+                  },
+                  onDiscontinuity: () => {
+                    tsDemuxer.resetDiscontinuity();
+                    handleDiscontinuity();
+                  },
+                  onInitSegment: (initBytes) => {
+                    fmp4Demuxer.reset();
+                    fmp4Demuxer.push(initBytes);
+                  },
+                  onSegmentBytes: async (bytes, _seg, segContentType) => {
+                    await waitForBackpressure();
+                    if (
+                      looksLikeMp4Bytes(bytes) ||
+                      segContentType.includes('mp4')
+                    ) {
+                      fmp4Demuxer.push(bytes);
+                      fmp4Demuxer.flush();
+                    } else {
+                      tsDemuxer.push(bytes);
+                      tsDemuxer.flush();
+                    }
+                  },
+                },
+              });
+              return;
+            }
+
+            const isMp4 =
+              looksLikeMp4Bytes(firstChunk) || contentType.includes('video/mp4');
+            if (isMp4) {
+              currentStreamModeRef.current = 'MP4';
+              setStatusText(
+                `Recebendo stream MP4${
+                  initial.viaWorker ? ' via Stream Worker' : ' (direto)'
+                }...`
+              );
+              emitStreamInfo('loading');
+              fmp4Demuxer.push(firstChunk);
+
+              while (!signal.aborted) {
+                await waitForBackpressure();
+                const { done, value } = await reader.read();
+                if (done || !value) break;
+                fmp4Demuxer.push(value);
+              }
+              fmp4Demuxer.flush();
+              return;
+            }
+
+            if (!looksLikeTsBytes(firstChunk) && !contentType.includes('mp2t')) {
+              const preview = new TextDecoder().decode(
+                firstChunk.subarray(0, 120)
+              );
+              if (preview.trimStart().startsWith('<')) {
+                throw new Error(
+                  'O servidor retornou HTML em vez de um stream de vídeo (link expirado ou bloqueado).'
+                );
+              }
+            }
+
+            // Continuous live MPEG-TS stream
+            currentStreamModeRef.current = 'MPEG-TS';
+            setStatusText(
+              `Recebendo MPEG-TS ao vivo${
+                initial.viaWorker ? ' via Stream Worker' : ' (direto)'
+              }...`
+            );
+            emitStreamInfo('loading');
+            tsDemuxer.push(firstChunk);
+
+            while (!signal.aborted && sessionId === sessionIdRef.current) {
+              const { done, value } = await reader.read();
+              if (done || !value) break;
+              tsDemuxer.push(value);
+            }
+            tsDemuxer.flush();
+
+            // Live MPEG-TS stream ended unexpectedly -> try auto-reconnect
+            if (
+              !signal.aborted &&
+              sessionId === sessionIdRef.current &&
+              isPlayingRef.current &&
+              reconnectAttemptsRef.current < MAX_AUTO_RECONNECTS
+            ) {
+              reconnectAttemptsRef.current += 1;
+              const delayMs = Math.min(8000, reconnectAttemptsRef.current * 2000);
+              setIsBuffering(true);
+              setStatusText(
+                `Stream encerrado pelo servidor. Reconectando em ${Math.round(
+                  delayMs / 1000
+                )}s...`
+              );
+              emitStreamInfo('reconnecting');
+              await sleepAbortable(delayMs, signal);
+              if (!signal.aborted && sessionId === sessionIdRef.current) {
+                void startChannelSessionRef.current(true);
+              }
+            }
+          } finally {
+            await reader.cancel().catch(() => undefined);
+          }
+        } catch (err) {
+          if (signal.aborted || sessionId !== sessionIdRef.current) return;
+
+          const isTransportErr = err instanceof IptvTransportError;
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Falha ao conectar ao canal IPTV.';
+
+          // Auto-retry transient network failures for live channels unless Worker config is missing
+          if (
+            (!isTransportErr || !err.needsWorker) &&
+            isPlayingRef.current &&
+            reconnectAttemptsRef.current < MAX_AUTO_RECONNECTS &&
+            !msg.includes('criptografado') &&
+            !msg.includes('não suportado')
+          ) {
+            reconnectAttemptsRef.current += 1;
+            const delayMs = Math.min(8000, reconnectAttemptsRef.current * 2000);
+            setIsBuffering(true);
+            setStatusText(
+              `${msg} Tentando reconectar (${reconnectAttemptsRef.current}/${MAX_AUTO_RECONNECTS})...`
+            );
+            emitStreamInfo('reconnecting');
+            try {
+              await sleepAbortable(delayMs, signal);
+              if (!signal.aborted && sessionId === sessionIdRef.current) {
+                void startChannelSessionRef.current(true);
+                return;
+              }
+            } catch {
+              return;
+            }
+          }
+
+          setIsBuffering(false);
+          setStreamError(msg);
+          setNeedsWorkerCta(isTransportErr && err.needsWorker);
+          setStatusText(msg);
+          emitStreamInfo('error');
+        }
+      },
+      [
+        emitStreamInfo,
+        pushAudioFrameToQueue,
+        pushVideoFrameToQueue,
+        teardownSession,
+      ]
+    );
+
+    const startChannelSessionRef = useRef(startChannelSession);
+    useEffect(() => {
+      startChannelSessionRef.current = startChannelSession;
+    }, [startChannelSession]);
+
+    // Trigger session whenever selected channel changes
+    useEffect(() => {
+      void startChannelSessionRef.current(false);
+      return () => {
+        sessionIdRef.current += 1;
+        teardownSession();
+      };
+    }, [channel?.id, channel?.url, teardownSession]);
+
+    // Clean up WASM worker on component unmount
+    useEffect(() => {
+      return () => {
+        if (workerRef.current) {
+          workerRef.current.terminate();
+          workerRef.current = null;
+          workerReadyRef.current = false;
+        }
+      };
+    }, []);
+
+    // Synchronize Play/Pause and Mute with LiveAudioEngine
+    useEffect(() => {
+      audioEngineRef.current?.setPaused(!isPlaying);
+      if (isPlaying) {
+        fallbackClockAnchorRef.current = null;
+      }
+    }, [isPlaying]);
+
+    useEffect(() => {
+      audioEngineRef.current?.setMuted(isMuted);
+    }, [isMuted]);
+
+    // Unlock Web Audio silently on first touch/click anywhere while playing
+    useEffect(() => {
+      const unlock = () => {
+        if (isPlayingRef.current) {
+          activateWebAudioKeepAlive();
+          audioEngineRef.current?.unlockFromGesture();
+        }
+      };
+      window.addEventListener('pointerdown', unlock, true);
+      window.addEventListener('click', unlock, true);
+      return () => {
+        window.removeEventListener('pointerdown', unlock, true);
+        window.removeEventListener('click', unlock, true);
+      };
+    }, []);
+
+    // Main 60fps requestAnimationFrame loop: feed decoders + render VideoFrames synced to Web Audio clock
+    useEffect(() => {
+      let rafId = 0;
+
+      const tick = () => {
+        if (isPlayingRef.current && channelRef.current) {
+          const audioEngine = audioEngineRef.current;
+
+          // 1. Feed Web Audio engine keeping ~1.1s scheduled ahead
+          if (audioEngine) {
+            const audioQ = encodedAudioQueueRef.current;
+            while (
+              audioQ.length > 0 &&
+              audioEngine.getBufferedAheadSec() < 1.15
+            ) {
+              const nextAudio = audioQ.shift();
+              if (nextAudio) {
+                audioEngine.enqueue(nextAudio);
+              }
+            }
+          }
+
+          // 2. Determine master presentation clock (AudioContext clock when running, else smooth wall clock)
+          let mediaSec = audioEngine?.getCurrentMediaTimeSec() ?? null;
+          const decodedQ = decodedVideoFramesRef.current;
+          const encodedVQ = encodedVideoQueueRef.current;
+
+          if (mediaSec === null) {
+            const firstPts =
+              decodedQ.length > 0
+                ? decodedQ[0].timestamp / 1_000_000
+                : encodedVQ.length > 0
+                ? encodedVQ[0].ptsSec
+                : null;
+            if (firstPts !== null) {
+              if (!fallbackClockAnchorRef.current) {
+                fallbackClockAnchorRef.current = {
+                  mediaPtsSec: firstPts,
+                  perfNowMs: performance.now(),
+                };
+              }
+              const elapsedSec =
+                (performance.now() - fallbackClockAnchorRef.current.perfNowMs) /
+                1000;
+              mediaSec =
+                fallbackClockAnchorRef.current.mediaPtsSec + elapsedSec;
+            }
+          } else {
+            fallbackClockAnchorRef.current = null;
+          }
+
+          // 3. Configure & feed VideoDecoder (or TinyH264 WASM) with bounded queue
+          if (encodedVQ.length > 0 && !videoDecoderConfiguringRef.current) {
+            const peek = encodedVQ[0];
+            const desiredKey = `${peek.codec}:${peek.codecString}`;
+
+            if (videoDecoderConfigKeyRef.current !== desiredKey) {
+              // Wait for a keyframe before configuring decoder
+              while (encodedVQ.length > 0 && !encodedVQ[0].isKey) {
+                encodedVQ.shift();
+              }
+              if (encodedVQ.length > 0 && encodedVQ[0].isKey) {
+                void configureVideoDecoderForFrame(
+                  encodedVQ[0],
+                  sessionIdRef.current
+                );
+              }
+            } else if (usingTinyH264Ref.current) {
+              // TinyH264 WASM fallback: decode frames as their PTS arrives
+              if (mediaSec !== null) {
+                let decodedThisTick = 0;
+                while (
+                  encodedVQ.length > 0 &&
+                  encodedVQ[0].ptsSec <= mediaSec + 0.02 &&
+                  decodedThisTick < 4
+                ) {
+                  const frame = encodedVQ.shift();
+                  if (!frame) break;
+                  if (!videoDecoderSawKeyRef.current) {
+                    if (!frame.isKey) continue;
+                    videoDecoderSawKeyRef.current = true;
+                  }
+                  const stateId = renderStateIdRef.current;
+                  for (const nalu of frame.nalus) {
+                    postNaluToTinyH264(nalu, stateId);
+                  }
+                  decodedThisTick += 1;
+                }
+              }
+            } else if (
+              videoDecoderRef.current &&
+              videoDecoderRef.current.state === 'configured'
+            ) {
+              const decoder = videoDecoderRef.current;
+              let fed = 0;
+              while (
+                encodedVQ.length > 0 &&
+                decodedQ.length + decoder.decodeQueueSize < 12 &&
+                fed < 4
+              ) {
+                const frame = encodedVQ.shift();
+                if (!frame) break;
+                if (!videoDecoderSawKeyRef.current) {
+                  if (!frame.isKey) continue;
+                  videoDecoderSawKeyRef.current = true;
+                }
+                try {
+                  decoder.decode(
+                    new EncodedVideoChunk({
+                      type: frame.isKey ? 'key' : 'delta',
+                      timestamp: Math.round(frame.ptsSec * 1_000_000),
+                      data: frame.annexB,
+                    })
+                  );
+                } catch {
+                  videoDecoderSawKeyRef.current = false;
+                  break;
+                }
+                fed += 1;
+              }
+            }
+          }
+
+          // 4. Present due VideoFrames to WebGL <canvas>
+          if (mediaSec !== null && decodedQ.length > 0) {
+            const earliestPts = decodedQ[0].timestamp / 1_000_000;
+
+            // If fallback clock drifted far from decoded PTS, snap cleanly
+            if (
+              !audioEngine?.isRunning() &&
+              Math.abs(earliestPts - mediaSec) > 2.5
+            ) {
+              fallbackClockAnchorRef.current = {
+                mediaPtsSec: earliestPts,
+                perfNowMs: performance.now(),
+              };
+              mediaSec = earliestPts;
+            }
+
+            let frameToRender: VideoFrame | null = null;
+            while (decodedQ.length > 0) {
+              const candidatePts = decodedQ[0].timestamp / 1_000_000;
+              if (candidatePts <= mediaSec + 0.018) {
+                const popped = decodedQ.shift()!;
+                if (frameToRender) {
+                  try {
+                    frameToRender.close();
+                  } catch {
+                    // ignore
+                  }
+                }
+                frameToRender = popped;
+              } else {
+                break;
+              }
+            }
+
+            if (frameToRender) {
+              if (!webglRendererRef.current && canvasRef.current) {
+                webglRendererRef.current = new WebGLYuvRenderer(
+                  canvasRef.current
+                );
+              }
+              const fw = frameToRender.displayWidth || 1280;
+              const fh = frameToRender.displayHeight || 720;
+              webglRendererRef.current?.renderVideoFrame(
+                frameToRender as unknown as TexImageSource,
+                fw,
+                fh
+              );
+              try {
+                frameToRender.close();
+              } catch {
+                // ignore
+              }
+
+              const wasFirstFrame = lastFrameRenderedAtRef.current === 0;
+              lastFrameRenderedAtRef.current = performance.now();
+              reconnectAttemptsRef.current = 0;
+
+              const resStr = `${fw}x${fh}`;
+              if (wasFirstFrame || currentResolutionRef.current !== resStr) {
+                currentResolutionRef.current = resStr;
+                setIsBuffering(false);
+                setStreamError(null);
+                emitStreamInfo('playing');
+              }
+            }
+          }
+        }
+
+        rafId = window.requestAnimationFrame(tick);
+      };
+
+      rafId = window.requestAnimationFrame(tick);
+      return () => window.cancelAnimationFrame(rafId);
+    }, [configureVideoDecoderForFrame, emitStreamInfo, postNaluToTinyH264]);
+
+    // Live stall recovery watchdog (important for Tesla LTE tower handoffs / tunnels)
+    useEffect(() => {
+      const intervalId = window.setInterval(() => {
+        if (!isPlayingRef.current || !channelRef.current) return;
+        const now = performance.now();
+        const lastActivity =
+          lastFrameRenderedAtRef.current || streamConnectedAtRef.current;
+        if (
+          lastActivity > 0 &&
+          now - lastActivity > STALL_WATCHDOG_MS &&
+          reconnectAttemptsRef.current < MAX_AUTO_RECONNECTS
+        ) {
+          reconnectAttemptsRef.current += 1;
+          void startChannelSessionRef.current(true);
+        }
+      }, 2500);
+      return () => window.clearInterval(intervalId);
+    }, []);
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        togglePlay: () => {
+          activateWebAudioKeepAlive();
+          audioEngineRef.current?.unlockFromGesture();
+          const next = !isPlayingRef.current;
+          onPlayStateChangeRef.current(next);
+        },
+        toggleMute: () => {
+          const next = !isMutedRef.current;
+          onMuteStateChangeRef.current(next);
+        },
+        reconnect: () => {
+          activateWebAudioKeepAlive();
+          audioEngineRef.current?.unlockFromGesture();
+          onPlayStateChangeRef.current(true);
+          void startChannelSessionRef.current(false);
+        },
+      }),
+      []
+    );
+
+    return (
+      <div className="canvas-mode-stage" id="iptv-canvas-stage">
+        {/* Pure WebGL HTML5 <canvas> surface (ZERO <video> and ZERO <audio> tags in DOM) */}
+        <canvas
+          ref={canvasRef}
+          id="iptv-h264-canvas"
+          className="canvas-mode-stage__canvas"
+          width={1280}
+          height={720}
+          onClick={() => {
+            activateWebAudioKeepAlive();
+            audioEngineRef.current?.unlockFromGesture();
+            if (channel) {
+              onPlayStateChange(!isPlaying);
+            }
+          }}
+        />
+
+        {/* Audio codec notice banner (e.g. AC-3 video playing without native browser audio) */}
+        {audioWarning && !streamError && !isBuffering && (
+          <div className="iptv-audio-warning-pill">{audioWarning}</div>
+        )}
+
+        {/* Empty / Loading / Error Overlay */}
+        {(!channel || isBuffering || streamError) && (
+          <div
+            className="iptv-stage-overlay"
+            style={{
+              pointerEvents: streamError ? 'auto' : 'none',
+            }}
+          >
+            {!channel ? (
+              <>
+                <Tv size={34} style={{ color: '#6e788c' }} />
+                <div className="iptv-stage-overlay__title">
+                  Nenhum canal selecionado
+                </div>
+                <div className="iptv-stage-overlay__sub">
+                  Carregue uma lista M3U/M3U8 ao lado (por URL ou arquivo) e
+                  toque em um canal para assistir em Drive Mode.
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="iptv-stage-overlay__title">{channel.name}</div>
+                <div
+                  className={`iptv-stage-overlay__sub ${
+                    streamError ? 'iptv-stage-overlay__sub--error' : ''
+                  }`}
+                >
+                  {streamError || statusText}
+                </div>
+                {streamError && (
+                  <div className="iptv-stage-overlay__actions">
+                    <button
+                      type="button"
+                      className="canvas-hud-btn canvas-hud-btn--active"
+                      onClick={() => {
+                        activateWebAudioKeepAlive();
+                        void startChannelSession(false);
+                      }}
+                    >
+                      <RefreshCw size={12} />
+                      <span>Reconectar</span>
+                    </button>
+                    {needsWorkerCta && onOpenWorkerSettings && (
+                      <button
+                        type="button"
+                        className="canvas-hud-btn"
+                        onClick={onOpenWorkerSettings}
+                      >
+                        <Cloud size={12} />
+                        <span>Configurar Stream Worker</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+);

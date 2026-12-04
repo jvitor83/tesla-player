@@ -1,21 +1,33 @@
 import gzip
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
+import socket
 import ssl
 import sys
 import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, quote, urlparse
-from urllib.request import Request, urlopen
+from urllib.parse import parse_qs, quote, urljoin, urlparse
+from urllib.request import (
+    HTTPHandler,
+    HTTPRedirectHandler,
+    HTTPSHandler,
+    Request,
+    build_opener,
+    urlopen,
+)
 
 PORT = int(os.environ.get("PORT", "8787"))
 HOST = os.environ.get("HOST", "127.0.0.1")
 CHUNK_SIZE = 65536  # 64 KB por ciclo (zero buffer em RAM)
+IPTV_CHUNK_SIZE = 32768  # 32 KB para baixa latência em streams IPTV ao vivo
+IPTV_MAX_REDIRECTS = 5
+DEFAULT_IPTV_USER_AGENT = "VLC/3.0.20 LibVLC/3.0.20"
 PROXY_TTL_SECONDS = int(os.environ.get("PROXY_TTL_SECONDS", "21600"))  # 6 horas
 TOKEN_FILE = os.environ.get("WORKER_TOKEN_FILE", "/opt/etc/tesla-worker/.token")
 
@@ -82,6 +94,128 @@ def is_allowed_upstream_url(target_url):
         return False
     hostname = (parsed.hostname or "").lower()
     return hostname == "googlevideo.com" or hostname.endswith(".googlevideo.com")
+
+
+BLOCKED_IPTV_HOST_SUFFIXES = (
+    ".local",
+    ".localhost",
+    ".internal",
+    ".lan",
+    ".home.arpa",
+    ".arpa",
+    ".ts.net",
+)
+
+
+def _is_public_ip(ip_str):
+    try:
+        addr = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return (
+        addr.is_global
+        and not addr.is_private
+        and not addr.is_loopback
+        and not addr.is_link_local
+        and not addr.is_multicast
+        and not addr.is_reserved
+        and not addr.is_unspecified
+    )
+
+
+def validate_iptv_url(target_url):
+    """Valida URL IPTV (http/https) bloqueando hosts locais/privados (proteção SSRF)."""
+    try:
+        parsed = urlparse(target_url)
+    except Exception:
+        return False, "Malformed URL"
+
+    if parsed.scheme not in ("http", "https"):
+        return False, "Only http:// and https:// URLs are allowed"
+
+    hostname = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not hostname:
+        return False, "Missing hostname"
+
+    if hostname == "localhost" or any(hostname.endswith(s) for s in BLOCKED_IPTV_HOST_SUFFIXES):
+        return False, "Local or private hostname is forbidden"
+
+    try:
+        port = parsed.port
+    except ValueError:
+        return False, "Invalid port"
+    if port is not None and not (1 <= port <= 65535):
+        return False, "Port out of range"
+
+    # Se já for literal IP, validar diretamente sem DNS
+    try:
+        ipaddress.ip_address(hostname)
+        if not _is_public_ip(hostname):
+            return False, "Private, loopback, or reserved IP address is forbidden"
+        return True, ""
+    except ValueError:
+        pass
+
+    try:
+        addrinfo = socket.getaddrinfo(
+            hostname,
+            port or (443 if parsed.scheme == "https" else 80),
+            type=socket.SOCK_STREAM,
+        )
+    except OSError as err:
+        return False, f"DNS resolution failed: {err}"
+
+    if not addrinfo:
+        return False, "Host did not resolve to any IP address"
+
+    for info in addrinfo:
+        ip_str = info[4][0]
+        if not _is_public_ip(ip_str):
+            return False, "Resolved host points to a non-public IP address"
+
+    return True, ""
+
+
+def sanitize_header_value(raw_value, max_len=256):
+    if not raw_value:
+        return ""
+    cleaned = re.sub(r"[\r\n\x00-\x1f]+", " ", str(raw_value)).strip()
+    return cleaned[:max_len]
+
+
+class SafeIptvRedirectHandler(HTTPRedirectHandler):
+    """Segue redirects HTTP/HTTPS de provedores IPTV validando proteção SSRF em cada hop."""
+
+    def __init__(self, max_redirects=IPTV_MAX_REDIRECTS):
+        super().__init__()
+        self._max_redirects = max_redirects
+        self._redirect_count = 0
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        self._redirect_count += 1
+        if self._redirect_count > self._max_redirects:
+            raise HTTPError(newurl, 502, "Too many redirects", headers, fp)
+
+        resolved_url = urljoin(req.full_url, newurl)
+        allowed, reason = validate_iptv_url(resolved_url)
+        if not allowed:
+            raise HTTPError(
+                resolved_url,
+                403,
+                f"Forbidden redirect target: {reason}",
+                headers,
+                fp,
+            )
+
+        new_req = super().redirect_request(req, fp, code, msg, headers, resolved_url)
+        if new_req is not None:
+            for header_name in ("User-Agent", "Referer", "Range"):
+                val = req.get_header(header_name)
+                if val and not new_req.has_header(header_name):
+                    new_req.add_header(header_name, val)
+        return new_req
 
 
 class ResolveError(Exception):
@@ -366,7 +500,10 @@ class TeslaWorkerHandler(BaseHTTPRequestHandler):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Range, Content-Type, Authorization")
+        self.send_header(
+            "Access-Control-Allow-Headers",
+            "Range, Content-Type, Authorization, X-IPTV-User-Agent, X-IPTV-Referer",
+        )
         self.send_header("Access-Control-Max-Age", "86400")
         self.send_header("Content-Length", "0")
         self.end_headers()
@@ -391,6 +528,7 @@ class TeslaWorkerHandler(BaseHTTPRequestHandler):
                     "service": "tesla-player-worker",
                     "engine": "innertube-visionos-v2",
                     "auth": "required",
+                    "iptvProxy": True,
                     "message": "Tesla Player Python Stream Gateway is active",
                     "timestamp": ts,
                 },
@@ -418,6 +556,37 @@ class TeslaWorkerHandler(BaseHTTPRequestHandler):
                 )
                 return
             self.proxy_upstream(target_url)
+            return
+
+        if pathname == "/iptv/proxy":
+            target_url = (query.get("url") or [None])[0]
+            if not target_url:
+                self.send_json(400, {"error": "Missing url parameter"})
+                return
+            exp_str = (query.get("exp") or [""])[0]
+            sig = (query.get("sig") or [""])[0]
+            if not (verify_proxy_signature(target_url, exp_str, sig) or self.is_authorized_bearer(query)):
+                self.send_unauthorized()
+                return
+            allowed, reason = validate_iptv_url(target_url)
+            if not allowed:
+                self.send_json(
+                    403,
+                    {
+                        "error": "Forbidden upstream URL",
+                        "code": "FORBIDDEN_UPSTREAM",
+                        "details": reason,
+                    },
+                )
+                return
+            custom_ua = sanitize_header_value(
+                self.headers.get("X-IPTV-User-Agent") or (query.get("ua") or [""])[0]
+            )
+            custom_ref = sanitize_header_value(
+                self.headers.get("X-IPTV-Referer") or (query.get("ref") or [""])[0],
+                max_len=512,
+            )
+            self.proxy_iptv_upstream(target_url, user_agent=custom_ua, referer=custom_ref)
             return
 
         # /info and /stream always require Bearer auth
@@ -469,6 +638,130 @@ class TeslaWorkerHandler(BaseHTTPRequestHandler):
 
         self.send_json(404, {"error": "Not Found"})
 
+    def proxy_iptv_upstream(self, target_url, user_agent="", referer=""):
+        req_headers = {
+            "User-Agent": user_agent or DEFAULT_IPTV_USER_AGENT,
+            "Accept": "*/*",
+        }
+        if referer:
+            req_headers["Referer"] = referer
+        range_header = self.headers.get("Range")
+        if range_header:
+            req_headers["Range"] = range_header
+
+        upstream_req = Request(target_url, headers=req_headers, method="GET")
+        opener = build_opener(
+            HTTPHandler(),
+            HTTPSHandler(context=SSL_CTX),
+            SafeIptvRedirectHandler(),
+        )
+
+        try:
+            upstream_res = opener.open(upstream_req, timeout=15)
+        except HTTPError as err:
+            if err.code == 403 and "Forbidden redirect target" in str(err.reason):
+                self.send_json(
+                    403,
+                    {
+                        "error": "Forbidden redirect target",
+                        "code": "FORBIDDEN_UPSTREAM",
+                        "details": str(err.reason),
+                    },
+                )
+                return
+            upstream_res = err
+        except (URLError, Exception) as err:
+            self.send_json(
+                502,
+                {
+                    "error": "Failed to proxy IPTV upstream",
+                    "code": "IPTV_UPSTREAM_ERROR",
+                    "details": str(err),
+                },
+            )
+            return
+
+        try:
+            status = getattr(upstream_res, "status", None) or upstream_res.getcode()
+            final_url = ""
+            try:
+                final_url = upstream_res.geturl() or target_url
+            except Exception:
+                final_url = target_url
+
+            self.send_response(status)
+
+            hop_by_hop = {
+                "transfer-encoding",
+                "connection",
+                "keep-alive",
+                "proxy-authenticate",
+                "proxy-authorization",
+                "te",
+                "trailers",
+                "upgrade",
+                "access-control-allow-origin",
+                "access-control-allow-methods",
+                "access-control-allow-headers",
+                "access-control-expose-headers",
+                "cache-control",
+                "x-final-url",
+            }
+            has_content_length = False
+            for k, v in upstream_res.headers.items():
+                lower_k = k.lower()
+                if lower_k not in hop_by_hop:
+                    if lower_k == "content-length":
+                        has_content_length = True
+                    self.send_header(k, v)
+
+            use_chunked = (not has_content_length) and (self.command != "HEAD")
+            if use_chunked:
+                self.send_header("Transfer-Encoding", "chunked")
+
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+            self.send_header(
+                "Access-Control-Allow-Headers",
+                "Range, Content-Type, Authorization, X-IPTV-User-Agent, X-IPTV-Referer",
+            )
+            self.send_header(
+                "Access-Control-Expose-Headers",
+                "Content-Length, Content-Range, Accept-Ranges, Content-Type, X-Final-URL",
+            )
+            if final_url:
+                self.send_header("X-Final-URL", sanitize_header_value(final_url, max_len=2048))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+
+            if self.command == "HEAD":
+                return
+
+            read_fn = getattr(upstream_res, "read1", None) or upstream_res.read
+            while True:
+                chunk = read_fn(IPTV_CHUNK_SIZE)
+                if not chunk:
+                    break
+                if use_chunked:
+                    self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii"))
+                    self.wfile.write(chunk)
+                    self.wfile.write(b"\r\n")
+                else:
+                    self.wfile.write(chunk)
+                self.wfile.flush()
+
+            if use_chunked:
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            # Normal quando o usuário troca de canal ou fecha o player no Tesla
+            self.close_connection = True
+        finally:
+            try:
+                upstream_res.close()
+            except Exception:
+                pass
+
     def proxy_upstream(self, target_url):
         req_headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
@@ -512,7 +805,10 @@ class TeslaWorkerHandler(BaseHTTPRequestHandler):
 
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Range, Content-Type, Authorization")
+            self.send_header(
+                "Access-Control-Allow-Headers",
+                "Range, Content-Type, Authorization, X-IPTV-User-Agent, X-IPTV-Referer",
+            )
             self.send_header("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges")
             self.send_header("Cache-Control", "private, max-age=3600")
             self.end_headers()
