@@ -53,10 +53,12 @@ interface WorkerPictureReadyMessage {
   data?: ArrayBuffer;
 }
 
-const MAX_ENCODED_VIDEO_QUEUE = 240;
-const MAX_ENCODED_AUDIO_QUEUE = 360;
-const MAX_DECODED_VIDEO_QUEUE = 20;
-const STALL_WATCHDOG_MS = 11_000;
+const MAX_ENCODED_VIDEO_QUEUE = 450;
+const MAX_ENCODED_AUDIO_QUEUE = 750;
+const MAX_DECODED_VIDEO_QUEUE = 28;
+const LIVE_CATCHUP_THRESHOLD_SEC = 7.5;
+const LIVE_CATCHUP_TARGET_LAG_SEC = 1.25;
+const STALL_WATCHDOG_MS = 12_000;
 const MAX_AUTO_RECONNECTS = 4;
 
 function looksLikeTsBytes(bytes: Uint8Array): boolean {
@@ -146,6 +148,7 @@ export const IptvCanvasPlayer = forwardRef<
     const decodedVideoFramesRef = useRef<VideoFrame[]>([]);
 
     // Clock & health tracking
+    const alignedStartPtsRef = useRef<number | null>(null);
     const fallbackClockAnchorRef = useRef<{
       mediaPtsSec: number;
       perfNowMs: number;
@@ -388,7 +391,10 @@ export const IptvCanvasPlayer = forwardRef<
                   }
                 },
                 error: () => {
-                  // Wait for next keyframe to recover cleanly
+                  // WebCodecs transitions VideoDecoder to 'closed' on any decode error.
+                  // Clear refs immediately so the RAF loop recreates a fresh decoder on the next keyframe.
+                  videoDecoderRef.current = null;
+                  videoDecoderConfigKeyRef.current = '';
                   videoDecoderSawKeyRef.current = false;
                 },
               });
@@ -442,6 +448,7 @@ export const IptvCanvasPlayer = forwardRef<
       closeAllDecodedVideoFrames();
       encodedVideoQueueRef.current = [];
       encodedAudioQueueRef.current = [];
+      alignedStartPtsRef.current = null;
       fallbackClockAnchorRef.current = null;
       lastFrameRenderedAtRef.current = 0;
       streamConnectedAtRef.current = 0;
@@ -459,22 +466,78 @@ export const IptvCanvasPlayer = forwardRef<
       webglRendererRef.current?.clearFrame();
     }, [closeAllDecodedVideoFrames, closeVideoDecoder]);
 
-    const pushVideoFrameToQueue = useCallback((frame: DemuxedVideoFrame) => {
-      const q = encodedVideoQueueRef.current;
-      q.push(frame);
-      // Ring-buffer cap: if live backlog exceeds limit, trim up to a recent keyframe
-      if (q.length > MAX_ENCODED_VIDEO_QUEUE) {
-        let trimIdx = q.length - Math.floor(MAX_ENCODED_VIDEO_QUEUE / 2);
-        while (trimIdx < q.length - 1 && !q[trimIdx].isKey) {
-          trimIdx += 1;
-        }
-        if (q[trimIdx]?.isKey) {
-          q.splice(0, trimIdx);
-        } else {
-          q.splice(0, q.length - MAX_ENCODED_VIDEO_QUEUE);
+    /**
+     * Trims BOTH encoded video and encoded audio to the EXACT same keyframe PTS near the live edge
+     * so A/V never drifts apart after initial server bursts or transient stalls.
+     */
+    const performCoordinatedLiveCatchup = useCallback(() => {
+      const vq = encodedVideoQueueRef.current;
+      const aq = encodedAudioQueueRef.current;
+      if (vq.length < 2) return;
+
+      const newestPts = vq[vq.length - 1].ptsSec;
+      const desiredPts = newestPts - LIVE_CATCHUP_TARGET_LAG_SEC;
+
+      // Pick the latest keyframe at or before desiredPts (or earliest available keyframe if GOP is huge)
+      let keyIdx = -1;
+      for (let i = vq.length - 1; i >= 0; i--) {
+        if (vq[i].isKey && vq[i].ptsSec <= desiredPts) {
+          keyIdx = i;
+          break;
         }
       }
-    }, []);
+      if (keyIdx < 0) {
+        for (let i = vq.length - 1; i >= 0; i--) {
+          if (vq[i].isKey) {
+            keyIdx = i;
+            break;
+          }
+        }
+      }
+      if (keyIdx <= 0) return;
+
+      const targetPts = vq[keyIdx].ptsSec;
+      vq.splice(0, keyIdx);
+
+      // Trim audio to match the exact same targetPts
+      let audioKeepIdx = 0;
+      while (audioKeepIdx < aq.length && aq[audioKeepIdx].ptsSec < targetPts - 0.04) {
+        audioKeepIdx += 1;
+      }
+      if (audioKeepIdx > 0) {
+        aq.splice(0, audioKeepIdx);
+      }
+
+      closeAllDecodedVideoFrames();
+      if (videoDecoderRef.current && videoDecoderRef.current.state === 'configured') {
+        try {
+          videoDecoderRef.current.reset();
+          // Re-trigger clean configure on the new keyframe
+          videoDecoderConfigKeyRef.current = '';
+        } catch {
+          closeVideoDecoder();
+        }
+      }
+      videoDecoderSawKeyRef.current = false;
+      alignedStartPtsRef.current = targetPts;
+      fallbackClockAnchorRef.current = null;
+      audioEngineRef.current?.resetTimeline();
+    }, [closeAllDecodedVideoFrames, closeVideoDecoder]);
+
+    const pushVideoFrameToQueue = useCallback(
+      (frame: DemuxedVideoFrame) => {
+        const q = encodedVideoQueueRef.current;
+        q.push(frame);
+        if (q.length > MAX_ENCODED_VIDEO_QUEUE) {
+          performCoordinatedLiveCatchup();
+          // Absolute hard cap if stream has no keyframes at all
+          if (q.length > MAX_ENCODED_VIDEO_QUEUE + 60) {
+            q.splice(0, q.length - MAX_ENCODED_VIDEO_QUEUE);
+          }
+        }
+      },
+      [performCoordinatedLiveCatchup]
+    );
 
     const pushAudioFrameToQueue = useCallback((frame: DemuxedAudioFrame) => {
       const q = encodedAudioQueueRef.current;
@@ -524,6 +587,7 @@ export const IptvCanvasPlayer = forwardRef<
 
         const handleDiscontinuity = () => {
           audioEngine.resetTimeline();
+          alignedStartPtsRef.current = null;
           fallbackClockAnchorRef.current = null;
           videoDecoderSawKeyRef.current = false;
         };
@@ -961,192 +1025,280 @@ export const IptvCanvasPlayer = forwardRef<
       };
     }, []);
 
-    // Main 60fps requestAnimationFrame loop: feed decoders + render VideoFrames synced to Web Audio clock
+    // Main 60fps requestAnimationFrame loop: synchronized A/V startup, paced feeding, and PTS-locked rendering
     useEffect(() => {
       let rafId = 0;
 
       const tick = () => {
         if (isPlayingRef.current && channelRef.current) {
           const audioEngine = audioEngineRef.current;
-
-          // 1. Feed Web Audio engine keeping ~1.1s scheduled ahead
-          if (audioEngine) {
-            const audioQ = encodedAudioQueueRef.current;
-            while (
-              audioQ.length > 0 &&
-              audioEngine.getBufferedAheadSec() < 1.15
-            ) {
-              const nextAudio = audioQ.shift();
-              if (nextAudio) {
-                audioEngine.enqueue(nextAudio);
-              }
-            }
-          }
-
-          // 2. Determine master presentation clock (AudioContext clock when running, else smooth wall clock)
-          let mediaSec = audioEngine?.getCurrentMediaTimeSec() ?? null;
           const decodedQ = decodedVideoFramesRef.current;
           const encodedVQ = encodedVideoQueueRef.current;
+          const audioQ = encodedAudioQueueRef.current;
 
-          if (mediaSec === null) {
-            const firstPts =
-              decodedQ.length > 0
-                ? decodedQ[0].timestamp / 1_000_000
-                : encodedVQ.length > 0
-                ? encodedVQ[0].ptsSec
-                : null;
-            if (firstPts !== null) {
-              if (!fallbackClockAnchorRef.current) {
-                fallbackClockAnchorRef.current = {
-                  mediaPtsSec: firstPts,
-                  perfNowMs: performance.now(),
-                };
-              }
-              const elapsedSec =
-                (performance.now() - fallbackClockAnchorRef.current.perfNowMs) /
-                1000;
-              mediaSec =
-                fallbackClockAnchorRef.current.mediaPtsSec + elapsedSec;
+          // 0. Align initial audio & video startup to the exact same first video keyframe PTS
+          if (alignedStartPtsRef.current === null) {
+            // Discard leading non-keyframes before first IDR
+            while (encodedVQ.length > 0 && !encodedVQ[0].isKey) {
+              encodedVQ.shift();
             }
-          } else {
-            fallbackClockAnchorRef.current = null;
+            if (encodedVQ.length > 0 && encodedVQ[0].isKey) {
+              const startPts = encodedVQ[0].ptsSec;
+              alignedStartPtsRef.current = startPts;
+              // Drop pre-keyframe audio so audio never starts ahead of video
+              while (
+                audioQ.length > 0 &&
+                audioQ[0].ptsSec < startPts - 0.04
+              ) {
+                audioQ.shift();
+              }
+            } else if (
+              streamConnectedAtRef.current > 0 &&
+              performance.now() - streamConnectedAtRef.current > 2500 &&
+              audioQ.length > 0
+            ) {
+              // Audio-only stream fallback after 2.5s without video
+              alignedStartPtsRef.current = audioQ[0].ptsSec;
+            }
           }
 
-          // 3. Configure & feed VideoDecoder (or TinyH264 WASM) with bounded queue
-          if (encodedVQ.length > 0 && !videoDecoderConfiguringRef.current) {
-            const peek = encodedVQ[0];
-            const desiredKey = `${peek.codec}:${peek.codecString}`;
+          if (alignedStartPtsRef.current !== null) {
+            // 1. Feed Web Audio engine gently (max 4 frames/tick) respecting in-flight async decode duration
+            if (audioEngine) {
+              let audioFed = 0;
+              while (
+                audioQ.length > 0 &&
+                audioFed < 4 &&
+                audioEngine.getBufferedAheadSec() < 1.15
+              ) {
+                const accepted = audioEngine.enqueue(audioQ[0]);
+                if (!accepted) break;
+                audioQ.shift();
+                audioFed += 1;
+              }
+            }
 
-            if (videoDecoderConfigKeyRef.current !== desiredKey) {
-              // Wait for a keyframe before configuring decoder
-              while (encodedVQ.length > 0 && !encodedVQ[0].isKey) {
-                encodedVQ.shift();
+            // 2. Determine master presentation clock (AudioContext hardware clock when active)
+            let mediaSec = audioEngine?.getCurrentMediaTimeSec() ?? null;
+            const hasPlayableAudioStream =
+              !audioWarningRef.current &&
+              (audioQ.length > 0 || (audioEngine?.getBufferedAheadSec() ?? 0) > 0);
+
+            if (mediaSec === null) {
+              // If audio is still warming up on a channel that HAS audio, wait briefly (< 1.2s)
+              // instead of racing video ahead on wall-clock before AudioDecoder finishes configuring.
+              const waitingForAudioInit =
+                hasPlayableAudioStream &&
+                streamConnectedAtRef.current > 0 &&
+                performance.now() - streamConnectedAtRef.current < 1500 &&
+                lastFrameRenderedAtRef.current === 0;
+
+              if (!waitingForAudioInit) {
+                const firstPts =
+                  decodedQ.length > 0
+                    ? decodedQ[0].timestamp / 1_000_000
+                    : encodedVQ.length > 0
+                    ? encodedVQ[0].ptsSec
+                    : null;
+                if (firstPts !== null) {
+                  if (!fallbackClockAnchorRef.current) {
+                    fallbackClockAnchorRef.current = {
+                      mediaPtsSec: firstPts,
+                      perfNowMs: performance.now(),
+                    };
+                  }
+                  const elapsedSec =
+                    (performance.now() -
+                      fallbackClockAnchorRef.current.perfNowMs) /
+                    1000;
+                  mediaSec =
+                    fallbackClockAnchorRef.current.mediaPtsSec + elapsedSec;
+                }
               }
-              if (encodedVQ.length > 0 && encodedVQ[0].isKey) {
-                void configureVideoDecoderForFrame(
-                  encodedVQ[0],
-                  sessionIdRef.current
-                );
+            } else {
+              fallbackClockAnchorRef.current = null;
+            }
+
+            // 2b. Coordinated live-edge catch-up if live MPEG-TS fell far behind (> 5.5s)
+            if (
+              currentStreamModeRef.current === 'MPEG-TS' &&
+              mediaSec !== null &&
+              encodedVQ.length > 60
+            ) {
+              const newestVideoPts = encodedVQ[encodedVQ.length - 1].ptsSec;
+              if (newestVideoPts - mediaSec > LIVE_CATCHUP_THRESHOLD_SEC) {
+                performCoordinatedLiveCatchup();
               }
-            } else if (usingTinyH264Ref.current) {
-              // TinyH264 WASM fallback: decode frames as their PTS arrives
-              if (mediaSec !== null) {
-                let decodedThisTick = 0;
+            }
+
+            // 3. Configure & feed VideoDecoder (auto-recreating immediately if decoder closed after error)
+            if (
+              videoDecoderRef.current &&
+              videoDecoderRef.current.state === 'closed'
+            ) {
+              videoDecoderRef.current = null;
+              videoDecoderConfigKeyRef.current = '';
+              videoDecoderSawKeyRef.current = false;
+            }
+
+            if (encodedVQ.length > 0 && !videoDecoderConfiguringRef.current) {
+              const peek = encodedVQ[0];
+              const desiredKey = `${peek.codec}:${peek.codecString}`;
+              const needsConfigure =
+                videoDecoderConfigKeyRef.current !== desiredKey ||
+                (!usingTinyH264Ref.current && !videoDecoderRef.current);
+
+              if (needsConfigure) {
+                // Skip delta frames until a clean keyframe
+                while (encodedVQ.length > 0 && !encodedVQ[0].isKey) {
+                  encodedVQ.shift();
+                }
+                if (encodedVQ.length > 0 && encodedVQ[0].isKey) {
+                  void configureVideoDecoderForFrame(
+                    encodedVQ[0],
+                    sessionIdRef.current
+                  );
+                }
+              } else if (usingTinyH264Ref.current) {
+                if (mediaSec !== null) {
+                  let decodedThisTick = 0;
+                  while (
+                    encodedVQ.length > 0 &&
+                    encodedVQ[0].ptsSec <= mediaSec + 0.02 &&
+                    decodedThisTick < 3
+                  ) {
+                    const frame = encodedVQ.shift();
+                    if (!frame) break;
+                    if (!videoDecoderSawKeyRef.current) {
+                      if (!frame.isKey) continue;
+                      videoDecoderSawKeyRef.current = true;
+                    }
+                    const stateId = renderStateIdRef.current;
+                    for (const nalu of frame.nalus) {
+                      postNaluToTinyH264(nalu, stateId);
+                    }
+                    decodedThisTick += 1;
+                  }
+                }
+              } else if (
+                videoDecoderRef.current &&
+                videoDecoderRef.current.state === 'configured'
+              ) {
+                const decoder = videoDecoderRef.current;
+                let fed = 0;
                 while (
                   encodedVQ.length > 0 &&
-                  encodedVQ[0].ptsSec <= mediaSec + 0.02 &&
-                  decodedThisTick < 4
+                  decodedQ.length + decoder.decodeQueueSize < 8 &&
+                  fed < 3
                 ) {
+                  // Do not decode far ahead of current presentation clock (prevents decodedQ overflow)
+                  if (
+                    mediaSec !== null &&
+                    decodedQ.length >= 4 &&
+                    encodedVQ[0].ptsSec > mediaSec + 1.5
+                  ) {
+                    break;
+                  }
                   const frame = encodedVQ.shift();
                   if (!frame) break;
                   if (!videoDecoderSawKeyRef.current) {
                     if (!frame.isKey) continue;
                     videoDecoderSawKeyRef.current = true;
                   }
-                  const stateId = renderStateIdRef.current;
-                  for (const nalu of frame.nalus) {
-                    postNaluToTinyH264(nalu, stateId);
+                  try {
+                    decoder.decode(
+                      new EncodedVideoChunk({
+                        type: frame.isKey ? 'key' : 'delta',
+                        timestamp: Math.round(frame.ptsSec * 1_000_000),
+                        data: frame.annexB,
+                      })
+                    );
+                  } catch {
+                    videoDecoderRef.current = null;
+                    videoDecoderConfigKeyRef.current = '';
+                    videoDecoderSawKeyRef.current = false;
+                    break;
                   }
-                  decodedThisTick += 1;
+                  fed += 1;
                 }
               }
-            } else if (
-              videoDecoderRef.current &&
-              videoDecoderRef.current.state === 'configured'
-            ) {
-              const decoder = videoDecoderRef.current;
-              let fed = 0;
-              while (
-                encodedVQ.length > 0 &&
-                decodedQ.length + decoder.decodeQueueSize < 12 &&
-                fed < 4
+            }
+
+            // 4. Present due VideoFrames to WebGL <canvas> locked to mediaSec
+            if (mediaSec !== null && decodedQ.length > 0) {
+              const earliestPts = decodedQ[0].timestamp / 1_000_000;
+
+              if (
+                !audioEngine?.isRunning() &&
+                Math.abs(earliestPts - mediaSec) > 2.5
               ) {
-                const frame = encodedVQ.shift();
-                if (!frame) break;
-                if (!videoDecoderSawKeyRef.current) {
-                  if (!frame.isKey) continue;
-                  videoDecoderSawKeyRef.current = true;
+                fallbackClockAnchorRef.current = {
+                  mediaPtsSec: earliestPts,
+                  perfNowMs: performance.now(),
+                };
+                mediaSec = earliestPts;
+              } else if (
+                audioEngine?.isRunning() &&
+                earliestPts - mediaSec > 3.5
+              ) {
+                // Video jumped ahead of audio timeline after a stream splice; re-align audio cleanly
+                while (
+                  audioQ.length > 0 &&
+                  audioQ[0].ptsSec < earliestPts - 0.04
+                ) {
+                  audioQ.shift();
                 }
-                try {
-                  decoder.decode(
-                    new EncodedVideoChunk({
-                      type: frame.isKey ? 'key' : 'delta',
-                      timestamp: Math.round(frame.ptsSec * 1_000_000),
-                      data: frame.annexB,
-                    })
-                  );
-                } catch {
-                  videoDecoderSawKeyRef.current = false;
+                audioEngine.resetTimeline();
+              }
+
+              let frameToRender: VideoFrame | null = null;
+              while (decodedQ.length > 0) {
+                const candidatePts = decodedQ[0].timestamp / 1_000_000;
+                if (candidatePts <= mediaSec + 0.018) {
+                  const popped = decodedQ.shift()!;
+                  if (frameToRender) {
+                    try {
+                      frameToRender.close();
+                    } catch {
+                      // ignore
+                    }
+                  }
+                  frameToRender = popped;
+                } else {
                   break;
                 }
-                fed += 1;
               }
-            }
-          }
 
-          // 4. Present due VideoFrames to WebGL <canvas>
-          if (mediaSec !== null && decodedQ.length > 0) {
-            const earliestPts = decodedQ[0].timestamp / 1_000_000;
-
-            // If fallback clock drifted far from decoded PTS, snap cleanly
-            if (
-              !audioEngine?.isRunning() &&
-              Math.abs(earliestPts - mediaSec) > 2.5
-            ) {
-              fallbackClockAnchorRef.current = {
-                mediaPtsSec: earliestPts,
-                perfNowMs: performance.now(),
-              };
-              mediaSec = earliestPts;
-            }
-
-            let frameToRender: VideoFrame | null = null;
-            while (decodedQ.length > 0) {
-              const candidatePts = decodedQ[0].timestamp / 1_000_000;
-              if (candidatePts <= mediaSec + 0.018) {
-                const popped = decodedQ.shift()!;
-                if (frameToRender) {
-                  try {
-                    frameToRender.close();
-                  } catch {
-                    // ignore
-                  }
+              if (frameToRender) {
+                if (!webglRendererRef.current && canvasRef.current) {
+                  webglRendererRef.current = new WebGLYuvRenderer(
+                    canvasRef.current
+                  );
                 }
-                frameToRender = popped;
-              } else {
-                break;
-              }
-            }
-
-            if (frameToRender) {
-              if (!webglRendererRef.current && canvasRef.current) {
-                webglRendererRef.current = new WebGLYuvRenderer(
-                  canvasRef.current
+                const fw = frameToRender.displayWidth || 1280;
+                const fh = frameToRender.displayHeight || 720;
+                webglRendererRef.current?.renderVideoFrame(
+                  frameToRender as unknown as TexImageSource,
+                  fw,
+                  fh
                 );
-              }
-              const fw = frameToRender.displayWidth || 1280;
-              const fh = frameToRender.displayHeight || 720;
-              webglRendererRef.current?.renderVideoFrame(
-                frameToRender as unknown as TexImageSource,
-                fw,
-                fh
-              );
-              try {
-                frameToRender.close();
-              } catch {
-                // ignore
-              }
+                try {
+                  frameToRender.close();
+                } catch {
+                  // ignore
+                }
 
-              const wasFirstFrame = lastFrameRenderedAtRef.current === 0;
-              lastFrameRenderedAtRef.current = performance.now();
-              reconnectAttemptsRef.current = 0;
+                const wasFirstFrame = lastFrameRenderedAtRef.current === 0;
+                lastFrameRenderedAtRef.current = performance.now();
+                reconnectAttemptsRef.current = 0;
 
-              const resStr = `${fw}x${fh}`;
-              if (wasFirstFrame || currentResolutionRef.current !== resStr) {
-                currentResolutionRef.current = resStr;
-                setIsBuffering(false);
-                setStreamError(null);
-                emitStreamInfo('playing');
+                const resStr = `${fw}x${fh}`;
+                if (wasFirstFrame || currentResolutionRef.current !== resStr) {
+                  currentResolutionRef.current = resStr;
+                  setIsBuffering(false);
+                  setStreamError(null);
+                  emitStreamInfo('playing');
+                }
               }
             }
           }
@@ -1157,7 +1309,12 @@ export const IptvCanvasPlayer = forwardRef<
 
       rafId = window.requestAnimationFrame(tick);
       return () => window.cancelAnimationFrame(rafId);
-    }, [configureVideoDecoderForFrame, emitStreamInfo, postNaluToTinyH264]);
+    }, [
+      configureVideoDecoderForFrame,
+      emitStreamInfo,
+      performCoordinatedLiveCatchup,
+      postNaluToTinyH264,
+    ]);
 
     // Live stall recovery watchdog (important for Tesla LTE tower handoffs / tunnels)
     useEffect(() => {

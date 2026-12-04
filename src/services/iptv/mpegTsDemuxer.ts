@@ -640,24 +640,23 @@ export class MpegTsDemuxer {
     if (basePts === null) return;
 
     if (this.audioCodec === 'aac') {
+      const residualLen = this.audioAdtsResidual.byteLength;
       let data: Uint8Array;
-      if (this.audioAdtsResidual.byteLength > 0) {
-        data = new Uint8Array(
-          this.audioAdtsResidual.byteLength + parsed.payload.byteLength
-        );
+      if (residualLen > 0) {
+        data = new Uint8Array(residualLen + parsed.payload.byteLength);
         data.set(this.audioAdtsResidual, 0);
-        data.set(parsed.payload, this.audioAdtsResidual.byteLength);
+        data.set(parsed.payload, residualLen);
       } else {
         data = parsed.payload;
       }
 
       let offset = 0;
-      let frameIdx = 0;
+      let pesFrameIdx = 0;
       const len = data.byteLength;
 
       while (offset + 7 <= len) {
-        // Syncword 0xFFF (12 bits)
-        if (data[offset] !== 0xff || (data[offset + 1] & 0xf0) !== 0xf0) {
+        // Syncword 0xFFF (12 bits) + layer bits must be 00
+        if (data[offset] !== 0xff || (data[offset + 1] & 0xf6) !== 0xf0) {
           offset += 1;
           continue;
         }
@@ -686,7 +685,14 @@ export class MpegTsDemuxer {
         const channels = channelConfig === 7 ? 8 : Math.max(1, channelConfig || 2);
         const audioObjectType = profileMinus1 + 1;
         const durationSec = 1024 / sampleRate;
-        const ptsSec = basePts + frameIdx * durationSec;
+
+        let ptsSec: number;
+        if (residualLen > 0 && offset < residualLen && this.lastAudioPtsSec !== null) {
+          ptsSec = this.lastAudioPtsSec;
+        } else {
+          ptsSec = basePts + pesFrameIdx * durationSec;
+          pesFrameIdx += 1;
+        }
         this.lastAudioPtsSec = ptsSec + durationSec;
 
         const asc = new Uint8Array([
@@ -710,7 +716,6 @@ export class MpegTsDemuxer {
         });
 
         offset += frameLen;
-        frameIdx += 1;
       }
 
       if (offset < len) {

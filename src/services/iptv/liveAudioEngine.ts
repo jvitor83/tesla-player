@@ -1,8 +1,9 @@
 import type { DemuxedAudioFrame } from './mpegTsDemuxer';
 
-const INITIAL_LATENCY_BUFFER_SEC = 0.5;
-const MAX_AUDIO_LEAD_SEC = 2.5;
-const FALLBACK_BATCH_FRAMES = 10;
+const INITIAL_LATENCY_BUFFER_SEC = 0.65;
+const MAX_AUDIO_LEAD_SEC = 2.2;
+const FALLBACK_BATCH_FRAMES = 8;
+const MAX_CONSECUTIVE_DECODER_ERRORS = 5;
 
 interface ClockAnchor {
   mediaPtsSec: number;
@@ -11,7 +12,7 @@ interface ClockAnchor {
 
 /**
  * Pure Web Audio + WebCodecs AudioDecoder engine for live IPTV playback in Tesla Drive Mode.
- * Uses ZERO <video> and ZERO <audio> elements, providing a monotonic AudioContext master clock.
+ * Uses ZERO <video> and ZERO <audio> elements, providing a stable PTS-locked AudioContext master clock.
  */
 export class LiveAudioEngine {
   private audioCtx: AudioContext | null = null;
@@ -20,6 +21,7 @@ export class LiveAudioEngine {
   private activeConfigKey = '';
   private webCodecsSupported: boolean | null = null;
   private configuring = false;
+  private consecutiveDecodeErrors = 0;
 
   private isMuted = false;
   private isPaused = false;
@@ -27,6 +29,7 @@ export class LiveAudioEngine {
 
   private clockAnchor: ClockAnchor | null = null;
   private nextPlayTimeSec = 0;
+  private inFlightDurationSec = 0;
   private activeSources = new Set<AudioBufferSourceNode>();
   private fallbackBatch: DemuxedAudioFrame[] = [];
   private pendingFrames: DemuxedAudioFrame[] = [];
@@ -84,21 +87,37 @@ export class LiveAudioEngine {
     );
   }
 
-  public getBufferedAheadSec(): number {
+  public getScheduledAheadSec(): number {
     if (!this.audioCtx || this.nextPlayTimeSec <= 0) return 0;
     return Math.max(0, this.nextPlayTimeSec - this.audioCtx.currentTime);
   }
 
   /**
+   * Includes BOTH already-scheduled AudioBufferSourceNodes AND frames currently in-flight
+   * inside async WebCodecs AudioDecoder / pending config queue so callers never over-drain.
+   */
+  public getBufferedAheadSec(): number {
+    let pendingDur = 0;
+    for (let i = 0; i < this.pendingFrames.length; i++) {
+      pendingDur += this.pendingFrames[i].durationSec;
+    }
+    return (
+      this.getScheduledAheadSec() +
+      Math.max(0, this.inFlightDurationSec) +
+      pendingDur
+    );
+  }
+
+  /**
    * Returns current live media presentation time (in seconds, aligned to stream PTS)
-   * driven by the Web Audio hardware clock, or null if audio has not started yet.
+   * driven by the Web Audio hardware clock, or null if audio is not actively playing.
    */
   public getCurrentMediaTimeSec(): number | null {
     if (!this.audioCtx || !this.clockAnchor) return null;
     if (this.audioCtx.state !== 'running') return null;
     const now = this.audioCtx.currentTime;
-    // If audio is severely starved (> 0.6s past last scheduled sample), let fallback clock take over
-    if (this.nextPlayTimeSec > 0 && now > this.nextPlayTimeSec + 0.6) {
+    // Wait until scheduled audio actually starts playing before advancing video past startPts
+    if (this.nextPlayTimeSec > 0 && now > this.nextPlayTimeSec + 0.5) {
       return null;
     }
     return (
@@ -110,22 +129,37 @@ export class LiveAudioEngine {
     this.stopScheduledSources();
     this.clockAnchor = null;
     this.nextPlayTimeSec = 0;
+    this.inFlightDurationSec = 0;
     this.fallbackBatch = [];
     this.pendingFrames = [];
+    if (this.decoder) {
+      try {
+        this.decoder.close();
+      } catch {
+        // ignore
+      }
+      this.decoder = null;
+      this.activeConfigKey = '';
+      this.configuring = false;
+    }
   }
 
-  public enqueue(frame: DemuxedAudioFrame): void {
-    if (this.closed) return;
+  /**
+   * Enqueues one encoded audio frame for decoding and playback.
+   * Returns `false` if the decoder is temporarily saturated so the caller keeps the frame queued
+   * instead of dropping it (preventing audio gaps and A/V desync).
+   */
+  public enqueue(frame: DemuxedAudioFrame): boolean {
+    if (this.closed) return true;
     const ctx = this.ensureContext();
-    if (!ctx) return;
+    if (!ctx) return true;
 
     if (!this.isPaused && ctx.state === 'suspended') {
       ctx.resume().catch(() => undefined);
     }
 
-    // Drop oldest queued frames if AudioContext already has plenty scheduled ahead
-    if (this.getBufferedAheadSec() > MAX_AUDIO_LEAD_SEC) {
-      return;
+    if (this.getBufferedAheadSec() >= MAX_AUDIO_LEAD_SEC) {
+      return false;
     }
 
     const configKey = `${frame.codec}:${frame.codecString}:${frame.sampleRate}:${frame.channels}`;
@@ -134,23 +168,31 @@ export class LiveAudioEngine {
       typeof window.AudioDecoder !== 'undefined' &&
       this.webCodecsSupported !== false
     ) {
+      const decoderClosed =
+        this.decoder !== null && this.decoder.state === 'closed';
+      if (decoderClosed) {
+        this.decoder = null;
+        this.activeConfigKey = '';
+        this.inFlightDurationSec = 0;
+      }
+
       if (this.activeConfigKey !== configKey || !this.decoder) {
-        this.pendingFrames.push(frame);
-        if (this.pendingFrames.length > 60) {
-          this.pendingFrames.splice(0, this.pendingFrames.length - 60);
+        if (this.pendingFrames.length >= 48) {
+          return false;
         }
+        this.pendingFrames.push(frame);
         if (!this.configuring) {
           void this.configureWebCodecsDecoder(frame, configKey);
         }
-        return;
+        return true;
       }
 
-      this.decodeViaWebCodecs(frame);
-      return;
+      return this.decodeViaWebCodecs(frame);
     }
 
     // Fallback: batch ADTS/MP3 frames and decode via AudioContext.decodeAudioData
     this.enqueueFallbackBatch(frame);
+    return true;
   }
 
   private async configureWebCodecsDecoder(
@@ -188,14 +230,23 @@ export class LiveAudioEngine {
         }
         this.decoder = null;
       }
+      this.inFlightDurationSec = 0;
 
       const decoder = new window.AudioDecoder({
         output: (audioData) => {
+          this.consecutiveDecodeErrors = 0;
           this.handleDecodedAudioData(audioData);
         },
         error: () => {
-          // Fallback cleanly if hardware/software AudioDecoder fails mid-stream
-          this.webCodecsSupported = false;
+          // Recover from single corrupted live MPEG-TS audio packets by re-creating AudioDecoder
+          // instead of permanently abandoning WebCodecs.
+          this.consecutiveDecodeErrors += 1;
+          this.inFlightDurationSec = 0;
+          this.decoder = null;
+          this.activeConfigKey = '';
+          if (this.consecutiveDecodeErrors >= MAX_CONSECUTIVE_DECODER_ERRORS) {
+            this.webCodecsSupported = false;
+          }
         },
       });
       decoder.configure(config);
@@ -205,7 +256,9 @@ export class LiveAudioEngine {
 
       const queued = this.pendingFrames.splice(0);
       for (const f of queued) {
-        this.decodeViaWebCodecs(f);
+        if (!this.decodeViaWebCodecs(f)) {
+          this.pendingFrames.push(f);
+        }
       }
     } catch {
       this.webCodecsSupported = false;
@@ -218,10 +271,10 @@ export class LiveAudioEngine {
     }
   }
 
-  private decodeViaWebCodecs(frame: DemuxedAudioFrame): void {
+  private decodeViaWebCodecs(frame: DemuxedAudioFrame): boolean {
     const decoder = this.decoder;
-    if (!decoder || decoder.state !== 'configured') return;
-    if (decoder.decodeQueueSize > 40) return;
+    if (!decoder || decoder.state !== 'configured') return false;
+    if (decoder.decodeQueueSize >= 24) return false;
 
     try {
       const chunk = new EncodedAudioChunk({
@@ -230,9 +283,12 @@ export class LiveAudioEngine {
         duration: Math.round(frame.durationSec * 1_000_000),
         data: frame.data,
       });
+      this.inFlightDurationSec += frame.durationSec;
       decoder.decode(chunk);
+      return true;
     } catch {
-      // ignore corrupted frame
+      // Malformed frame; consume so queue doesn't stall forever on one bad frame
+      return true;
     }
   }
 
@@ -245,6 +301,9 @@ export class LiveAudioEngine {
       const numChannels = Math.max(1, audioData.numberOfChannels);
       const sampleRate = audioData.sampleRate;
       if (numFrames <= 0 || sampleRate <= 0) return;
+
+      const bufDur = numFrames / sampleRate;
+      this.inFlightDurationSec = Math.max(0, this.inFlightDurationSec - bufDur);
 
       const audioBuffer = ctx.createBuffer(numChannels, numFrames, sampleRate);
       const isPlanar = (audioData.format || '').includes('planar');
@@ -263,7 +322,6 @@ export class LiveAudioEngine {
           audioBuffer.copyToChannel(chData, ch);
         }
       } else {
-        // Interleaved AudioData -> try format conversion first, else manual deinterleave
         let converted = true;
         for (let ch = 0; ch < numChannels; ch++) {
           const chData = new Float32Array(numFrames);
@@ -311,7 +369,11 @@ export class LiveAudioEngine {
     const batch = this.fallbackBatch.splice(0);
     const firstPtsSec = batch[0].ptsSec;
     let totalLen = 0;
-    for (const f of batch) totalLen += f.rawFrame.byteLength;
+    let totalDur = 0;
+    for (const f of batch) {
+      totalLen += f.rawFrame.byteLength;
+      totalDur += f.durationSec;
+    }
     const combined = new Uint8Array(totalLen);
     let offset = 0;
     for (const f of batch) {
@@ -321,15 +383,23 @@ export class LiveAudioEngine {
 
     const ctx = this.audioCtx;
     if (!ctx || this.closed) return;
+    this.inFlightDurationSec += totalDur;
     ctx
       .decodeAudioData(combined.buffer.slice(0))
       .then((audioBuffer) => {
+        this.inFlightDurationSec = Math.max(
+          0,
+          this.inFlightDurationSec - totalDur
+        );
         if (!this.closed) {
           this.scheduleAudioBuffer(audioBuffer, firstPtsSec);
         }
       })
       .catch(() => {
-        // ignore malformed fallback chunk
+        this.inFlightDurationSec = Math.max(
+          0,
+          this.inFlightDurationSec - totalDur
+        );
       });
   }
 
@@ -341,28 +411,45 @@ export class LiveAudioEngine {
     const now = ctx.currentTime;
     let startAt: number;
 
-    if (!this.clockAnchor || this.nextPlayTimeSec < now + 0.015) {
-      // First audio packet or recovery from buffer underrun
-      startAt = now + (this.clockAnchor ? 0.14 : INITIAL_LATENCY_BUFFER_SEC);
+    if (!this.clockAnchor || this.nextPlayTimeSec < now + 0.01) {
+      // Initial startup or recovery from a genuine audio buffer underrun
+      startAt = now + (this.clockAnchor ? 0.2 : INITIAL_LATENCY_BUFFER_SEC);
       this.clockAnchor = {
         mediaPtsSec: ptsSec,
         audioCtxTime: startAt,
       };
     } else {
-      startAt = this.nextPlayTimeSec;
-      const expectedAt =
+      const targetAt =
         this.clockAnchor.audioCtxTime + (ptsSec - this.clockAnchor.mediaPtsSec);
-      // Keep audio gapless while re-aligning video anchor if stream had a PTS jump
-      if (Math.abs(expectedAt - startAt) > 0.25) {
+      const drift = targetAt - this.nextPlayTimeSec;
+
+      if (Math.abs(drift) > 1.5) {
+        // Major stream PTS discontinuity: flush stale queued audio and re-anchor cleanly
+        this.stopScheduledSources();
+        startAt = now + 0.25;
         this.clockAnchor = {
           mediaPtsSec: ptsSec,
           audioCtxTime: startAt,
         };
+      } else if (drift > 0.08) {
+        // Stream skipped/lost some audio packets: leave an honest silence gap so A/V stays locked
+        startAt = Math.max(now + 0.02, targetAt);
+      } else if (drift < -0.08) {
+        // Frame arrived significantly behind scheduled audio (e.g. duplicate): drop if already past
+        if (targetAt + audioBuffer.duration < now) {
+          return;
+        }
+        startAt = this.nextPlayTimeSec;
+      } else {
+        // Normal gapless playback (within ±80ms): keep zero-click continuity and gently absorb crystal skew
+        startAt = this.nextPlayTimeSec;
+        if (Math.abs(drift) > 0.015) {
+          this.clockAnchor.audioCtxTime -= drift * 0.05;
+        }
       }
     }
 
-    // Avoid scheduling excessively far into the future
-    if (startAt - now > MAX_AUDIO_LEAD_SEC + 1.0) {
+    if (startAt - now > MAX_AUDIO_LEAD_SEC + 1.5) {
       return;
     }
 
@@ -393,6 +480,7 @@ export class LiveAudioEngine {
     this.closed = true;
     this.stopScheduledSources();
     this.clockAnchor = null;
+    this.inFlightDurationSec = 0;
     this.pendingFrames = [];
     this.fallbackBatch = [];
 
