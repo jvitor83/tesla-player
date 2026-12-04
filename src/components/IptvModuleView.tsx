@@ -15,14 +15,12 @@ import {
 } from '../services/iptv/xtreamLoader';
 import {
   clearStoredIptvPlaylist,
-  loadIptvLiveOnlyMode,
   loadLastActiveIptvSource,
   loadLastIptvChannel,
   loadLastIptvChannelId,
   loadLastIptvGroup,
   loadLastIptvPlaylistUrl,
   loadStoredIptvPlaylist,
-  saveIptvLiveOnlyMode,
   saveLastIptvChannel,
   saveLastIptvGroup,
   saveStoredIptvPlaylist,
@@ -101,9 +99,6 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
   const deferredChannelSearch = useDeferredValue(channelSearchQuery);
   const [showChannelDrawer, setShowChannelDrawer] = useState<boolean>(true);
 
-  const [liveOnlyMode, setLiveOnlyMode] = useState<boolean>(() =>
-    loadIptvLiveOnlyMode()
-  );
   const [isRestoringPlaylist, setIsRestoringPlaylist] = useState<boolean>(true);
   const [isLoadingList, setIsLoadingList] = useState<boolean>(false);
   const [loadProgressText, setLoadProgressText] = useState<string | null>(null);
@@ -204,11 +199,6 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
 
   const selectedGroupLabel =
     selectedGroup === 'ALL' ? 'Todos os Canais' : selectedGroup;
-
-  const handleToggleLiveOnlyMode = useCallback((liveOnly: boolean) => {
-    setLiveOnlyMode(liveOnly);
-    saveIptvLiveOnlyMode(liveOnly);
-  }, []);
 
   const handleSelectGroup = useCallback((group: string) => {
     setSelectedGroup(group);
@@ -353,9 +343,8 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         const xtreamCreds = parseXtreamGetUrl(cleaned);
         if (xtreamCreds) {
           try {
-            const includeVod = !liveOnlyMode;
             const xtreamResult = await fetchXtreamChannels(xtreamCreds, {
-              includeVod,
+              includeVod: true,
               signal: controller.signal,
               onStatus: (msg) => setLoadProgressText(msg),
             });
@@ -398,19 +387,14 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
           }
         }
 
-        // 2. Streaming M3U fetch (with generous 120s timeout, gzip, and optional router-side live filter)
-        setLoadProgressText(
-          liveOnlyMode
-            ? 'Baixando e filtrando canais ao vivo (modo streaming)...'
-            : 'Baixando lista M3U completa (modo streaming)...'
-        );
+        // 2. Streaming M3U fetch (always loading full list including VODs)
+        setLoadProgressText('Baixando lista M3U completa (modo streaming)...');
 
         const res = await iptvFetch(cleaned, {
           signal: controller.signal,
           timeoutMs: 120_000,
           upstreamTimeoutSec: 120,
           acceptGzip: true,
-          filterLive: liveOnlyMode,
         });
         if (controller.signal.aborted) return false;
 
@@ -418,38 +402,26 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         const parsed = res.response.body
           ? await parseM3uStream(res.response.body, {
               baseUrl,
-              liveOnly: liveOnlyMode,
+              liveOnly: false,
               signal: controller.signal,
               onProgress: (p) => {
-                const vodNote =
-                  p.skippedVod > 0
-                    ? ` · ${p.skippedVod.toLocaleString('pt-BR')} VOD ignorados`
-                    : '';
                 setLoadProgressText(
                   `Recebido ${formatMb(p.bytesRead)} MB · ${p.channelsFound.toLocaleString(
                     'pt-BR'
-                  )} canais${vodNote}...`
+                  )} itens...`
                 );
               },
             })
           : parseM3uPlaylist(await res.response.text(), {
               baseUrl,
-              liveOnly: liveOnlyMode,
+              liveOnly: false,
             });
 
         if (controller.signal.aborted) return false;
 
-        const noticeParts: string[] = [];
-        if (parsed.skippedVodCount > 0) {
-          noticeParts.push(
-            `${parsed.skippedVodCount.toLocaleString('pt-BR')} filmes/séries VOD ignorados`
-          );
-        }
-        if (parsed.truncated) {
-          noticeParts.push(
-            `limitado a ${parsed.channels.length.toLocaleString('pt-BR')} canais para proteger a memória do navegador`
-          );
-        }
+        const notice = parsed.truncated
+          ? `limitado a ${parsed.channels.length.toLocaleString('pt-BR')} itens para proteger a memória do navegador`
+          : null;
 
         const meta: IptvPlaylistMeta = {
           name: parsed.isDirectHlsStream
@@ -463,7 +435,7 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         return await applyParsedPlaylist(
           parsed.channels,
           meta,
-          noticeParts.length > 0 ? noticeParts.join(' · ') : null,
+          notice,
           options
         );
       } catch (err) {
@@ -484,7 +456,7 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         setLoadProgressText(null);
       }
     },
-    [applyParsedPlaylist, liveOnlyMode]
+    [applyParsedPlaylist]
   );
 
   const handleLoadFromUrlRef = useRef(handleLoadFromUrl);
@@ -574,33 +546,25 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         const parsed =
           typeof file.stream === 'function'
             ? await parseM3uStream(file.stream(), {
-                liveOnly: liveOnlyMode,
+                liveOnly: false,
                 signal: controller.signal,
                 onProgress: (p) => {
                   setLoadProgressText(
                     `Processado ${formatMb(p.bytesRead)} / ${formatMb(
                       file.size
-                    )} MB · ${p.channelsFound.toLocaleString('pt-BR')} canais...`
+                    )} MB · ${p.channelsFound.toLocaleString('pt-BR')} itens...`
                   );
                 },
               })
             : parseM3uPlaylist(await file.text(), {
-                liveOnly: liveOnlyMode,
+                liveOnly: false,
               });
 
         if (controller.signal.aborted) return false;
 
-        const noticeParts: string[] = [];
-        if (parsed.skippedVodCount > 0) {
-          noticeParts.push(
-            `${parsed.skippedVodCount.toLocaleString('pt-BR')} filmes/séries VOD ignorados`
-          );
-        }
-        if (parsed.truncated) {
-          noticeParts.push(
-            `limitado a ${parsed.channels.length.toLocaleString('pt-BR')} canais para proteger a memória`
-          );
-        }
+        const notice = parsed.truncated
+          ? `limitado a ${parsed.channels.length.toLocaleString('pt-BR')} itens para proteger a memória`
+          : null;
 
         const meta: IptvPlaylistMeta = {
           name: file.name || 'Arquivo M3U Local',
@@ -608,11 +572,7 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
           channelCount: parsed.channels.length,
           updatedAt: Date.now(),
         };
-        return await applyParsedPlaylist(
-          parsed.channels,
-          meta,
-          noticeParts.length > 0 ? noticeParts.join(' · ') : null
-        );
+        return await applyParsedPlaylist(parsed.channels, meta, notice);
       } catch (err) {
         if (controller.signal.aborted) return false;
         setListError(
@@ -629,7 +589,7 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         setLoadProgressText(null);
       }
     },
-    [applyParsedPlaylist, liveOnlyMode]
+    [applyParsedPlaylist]
   );
 
   const handleRefreshUrlPlaylist = useCallback(async () => {
@@ -682,7 +642,6 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         groups={groups}
         selectedGroup={selectedGroup}
         groupSearchQuery={groupSearchQuery}
-        liveOnlyMode={liveOnlyMode}
         isRestoringPlaylist={isRestoringPlaylist}
         isLoadingList={isLoadingList}
         loadProgressText={loadProgressText}
@@ -690,7 +649,6 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         listError={listError}
         listErrorNeedsWorker={listErrorNeedsWorker}
         defaultUrlInput={defaultUrlInput}
-        onToggleLiveOnlyMode={handleToggleLiveOnlyMode}
         onSelectGroup={handleSelectGroup}
         onGroupSearchChange={setGroupSearchQuery}
         onLoadFromUrl={handleLoadFromUrl}

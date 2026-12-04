@@ -22,7 +22,6 @@ interface IptvChannelPanelProps {
   groups: Array<{ name: string; count: number }>;
   selectedGroup: string;
   groupSearchQuery: string;
-  liveOnlyMode: boolean;
   isRestoringPlaylist: boolean;
   isLoadingList: boolean;
   loadProgressText: string | null;
@@ -30,7 +29,6 @@ interface IptvChannelPanelProps {
   listError: string | null;
   listErrorNeedsWorker: boolean;
   defaultUrlInput: string;
-  onToggleLiveOnlyMode: (liveOnly: boolean) => void;
   onSelectGroup: (group: string) => void;
   onGroupSearchChange: (q: string) => void;
   onLoadFromUrl: (url: string) => Promise<boolean>;
@@ -49,7 +47,6 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
   groups,
   selectedGroup,
   groupSearchQuery,
-  liveOnlyMode,
   isRestoringPlaylist,
   isLoadingList,
   loadProgressText,
@@ -57,7 +54,6 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
   listError,
   listErrorNeedsWorker,
   defaultUrlInput,
-  onToggleLiveOnlyMode,
   onSelectGroup,
   onGroupSearchChange,
   onLoadFromUrl,
@@ -259,17 +255,6 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
               <Upload size={14} />
               <span>Enviar arquivo .m3u / .m3u8</span>
             </button>
-
-            <label className="iptv-live-only-toggle">
-              <input
-                id="iptv-live-only-checkbox"
-                type="checkbox"
-                checked={liveOnlyMode}
-                disabled={isLoadingList}
-                onChange={(e) => onToggleLiveOnlyMode(e.target.checked)}
-              />
-              <span>Apenas TV ao Vivo (rápido para listas grandes)</span>
-            </label>
           </div>
 
           {isLoadingList && loadProgressText && (

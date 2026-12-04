@@ -10,7 +10,6 @@ const LAST_CHANNEL_SNAPSHOT_KEY = 'tesla_play_iptv_last_channel_v1';
 const LAST_GROUP_KEY = 'tesla_play_iptv_last_group_v1';
 const LAST_URL_KEY = 'tesla_play_iptv_last_playlist_url_v1';
 const LAST_ACTIVE_SOURCE_KEY = 'tesla_play_iptv_active_source_v1';
-const LIVE_ONLY_KEY = 'tesla_play_iptv_live_only_v1';
 
 export interface StoredIptvActiveSource {
   sourceType: 'url' | 'file';
@@ -267,25 +266,6 @@ export function saveLastActiveIptvSource(
     } else {
       localStorage.removeItem(LAST_ACTIVE_SOURCE_KEY);
     }
-  } catch {
-    // ignore
-  }
-}
-
-export function loadIptvLiveOnlyMode(): boolean {
-  try {
-    const raw = localStorage.getItem(LIVE_ONLY_KEY);
-    if (raw === '0') return false;
-    if (raw === '1') return true;
-  } catch {
-    // ignore
-  }
-  return true;
-}
-
-export function saveIptvLiveOnlyMode(liveOnly: boolean): void {
-  try {
-    localStorage.setItem(LIVE_ONLY_KEY, liveOnly ? '1' : '0');
   } catch {
     // ignore
   }

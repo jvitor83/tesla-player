@@ -210,25 +210,25 @@ export async function fetchXtreamChannels(
   const liveCount = channels.length;
   let vodCount = 0;
 
-  // When "Apenas TV ao Vivo" is unchecked, also fetch VOD Movies cleanly via player_api.php
-  if (options?.includeVod) {
+  // Always load VOD Movies alongside Live TV via player_api.php (unless explicitly disabled)
+  if (options?.includeVod !== false) {
     try {
-      options.onStatus?.(
+      options?.onStatus?.(
         `${liveCount.toLocaleString(
           'pt-BR'
         )} canais ao vivo prontos — carregando categorias de Filmes (VOD)...`
       );
       const vodCatMap = await fetchCategoryMap(
         buildApiUrl('get_vod_categories'),
-        options.signal
+        options?.signal
       );
 
-      options.onStatus?.(
+      options?.onStatus?.(
         `Baixando catálogo de Filmes VOD via API Xtream (${vodCatMap.size} categorias)...`
       );
 
       const vodRes = await iptvFetch(buildApiUrl('get_vod_streams'), {
-        signal: options.signal,
+        signal: options?.signal,
         timeoutMs: 120_000,
         upstreamTimeoutSec: 120,
         acceptGzip: true,
@@ -293,7 +293,7 @@ export async function fetchXtreamChannels(
         }
       }
     } catch (err) {
-      if (options.signal?.aborted) throw err;
+      if (options?.signal?.aborted) throw err;
       // If VOD fetch fails, still return the live channels we already loaded
     }
   }
