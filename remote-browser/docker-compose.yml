@@ -1,4 +1,21 @@
 services:
+  # Automatic HTTPS (Let's Encrypt) reverse proxy -> internal HTTP port 3000
+  caddy:
+    image: caddy:2-alpine
+    container_name: tesla-caddy
+    restart: unless-stopped
+    mem_limit: 64m
+    memswap_limit: 128m
+    depends_on:
+      - remote-chrome
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
   # Local unauthenticated HTTP proxy relay for Chrome.
   # Chrome's --proxy-server flag rejects user:pass credentials directly (ERR_NO_SUPPORTED_PROXIES),
   # so this lightweight sidecar attaches upstream auth on the private Docker network only.
@@ -7,6 +24,7 @@ services:
     container_name: tesla-proxy-relay
     restart: unless-stopped
     mem_limit: 64m
+    memswap_limit: 128m
     command:
       - "-L"
       - "http://:3128"
@@ -18,18 +36,19 @@ services:
     platform: linux/amd64
     container_name: tesla-remote-chrome
     restart: unless-stopped
+    shm_size: "256m"
+    mem_limit: 1620m
+    memswap_limit: 3300m
     depends_on:
       - proxy-relay
-    mem_limit: 2g
-    shm_size: "128m"
     environment:
       PUID: ${PUID:-1000}
       PGID: ${PGID:-1000}
-      TZ: ${TZ:-America/Sao_Paulo}
+      TZ: ${TZ:-Europe/Lisbon}
 
       # Low-memory Chrome flags + internal proxy relay + initial URL
       # (linuxserver/chrome reads CHROME_CLI instead of APP_ARGS)
-      CHROME_CLI: "${CHROME_FLAGS:---kiosk --disable-dev-shm-usage --renderer-process-limit=1 --process-per-site --js-flags=--max-old-space-size=384 --disable-gpu --disable-gpu-compositing --disable-extensions --disable-sync --disable-background-networking --disable-default-apps --disable-translate --no-first-run --disk-cache-size=1048576 --media-cache-size=1048576 --proxy-server=http://proxy-relay:3128 --proxy-bypass-list=localhost,127.0.0.1 --webrtc-ip-handling-policy=disable_non_proxied_udp} ${START_URL:-https://www.google.com}"
+      CHROME_CLI: "${CHROME_FLAGS:---start-maximized --disable-dev-shm-usage --renderer-process-limit=1 --process-per-site --js-flags=--max-old-space-size=384 --disable-gpu --disable-gpu-compositing --disable-extensions --disable-sync --disable-background-networking --disable-default-apps --disable-translate --no-first-run --disk-cache-size=1048576 --media-cache-size=1048576 --proxy-server=http://proxy-relay:3128 --proxy-bypass-list=localhost,127.0.0.1 --webrtc-ip-handling-policy=disable_non_proxied_udp --force-device-scale-factor=1.25 --touch-events=enabled} ${START_URL:-https://www.google.com}"
 
       # HTTP Basic Auth protecting access to this remote browser container
       CUSTOM_USER: ${CONTAINER_USER:-tesla}
@@ -37,6 +56,7 @@ services:
       TITLE: "Tesla Remote Browser"
 
       # Clean single-app look (no window borders, webcam, gamepad, or printing)
+      HARDEN_DESKTOP: "true"
       NO_DECOR: "true"
       NO_WEBCAM: "true"
       NO_GAMEPAD: "true"
@@ -60,22 +80,18 @@ services:
       SELKIES_AUDIO_ON_START: "true"
       SELKIES_AUDIO_BITRATE: "128000"
 
-      # Allow embedding inside tesla-player (GitHub Pages / localhost)
-      SELKIES_FRAME_ANCESTORS: ${FRAME_ANCESTORS:-https://jvitor83.github.io http://localhost:5173 'self'}
+      SELKIES_UI_SIDEBAR_SHOW_KEYBOARD_BUTTON: "true"
+      SELKIES_UI_SIDEBAR_SHOW_SOFT_BUTTONS: "true"
+      SELKIES_UI_SIDEBAR_SHOW_TRACKPAD: "true"
 
-    ports:
-      # Port 3000 (HTTP): expose behind Tailscale Serve/Funnel or reverse proxy for valid HTTPS
-      - "127.0.0.1:3000:3000"
-      # Port 3001 (self-signed HTTPS): quick local test at https://localhost:3001
-      - "127.0.0.1:3001:3001"
+      # Allow embedding inside tesla-player (GitHub Pages / localhost)
+      SELKIES_FRAME_ANCESTORS: "${FRAME_ANCESTORS:-https://jvitor83.github.io http://localhost:5173 'self'}"
 
     volumes:
       # Persists browser sessions, cookies, bookmarks, and Widevine CDM across restarts
       - remote_chrome_config:/config
 
-    # Optional: pass through Intel/AMD GPU for hardware H.264 encoding (e.g. HP EliteDesk / Intel N100)
-    # devices:
-    #   - /dev/dri:/dev/dri
-
 volumes:
   remote_chrome_config:
+  caddy_data:
+  caddy_config:

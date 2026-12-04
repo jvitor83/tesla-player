@@ -1,0 +1,5 @@
+# Replace with your domain pointing to this server (e.g. browser.example.com)
+# Caddy automatically provisions and renews Let's Encrypt HTTPS certificates on ports 80/443.
+your-domain.example.com {
+	reverse_proxy remote-chrome:3000
+}
