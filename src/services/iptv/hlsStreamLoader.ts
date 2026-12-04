@@ -204,6 +204,7 @@ export function selectBestHlsVariant(variants: HlsVariant[]): HlsVariant | null 
 export interface HlsSessionCallbacks {
   onStatus?: (message: string) => void;
   onViaWorkerChange?: (viaWorker: boolean) => void;
+  onManifestInfo?: (info: { isLive: boolean }) => void;
   onInitSegment?: (bytes: Uint8Array, mapUrl: string) => void;
   onSegmentBytes: (
     bytes: Uint8Array,
@@ -274,6 +275,8 @@ export async function runHlsPlaybackLoop(
       throw new Error('Manifest HLS secundário inválido.');
     }
   }
+
+  callbacks.onManifestInfo?.({ isLive: !currentManifest.endList });
 
   const seenUrls = new Set<string>();
   const seenUrlOrder: string[] = [];
@@ -399,6 +402,7 @@ export async function runHlsPlaybackLoop(
     );
     if (refreshed.type === 'media') {
       currentManifest = refreshed;
+      callbacks.onManifestInfo?.({ isLive: !currentManifest.endList });
     }
   }
 }

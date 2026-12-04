@@ -1,5 +1,6 @@
-import { createFile, MP4BoxBuffer } from 'mp4box';
+import { createFile, MP4BoxBuffer, DataStream, Endianness } from 'mp4box';
 import type {
+  DemuxedAudioCodec,
   DemuxedAudioFrame,
   DemuxedVideoFrame,
 } from './mpegTsDemuxer';
@@ -7,6 +8,7 @@ import type {
 export interface Fmp4DemuxerCallbacks {
   onVideoFrame: (frame: DemuxedVideoFrame) => void;
   onAudioFrame: (frame: DemuxedAudioFrame) => void;
+  onUnsupportedAudio?: (codec: DemuxedAudioCodec, label: string) => void;
 }
 
 function prependStartCode4(nalu: Uint8Array): Uint8Array {
@@ -72,9 +74,54 @@ function buildAdtsHeader(
   return hdr;
 }
 
+interface EsdsDescriptorNode {
+  tag?: number;
+  data?: Uint8Array;
+  descs?: EsdsDescriptorNode[];
+}
+
+function findEsdsDecoderSpecificInfo(
+  node: EsdsDescriptorNode | undefined
+): Uint8Array | null {
+  if (!node) return null;
+  // MPEG-4 DecoderSpecificInfo tag is 0x05
+  if (node.tag === 0x05 && node.data && node.data.byteLength > 0) {
+    return new Uint8Array(node.data);
+  }
+  if (Array.isArray(node.descs)) {
+    for (const child of node.descs) {
+      const found = findEsdsDecoderSpecificInfo(child);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function computeTrackEditOffsetSec(
+  entries: Array<{ segment_duration?: number; media_time?: number }> | undefined,
+  movieTimescale: number,
+  trackTimescale: number
+): number {
+  if (!Array.isArray(entries) || entries.length === 0) return 0;
+  let emptyShiftSec = 0;
+  for (const entry of entries) {
+    const mediaTime = entry.media_time ?? 0;
+    const segDur = entry.segment_duration ?? 0;
+    if (mediaTime === -1) {
+      if (movieTimescale > 0 && segDur > 0) {
+        emptyShiftSec += segDur / movieTimescale;
+      }
+    } else {
+      const mediaShiftSec = trackTimescale > 0 ? mediaTime / trackTimescale : 0;
+      return emptyShiftSec - mediaShiftSec;
+    }
+  }
+  return emptyShiftSec;
+}
+
 /**
- * MP4Box.js wrapper for fMP4 HLS segments (`.m4s` + `#EXT-X-MAP`) and direct `.mp4` streams,
- * emitting the exact same frame types as `MpegTsDemuxer`.
+ * MP4Box.js wrapper for fMP4 HLS segments (`.m4s` + `#EXT-X-MAP`) and direct `.mp4` VOD streams,
+ * extracting exact avcC/hvcC + esds AudioSpecificConfig descriptors for drift-free WebCodecs decoding.
  */
 export class Fmp4StreamDemuxer {
   private callbacks: Fmp4DemuxerCallbacks;
@@ -86,11 +133,16 @@ export class Fmp4StreamDemuxer {
   private videoCodecString = 'avc1.4D401F';
   private profileIndication = 77;
   private nalLengthSize = 4;
+  private videoTimescale = 90000;
+  private videoEditOffsetSec = 0;
+  private videoDescription: Uint8Array | undefined = undefined;
   private spsAnnexB: Uint8Array[] = [];
   private ppsAnnexB: Uint8Array[] = [];
 
   private audioCodecString = 'mp4a.40.2';
   private audioSampleRate = 48000;
+  private audioTimescale = 48000;
+  private audioEditOffsetSec = 0;
   private audioChannels = 2;
   private audioAsc: Uint8Array = buildAudioSpecificConfig(48000, 2, 2);
 
@@ -104,6 +156,11 @@ export class Fmp4StreamDemuxer {
     this.fileOffset = 0;
     this.videoTrackId = null;
     this.audioTrackId = null;
+    this.videoTimescale = 90000;
+    this.videoEditOffsetSec = 0;
+    this.videoDescription = undefined;
+    this.audioTimescale = 48000;
+    this.audioEditOffsetSec = 0;
     this.spsAnnexB = [];
     this.ppsAnnexB = [];
     this.setupHandlers();
@@ -128,24 +185,47 @@ export class Fmp4StreamDemuxer {
 
   private setupHandlers(): void {
     this.mp4boxfile.onReady = (info) => {
+      const movieTimescale = info.timescale || 1000;
       const vTrack = info.videoTracks?.[0];
       if (vTrack) {
         this.videoTrackId = vTrack.id;
         this.videoCodecString = vTrack.codec || 'avc1.4D401F';
+        this.videoTimescale = vTrack.timescale || 90000;
         const trak = this.mp4boxfile.getTrackById(vTrack.id);
+        const vElst = (
+          trak as unknown as {
+            edts?: {
+              elst?: {
+                entries?: Array<{
+                  segment_duration?: number;
+                  media_time?: number;
+                }>;
+              };
+            };
+          }
+        )?.edts?.elst?.entries;
+        this.videoEditOffsetSec = computeTrackEditOffsetSec(
+          vElst,
+          movieTimescale,
+          this.videoTimescale
+        );
         const entries = trak?.mdia?.minf?.stbl?.stsd?.entries || [];
         for (const entry of entries) {
-          const avcC = (
-            entry as unknown as {
-              avcC?: {
-                AVCProfileIndication?: number;
-                lengthSizeMinusOne?: number;
-                SPS?: Array<{ data?: Uint8Array; nalu?: Uint8Array }>;
-                PPS?: Array<{ data?: Uint8Array; nalu?: Uint8Array }>;
-              };
-            }
-          ).avcC;
-          if (avcC) {
+          const typedEntry = entry as unknown as {
+            avcC?: {
+              AVCProfileIndication?: number;
+              lengthSizeMinusOne?: number;
+              SPS?: Array<{ data?: Uint8Array; nalu?: Uint8Array }>;
+              PPS?: Array<{ data?: Uint8Array; nalu?: Uint8Array }>;
+              write?: (ds: InstanceType<typeof DataStream>) => void;
+            };
+            hvcC?: {
+              lengthSizeMinusOne?: number;
+              write?: (ds: InstanceType<typeof DataStream>) => void;
+            };
+          };
+          if (typedEntry.avcC) {
+            const avcC = typedEntry.avcC;
             this.profileIndication = avcC.AVCProfileIndication ?? 77;
             this.nalLengthSize = (avcC.lengthSizeMinusOne ?? 3) + 1;
             this.spsAnnexB = (avcC.SPS || [])
@@ -156,6 +236,43 @@ export class Fmp4StreamDemuxer {
               .map((p) => p.data || p.nalu)
               .filter((x): x is Uint8Array => Boolean(x))
               .map(prependStartCode4);
+            if (typeof avcC.write === 'function') {
+              try {
+                const ds = new DataStream(undefined, 0, Endianness.BIG_ENDIAN);
+                avcC.write(ds);
+                const endPos = Math.min(
+                  ds.getPosition() || ds.buffer.byteLength,
+                  ds.buffer.byteLength
+                );
+                if (ds.buffer && endPos > 8) {
+                  this.videoDescription = new Uint8Array(
+                    ds.buffer.slice(8, endPos)
+                  );
+                }
+              } catch {
+                // ignore avcC write failure
+              }
+            }
+          } else if (typedEntry.hvcC) {
+            const hvcC = typedEntry.hvcC;
+            this.nalLengthSize = (hvcC.lengthSizeMinusOne ?? 3) + 1;
+            if (typeof hvcC.write === 'function') {
+              try {
+                const ds = new DataStream(undefined, 0, Endianness.BIG_ENDIAN);
+                hvcC.write(ds);
+                const endPos = Math.min(
+                  ds.getPosition() || ds.buffer.byteLength,
+                  ds.buffer.byteLength
+                );
+                if (ds.buffer && endPos > 8) {
+                  this.videoDescription = new Uint8Array(
+                    ds.buffer.slice(8, endPos)
+                  );
+                }
+              } catch {
+                // ignore hvcC write failure
+              }
+            }
           }
         }
         this.mp4boxfile.setExtractionOptions(vTrack.id, 'video', {
@@ -165,18 +282,73 @@ export class Fmp4StreamDemuxer {
 
       const aTrack = info.audioTracks?.[0];
       if (aTrack) {
-        this.audioTrackId = aTrack.id;
-        this.audioCodecString = aTrack.codec || 'mp4a.40.2';
-        this.audioSampleRate = aTrack.audio?.sample_rate || 48000;
-        this.audioChannels = aTrack.audio?.channel_count || 2;
-        this.audioAsc = buildAudioSpecificConfig(
-          this.audioSampleRate,
-          this.audioChannels,
-          2
-        );
-        this.mp4boxfile.setExtractionOptions(aTrack.id, 'audio', {
-          nbSamples: 1,
-        });
+        const lowerCodec = (aTrack.codec || '').toLowerCase();
+        if (
+          lowerCodec.startsWith('ac-3') ||
+          lowerCodec.startsWith('ec-3') ||
+          lowerCodec.startsWith('ac3') ||
+          lowerCodec.startsWith('eac3')
+        ) {
+          this.callbacks.onUnsupportedAudio?.(
+            'ac3',
+            'Áudio Dolby AC-3/E-AC-3 não é decodificado nativamente pelo navegador.'
+          );
+        } else if (lowerCodec.startsWith('dts')) {
+          this.callbacks.onUnsupportedAudio?.(
+            'unknown',
+            'Áudio DTS não é decodificado nativamente pelo navegador.'
+          );
+        } else {
+          this.audioTrackId = aTrack.id;
+          this.audioCodecString = aTrack.codec || 'mp4a.40.2';
+          this.audioSampleRate = aTrack.audio?.sample_rate || 48000;
+          this.audioTimescale = aTrack.timescale || this.audioSampleRate || 48000;
+          this.audioChannels = aTrack.audio?.channel_count || 2;
+
+          // Extract exact esds AudioSpecificConfig (crucial for HE-AAC / SBR & 5.1 AAC)
+          let extractedAsc: Uint8Array | null = null;
+          const aTrak = this.mp4boxfile.getTrackById(aTrack.id);
+          const aElst = (
+            aTrak as unknown as {
+              edts?: {
+                elst?: {
+                  entries?: Array<{
+                    segment_duration?: number;
+                    media_time?: number;
+                  }>;
+                };
+              };
+            }
+          )?.edts?.elst?.entries;
+          this.audioEditOffsetSec = computeTrackEditOffsetSec(
+            aElst,
+            movieTimescale,
+            this.audioTimescale
+          );
+          const aEntries = aTrak?.mdia?.minf?.stbl?.stsd?.entries || [];
+          for (const aEntry of aEntries) {
+            const esds = (
+              aEntry as unknown as {
+                esds?: { esd?: EsdsDescriptorNode };
+              }
+            ).esds;
+            if (esds?.esd) {
+              extractedAsc = findEsdsDecoderSpecificInfo(esds.esd);
+              if (extractedAsc) break;
+            }
+          }
+
+          this.audioAsc =
+            extractedAsc ||
+            buildAudioSpecificConfig(
+              this.audioSampleRate,
+              this.audioChannels,
+              2
+            );
+          this.mp4boxfile.setExtractionOptions(aTrack.id, 'audio', {
+            nbSamples: 1,
+          });
+        }
       }
 
       this.mp4boxfile.start();
@@ -208,32 +380,42 @@ export class Fmp4StreamDemuxer {
             }
             offset += this.nalLengthSize;
             if (naluLen > 0 && offset + naluLen <= data.byteLength) {
-              nalus.push(prependStartCode4(data.subarray(offset, offset + naluLen)));
+              nalus.push(
+                prependStartCode4(data.subarray(offset, offset + naluLen))
+              );
             }
             offset += naluLen;
           }
 
           if (nalus.length === 0) continue;
-          const timescale = sample.timescale || 90000;
-          const ptsSec = (sample.cts ?? sample.dts ?? 0) / timescale;
-          const dtsSec = (sample.dts ?? sample.cts ?? 0) / timescale;
+          const timescale = sample.timescale || this.videoTimescale;
+          const ptsSec =
+            (sample.cts ?? sample.dts ?? 0) / timescale +
+            this.videoEditOffsetSec;
+          const dtsSec =
+            (sample.dts ?? sample.cts ?? 0) / timescale +
+            this.videoEditOffsetSec;
 
           this.callbacks.onVideoFrame({
-            codec: this.videoCodecString.startsWith('hev') || this.videoCodecString.startsWith('hvc')
-              ? 'hevc'
-              : 'h264',
+            codec:
+              this.videoCodecString.startsWith('hev') ||
+              this.videoCodecString.startsWith('hvc')
+                ? 'hevc'
+                : 'h264',
             codecString: this.videoCodecString,
             profileIndication: this.profileIndication,
             ptsSec,
             dtsSec,
             isKey,
             annexB: concatUint8Arrays(nalus),
+            avccData: new Uint8Array(data),
+            description: this.videoDescription,
             nalus,
             spsList: this.spsAnnexB,
             ppsList: this.ppsAnnexB,
           });
         }
-        // Release extracted samples from mp4box memory immediately to keep live RAM flat
+        // Release extracted samples from mp4box memory immediately to keep RAM flat
         if (samples.length > 0) {
           const lastSample = samples[samples.length - 1];
           this.mp4boxfile.releaseUsedSamples(trackId, lastSample.number + 1);
@@ -241,14 +423,21 @@ export class Fmp4StreamDemuxer {
       } else if (trackId === this.audioTrackId) {
         for (const sample of samples) {
           if (!sample.data) continue;
-          const timescale = sample.timescale || this.audioSampleRate || 48000;
-          const ptsSec = (sample.cts ?? sample.dts ?? 0) / timescale;
+          const timescale = sample.timescale || this.audioTimescale;
+          const ptsSec =
+            (sample.cts ?? sample.dts ?? 0) / timescale +
+            this.audioEditOffsetSec;
           const durationSec =
             sample.duration > 0
               ? sample.duration / timescale
               : 1024 / this.audioSampleRate;
           const payload = new Uint8Array(sample.data);
-          const isMp3 = this.audioCodecString.toLowerCase().includes('mp3');
+          const lowerAudioCodec = this.audioCodecString.toLowerCase();
+          const isMp3 =
+            lowerAudioCodec.includes('mp3') ||
+            lowerAudioCodec === 'mp4a.40.34' ||
+            lowerAudioCodec === 'mp4a.69' ||
+            lowerAudioCodec === 'mp4a.6b';
           const rawFrame = isMp3
             ? payload
             : concatUint8Arrays([

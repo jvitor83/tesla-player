@@ -8,8 +8,12 @@ export interface DemuxedVideoFrame {
   ptsSec: number;
   dtsSec: number;
   isKey: boolean;
-  /** Complete Annex-B Access Unit (with SPS/PPS prepended on keyframes) for WebCodecs VideoDecoder */
+  /** Complete Annex-B Access Unit (with SPS/PPS prepended on keyframes) for MPEG-TS WebCodecs VideoDecoder */
   annexB: Uint8Array;
+  /** Optional AVCC/HVCC sample payload for MP4/fMP4 WebCodecs VideoDecoder (paired with `description`) */
+  avccData?: Uint8Array;
+  /** Optional avcC/hvcC decoder configuration record for MP4/fMP4 WebCodecs VideoDecoder */
+  description?: Uint8Array;
   /** Individual Annex-B NALUs (with 00 00 00 01 start code) for TinyH264 WASM fallback */
   nalus: Uint8Array[];
   spsList: Uint8Array[];
@@ -75,6 +79,14 @@ function prependStartCode4(nalu: Uint8Array): Uint8Array {
   out[3] = 1;
   out.set(nalu, 4);
   return out;
+}
+
+function hasValidPtsMarkers(data: Uint8Array, offset: number): boolean {
+  return (
+    (data[offset] & 0x01) === 1 &&
+    (data[offset + 2] & 0x01) === 1 &&
+    (data[offset + 4] & 0x01) === 1
+  );
 }
 
 function parsePts90k(data: Uint8Array, offset: number): number {
@@ -178,6 +190,8 @@ export class MpegTsDemuxer {
   private audioPesChunks: Uint8Array[] = [];
   private audioAdtsResidual: Uint8Array = new Uint8Array(0);
   private lastAudioPtsSec: number | null = null;
+  private lastVideoPtsSec: number | null = null;
+  private lastVideoFrameDurSec = 1 / 30;
 
   // Latest parameter sets for keyframe prepending & codec strings
   private latestSps: Uint8Array | null = null;
@@ -199,6 +213,8 @@ export class MpegTsDemuxer {
     this.residual = new Uint8Array(0);
     this.audioAdtsResidual = new Uint8Array(0);
     this.lastAudioPtsSec = null;
+    this.lastVideoPtsSec = null;
+    this.lastVideoFrameDurSec = 1 / 30;
     this.lastRawPts90k = null;
     this.ptsWrapOffset90k = 0;
   }
@@ -215,6 +231,8 @@ export class MpegTsDemuxer {
     this.audioPesChunks = [];
     this.audioAdtsResidual = new Uint8Array(0);
     this.lastAudioPtsSec = null;
+    this.lastVideoPtsSec = null;
+    this.lastVideoFrameDurSec = 1 / 30;
     this.latestSps = null;
     this.latestPps = null;
     this.latestVps = null;
@@ -483,13 +501,29 @@ export class MpegTsDemuxer {
 
     let ptsSec: number | null = null;
     let dtsSec: number | null = null;
+    let rawPts90k: number | null = null;
 
-    if ((ptsDtsFlags === 2 || ptsDtsFlags === 3) && pes.byteLength >= 14) {
-      ptsSec = this.unwrapPtsSec(parsePts90k(pes, 9));
+    if (
+      (ptsDtsFlags === 2 || ptsDtsFlags === 3) &&
+      pes.byteLength >= 14 &&
+      hasValidPtsMarkers(pes, 9)
+    ) {
+      rawPts90k = parsePts90k(pes, 9);
+      ptsSec = this.unwrapPtsSec(rawPts90k);
       dtsSec = ptsSec;
     }
-    if (ptsDtsFlags === 3 && pes.byteLength >= 19) {
-      dtsSec = this.unwrapPtsSec(parsePts90k(pes, 14));
+    if (
+      ptsDtsFlags === 3 &&
+      pes.byteLength >= 19 &&
+      rawPts90k !== null &&
+      ptsSec !== null &&
+      hasValidPtsMarkers(pes, 14)
+    ) {
+      const rawDts90k = parsePts90k(pes, 14);
+      let delta90k = rawDts90k - rawPts90k;
+      if (delta90k > PTS_HALF_WRAP_90K) delta90k -= PTS_WRAP_90K;
+      else if (delta90k < -PTS_HALF_WRAP_90K) delta90k += PTS_WRAP_90K;
+      dtsSec = ptsSec + delta90k / 90000;
     }
 
     return {
@@ -501,7 +535,19 @@ export class MpegTsDemuxer {
 
   private emitVideoPes(pes: Uint8Array): void {
     const parsed = this.parsePesHeader(pes);
-    if (!parsed || parsed.ptsSec === null || !this.videoCodec) return;
+    if (!parsed || !this.videoCodec) return;
+
+    let ptsSec = parsed.ptsSec;
+    if (ptsSec === null) {
+      if (this.lastVideoPtsSec === null) return;
+      ptsSec = this.lastVideoPtsSec + this.lastVideoFrameDurSec;
+    } else if (this.lastVideoPtsSec !== null) {
+      const delta = ptsSec - this.lastVideoPtsSec;
+      if (delta >= 0.008 && delta <= 0.1) {
+        this.lastVideoFrameDurSec = delta;
+      }
+    }
+    const dtsSec = parsed.dtsSec ?? ptsSec;
 
     const rawNalus = splitAnnexBNalus(parsed.payload);
     if (rawNalus.length === 0) return;
@@ -560,12 +606,13 @@ export class MpegTsDemuxer {
         finalNalus.push(filteredNalus[i]);
       }
 
+      this.lastVideoPtsSec = ptsSec;
       this.callbacks.onVideoFrame({
         codec: 'h264',
         codecString: this.latestVideoCodecString,
         profileIndication: this.latestProfileIndication,
-        ptsSec: parsed.ptsSec,
-        dtsSec: parsed.dtsSec ?? parsed.ptsSec,
+        ptsSec,
+        dtsSec,
         isKey,
         annexB: concatUint8Arrays(finalNalus),
         nalus: finalNalus,
@@ -617,12 +664,13 @@ export class MpegTsDemuxer {
         finalNalus.push(filteredNalus[i]);
       }
 
+      this.lastVideoPtsSec = ptsSec;
       this.callbacks.onVideoFrame({
         codec: 'hevc',
         codecString: 'hev1.1.6.L93.B0',
         profileIndication: 0,
-        ptsSec: parsed.ptsSec,
-        dtsSec: parsed.dtsSec ?? parsed.ptsSec,
+        ptsSec,
+        dtsSec,
         isKey,
         annexB: concatUint8Arrays(finalNalus),
         nalus: finalNalus,
@@ -718,7 +766,7 @@ export class MpegTsDemuxer {
         offset += frameLen;
       }
 
-      if (offset < len) {
+      if (offset < len && len - offset <= 16384) {
         this.audioAdtsResidual = data.slice(offset);
       } else {
         this.audioAdtsResidual = new Uint8Array(0);
