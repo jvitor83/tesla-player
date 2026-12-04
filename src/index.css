@@ -2464,4 +2464,45 @@ a {
   animation: iptvSpin 1s linear infinite;
 }
 
+.iptv-live-only-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  cursor: pointer;
+  min-height: 36px;
+}
+
+.iptv-live-only-toggle input[type='checkbox'] {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--tesla-blue);
+  cursor: pointer;
+}
+
+.iptv-loader-card__progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(62, 106, 225, 0.16);
+  border: 1px solid rgba(62, 106, 225, 0.45);
+  color: #b4cbff;
+  font-size: 0.78rem;
+}
+
+.iptv-notice-banner {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 14px;
+  background: rgba(23, 201, 100, 0.12);
+  border-bottom: 1px solid rgba(23, 201, 100, 0.28);
+  color: #8bf0b3;
+  font-size: 0.74rem;
+  flex-shrink: 0;
+}
+
 

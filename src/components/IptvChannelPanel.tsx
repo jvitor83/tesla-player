@@ -11,6 +11,7 @@ import {
   Cloud,
   AlertCircle,
   Radio,
+  CheckCircle2,
 } from 'lucide-react';
 import type { IptvChannel, IptvPlaylistMeta } from '../types/tesla';
 
@@ -22,15 +23,20 @@ interface IptvChannelPanelProps {
   selectedGroup: string;
   searchQuery: string;
   currentChannel: IptvChannel | null;
+  liveOnlyMode: boolean;
   isLoadingList: boolean;
+  loadProgressText: string | null;
+  listNotice: string | null;
   listError: string | null;
   listErrorNeedsWorker: boolean;
   defaultUrlInput: string;
+  onToggleLiveOnlyMode: (liveOnly: boolean) => void;
   onSelectGroup: (group: string) => void;
   onSearchChange: (q: string) => void;
   onSelectChannel: (channel: IptvChannel) => void;
   onLoadFromUrl: (url: string) => Promise<boolean>;
   onLoadFromFile: (file: File) => Promise<boolean>;
+  onCancelLoad: () => void;
   onRefreshUrlPlaylist: () => Promise<void>;
   onClearPlaylist: () => Promise<void>;
   onOpenWorkerModal: () => void;
@@ -46,15 +52,20 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
   selectedGroup,
   searchQuery,
   currentChannel,
+  liveOnlyMode,
   isLoadingList,
+  loadProgressText,
+  listNotice,
   listError,
   listErrorNeedsWorker,
   defaultUrlInput,
+  onToggleLiveOnlyMode,
   onSelectGroup,
   onSearchChange,
   onSelectChannel,
   onLoadFromUrl,
   onLoadFromFile,
+  onCancelLoad,
   onRefreshUrlPlaylist,
   onClearPlaylist,
   onOpenWorkerModal,
@@ -125,7 +136,10 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
             )}
           </div>
           {playlistMeta && (
-            <p className="iptv-panel__subtitle" title={playlistMeta.sourceUrl || playlistMeta.name}>
+            <p
+              className="iptv-panel__subtitle"
+              title={playlistMeta.sourceUrl || playlistMeta.name}
+            >
               {playlistMeta.name}
             </p>
           )}
@@ -180,7 +194,10 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
       {/* Collapsible Playlist Loader (URL or Local File) */}
       {isLoaderVisible && (
         <div className="iptv-loader-card">
-          <form className="iptv-loader-card__url-form" onSubmit={handleUrlSubmit}>
+          <form
+            className="iptv-loader-card__url-form"
+            onSubmit={handleUrlSubmit}
+          >
             <div className="iptv-loader-card__input-wrap">
               <Link2 size={15} className="iptv-loader-card__input-icon" />
               <input
@@ -188,11 +205,11 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                 type="url"
                 value={urlInput}
                 onChange={(e) => setUrlInput(e.target.value)}
-                placeholder="Cole a URL da lista M3U/M3U8 (ou link direto de um canal .m3u8)"
+                placeholder="Cole a URL M3U/M3U8 ou link Xtream get.php"
                 className="iptv-loader-card__input"
                 disabled={isLoadingList}
               />
-              {urlInput && (
+              {urlInput && !isLoadingList && (
                 <button
                   type="button"
                   className="iptv-loader-card__clear-input"
@@ -203,21 +220,26 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                 </button>
               )}
             </div>
-            <button
-              id="btn-iptv-load-url"
-              type="submit"
-              className="touch-pill-btn touch-pill-btn--primary iptv-loader-card__submit"
-              disabled={isLoadingList || !urlInput.trim()}
-            >
-              {isLoadingList ? (
-                <>
-                  <RefreshCw size={14} className="spin-icon" />
-                  <span>Carregando...</span>
-                </>
-              ) : (
+            {isLoadingList ? (
+              <button
+                id="btn-iptv-cancel-load"
+                type="button"
+                className="touch-pill-btn touch-pill-btn--danger iptv-loader-card__submit"
+                onClick={onCancelLoad}
+              >
+                <X size={14} />
+                <span>Cancelar</span>
+              </button>
+            ) : (
+              <button
+                id="btn-iptv-load-url"
+                type="submit"
+                className="touch-pill-btn touch-pill-btn--primary iptv-loader-card__submit"
+                disabled={!urlInput.trim()}
+              >
                 <span>Carregar URL</span>
-              )}
-            </button>
+              </button>
+            )}
           </form>
 
           <div className="iptv-loader-card__file-row">
@@ -239,10 +261,25 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
               <Upload size={14} />
               <span>Enviar arquivo .m3u / .m3u8</span>
             </button>
-            <span className="iptv-loader-card__hint">
-              Salva localmente (IndexedDB). Suporta HLS (.m3u8) e MPEG-TS (.ts) em Drive Mode.
-            </span>
+
+            <label className="iptv-live-only-toggle">
+              <input
+                id="iptv-live-only-checkbox"
+                type="checkbox"
+                checked={liveOnlyMode}
+                disabled={isLoadingList}
+                onChange={(e) => onToggleLiveOnlyMode(e.target.checked)}
+              />
+              <span>Apenas TV ao Vivo (rápido para listas grandes)</span>
+            </label>
           </div>
+
+          {isLoadingList && loadProgressText && (
+            <div className="iptv-loader-card__progress">
+              <RefreshCw size={14} className="spin-icon" />
+              <span>{loadProgressText}</span>
+            </div>
+          )}
 
           {listError && (
             <div className="iptv-loader-card__error">
@@ -260,6 +297,14 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
               )}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Optional info banner (e.g., Xtream fast mode active or VOD skipped count) */}
+      {listNotice && channels.length > 0 && (
+        <div className="iptv-notice-banner">
+          <CheckCircle2 size={14} />
+          <span>{listNotice}</span>
         </div>
       )}
 
@@ -291,7 +336,11 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
           </div>
 
           {groups.length > 1 && (
-            <div className="iptv-group-pills" role="tablist" aria-label="Categorias IPTV">
+            <div
+              className="iptv-group-pills"
+              role="tablist"
+              aria-label="Categorias IPTV"
+            >
               <button
                 type="button"
                 role="tab"
@@ -301,7 +350,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                 }`}
                 onClick={() => handleGroupClick('ALL')}
               >
-                Todos ({channels.length})
+                Todos ({channels.length.toLocaleString('pt-BR')})
               </button>
               {groups.map((grp) => (
                 <button
@@ -314,7 +363,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                   }`}
                   onClick={() => handleGroupClick(grp.name)}
                 >
-                  {grp.name} ({grp.count})
+                  {grp.name} ({grp.count.toLocaleString('pt-BR')})
                 </button>
               ))}
             </div>
@@ -329,9 +378,10 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
             <Tv size={36} />
             <h3>Carregue sua lista IPTV</h3>
             <p>
-              Cole a URL da sua lista <code>.m3u</code> / <code>.m3u8</code> ou
-              envie um arquivo acima. Para canais <code>http://</code> ou sem
-              CORS, configure o botão <strong>Stream Worker</strong>.
+              Cole a URL da sua lista <code>.m3u</code> / <code>get.php</code>{' '}
+              ou envie um arquivo acima. Para listas Xtream grandes (400 MB+), o
+              modo <strong>Apenas TV ao Vivo</strong> usa a API rápida
+              automaticamente.
             </p>
           </div>
         ) : filteredChannels.length === 0 ? (
@@ -372,7 +422,10 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                         }}
                       />
                     ) : (
-                      <Tv size={18} className="iptv-channel-row__logo-fallback" />
+                      <Tv
+                        size={18}
+                        className="iptv-channel-row__logo-fallback"
+                      />
                     )}
                   </div>
 
@@ -403,7 +456,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                   className="touch-pill-btn touch-pill-btn--primary"
                   onClick={() => setVisibleCount((c) => c + PAGE_SIZE)}
                 >
-                  Mostrar mais canais ({visibleCount} de{' '}
+                  Mostrar mais canais ({visibleCount.toLocaleString('pt-BR')} de{' '}
                   {filteredChannels.length.toLocaleString('pt-BR')})
                 </button>
               </div>

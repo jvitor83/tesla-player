@@ -4,9 +4,31 @@ export interface ParsedM3uResult {
   channels: IptvChannel[];
   /** True when the fetched document was actually a direct HLS media/master playlist rather than a channel list. */
   isDirectHlsStream: boolean;
+  /** Number of VOD (movie/series) entries skipped when `liveOnly` was enabled. */
+  skippedVodCount: number;
+  /** True when parsing stopped early at `maxChannels` to protect browser RAM. */
+  truncated: boolean;
+}
+
+export interface M3uParseOptions {
+  baseUrl?: string;
+  fallbackChannelName?: string;
+  /** Skip VOD movie/series URLs (/movie/, /series/, .mkv, .mp4, etc.) while streaming. */
+  liveOnly?: boolean;
+  /** Safety cap on stored channels to avoid browser OOM on massive playlists (default 60,000). */
+  maxChannels?: number;
+}
+
+export interface M3uStreamProgress {
+  bytesRead: number;
+  channelsFound: number;
+  skippedVod: number;
 }
 
 const DEFAULT_GROUP = 'Sem Categoria';
+const DEFAULT_MAX_CHANNELS = 60_000;
+const VOD_PATH_REGEX = /\/(?:movie|movies|series|vod)\//i;
+const VOD_EXT_REGEX = /\.(?:mkv|mp4|avi|mov|m4v|wmv|flv|webm)(?:$|[?|])/i;
 
 function fnv1aHash(input: string): string {
   let hash = 0x811c9dc5;
@@ -17,15 +39,31 @@ function fnv1aHash(input: string): string {
   return (hash >>> 0).toString(36);
 }
 
+export function isLikelyVodUrl(rawUrl: string): boolean {
+  const clean = rawUrl.split('|')[0].trim();
+  if (!clean) return false;
+  return VOD_PATH_REGEX.test(clean) || VOD_EXT_REGEX.test(clean);
+}
+
 export function detectStreamKindFromUrl(rawUrl: string): IptvStreamKind {
   try {
     const parsed = new URL(rawUrl, 'https://example.invalid');
     const path = parsed.pathname.toLowerCase();
     const full = `${path}${parsed.search.toLowerCase()}`;
-    if (path.endsWith('.m3u8') || path.endsWith('.m3u') || full.includes('format=m3u8') || full.includes('output=m3u8')) {
+    if (
+      path.endsWith('.m3u8') ||
+      path.endsWith('.m3u') ||
+      full.includes('format=m3u8') ||
+      full.includes('output=m3u8')
+    ) {
       return 'hls';
     }
-    if (path.endsWith('.ts') || path.endsWith('.m2ts') || full.includes('output=ts') || full.includes('type=ts')) {
+    if (
+      path.endsWith('.ts') ||
+      path.endsWith('.m2ts') ||
+      full.includes('output=ts') ||
+      full.includes('type=ts')
+    ) {
       return 'ts';
     }
     if (path.endsWith('.mp4') || path.endsWith('.m4v') || path.endsWith('.mov')) {
@@ -96,7 +134,10 @@ function deriveChannelNameFromUrl(url: string, fallbackIndex: number): string {
     const segments = parsed.pathname.split('/').filter(Boolean);
     const last = segments[segments.length - 1];
     if (last) {
-      return decodeURIComponent(last).replace(/\.(m3u8|m3u|ts|mp4)$/i, '') || `Canal ${fallbackIndex}`;
+      return (
+        decodeURIComponent(last).replace(/\.(m3u8|m3u|ts|mp4)$/i, '') ||
+        `Canal ${fallbackIndex}`
+      );
     }
     return parsed.hostname || `Canal ${fallbackIndex}`;
   } catch {
@@ -105,83 +146,152 @@ function deriveChannelNameFromUrl(url: string, fallbackIndex: number): string {
 }
 
 /**
- * Checks whether an M3U8 text is a direct HLS stream manifest (master or media playlist)
- * instead of an IPTV channel catalog.
+ * Incremental line-by-line M3U/M3U8 parser capable of handling multi-hundred-MB playlists
+ * without loading the full text into a single JS string.
  */
-function looksLikeHlsStreamManifest(text: string): boolean {
-  const sample = text.slice(0, 8192);
-  return (
-    /(?:^|\n)#EXT-X-TARGETDURATION:/i.test(sample) ||
-    /(?:^|\n)#EXT-X-STREAM-INF:/i.test(sample) ||
-    /(?:^|\n)#EXT-X-MEDIA-SEQUENCE:/i.test(sample)
-  );
-}
+export class StreamingM3uParser {
+  private baseUrl?: string;
+  private fallbackChannelName?: string;
+  private liveOnly: boolean;
+  private maxChannels: number;
 
-export function parseM3uPlaylist(
-  rawText: string,
-  options?: { baseUrl?: string; fallbackChannelName?: string }
-): ParsedM3uResult {
-  const normalizedText = rawText.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  private residual = '';
+  private channels: IptvChannel[] = [];
+  private isDirectHlsStream = false;
+  private checkedFirstLines = 0;
+  private skippedVodCount = 0;
+  private truncated = false;
 
-  // If the user pasted a direct HLS stream URL (.m3u8) instead of a channel list, wrap it as 1 live channel
-  if (options?.baseUrl && looksLikeHlsStreamManifest(normalizedText)) {
-    const url = options.baseUrl.trim();
-    const name =
-      options.fallbackChannelName?.trim() || deriveChannelNameFromUrl(url, 1);
+  private pendingAttrs: Record<string, string> | null = null;
+  private pendingName = '';
+  private pendingGroup = '';
+  private pendingUserAgent = '';
+  private pendingReferrer = '';
+
+  constructor(options: M3uParseOptions = {}) {
+    this.baseUrl = options.baseUrl;
+    this.fallbackChannelName = options.fallbackChannelName;
+    this.liveOnly = Boolean(options.liveOnly);
+    this.maxChannels = options.maxChannels ?? DEFAULT_MAX_CHANNELS;
+  }
+
+  public get channelsFound(): number {
+    return this.channels.length;
+  }
+
+  public get skippedVod(): number {
+    return this.skippedVodCount;
+  }
+
+  public get isDoneEarly(): boolean {
+    return this.isDirectHlsStream || this.truncated;
+  }
+
+  public pushChunk(textChunk: string): void {
+    if (!textChunk || this.isDoneEarly) return;
+
+    const cleanChunk =
+      this.checkedFirstLines === 0 && this.residual.length === 0
+        ? textChunk.replace(/^\uFEFF/, '')
+        : textChunk;
+    const combined = this.residual + cleanChunk;
+
+    let start = 0;
+    let nlIdx = combined.indexOf('\n', start);
+    while (nlIdx !== -1) {
+      const line = combined.slice(start, nlIdx).replace(/\r$/, '');
+      this.processLine(line);
+      if (this.isDoneEarly) {
+        this.residual = '';
+        return;
+      }
+      start = nlIdx + 1;
+      nlIdx = combined.indexOf('\n', start);
+    }
+
+    this.residual = start < combined.length ? combined.slice(start) : '';
+  }
+
+  public finish(): ParsedM3uResult {
+    if (this.residual && !this.isDoneEarly) {
+      this.processLine(this.residual.replace(/\r$/, ''));
+      this.residual = '';
+    }
+
+    if (this.isDirectHlsStream && this.baseUrl) {
+      const url = this.baseUrl.trim();
+      const name =
+        this.fallbackChannelName?.trim() || deriveChannelNameFromUrl(url, 1);
+      return {
+        isDirectHlsStream: true,
+        skippedVodCount: 0,
+        truncated: false,
+        channels: [
+          {
+            id: `ch-${fnv1aHash(url)}-0`,
+            name,
+            url,
+            group: 'Stream Direto',
+            streamKind: 'hls',
+          },
+        ],
+      };
+    }
+
     return {
-      isDirectHlsStream: true,
-      channels: [
-        {
-          id: `ch-${fnv1aHash(url)}-0`,
-          name,
-          url,
-          group: 'Stream Direto',
-          streamKind: 'hls',
-        },
-      ],
+      channels: this.channels,
+      isDirectHlsStream: false,
+      skippedVodCount: this.skippedVodCount,
+      truncated: this.truncated,
     };
   }
 
-  const lines = normalizedText.split('\n');
-  const channels: IptvChannel[] = [];
+  private resetPending(): void {
+    this.pendingAttrs = null;
+    this.pendingName = '';
+    this.pendingGroup = '';
+    this.pendingUserAgent = '';
+    this.pendingReferrer = '';
+  }
 
-  let pendingAttrs: Record<string, string> | null = null;
-  let pendingName = '';
-  let pendingGroup = '';
-  let pendingUserAgent = '';
-  let pendingReferrer = '';
+  private processLine(rawLine: string): void {
+    const line = rawLine.trim();
+    if (!line) return;
 
-  const resetPending = () => {
-    pendingAttrs = null;
-    pendingName = '';
-    pendingGroup = '';
-    pendingUserAgent = '';
-    pendingReferrer = '';
-  };
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
-    if (!line) continue;
+    if (this.checkedFirstLines < 20) {
+      this.checkedFirstLines += 1;
+      if (this.baseUrl) {
+        const upperHead = line.toUpperCase();
+        if (
+          upperHead.startsWith('#EXT-X-TARGETDURATION:') ||
+          upperHead.startsWith('#EXT-X-STREAM-INF:') ||
+          upperHead.startsWith('#EXT-X-MEDIA-SEQUENCE:')
+        ) {
+          this.isDirectHlsStream = true;
+          return;
+        }
+      }
+    }
 
     if (line.startsWith('#')) {
       const upper = line.toUpperCase();
       if (upper.startsWith('#EXTINF:')) {
         const parsed = parseExtInfLine(line);
-        pendingAttrs = parsed.attrs;
-        pendingName = parsed.displayName;
+        this.pendingAttrs = parsed.attrs;
+        this.pendingName = parsed.displayName;
         if (parsed.attrs['group-title']) {
-          pendingGroup = parsed.attrs['group-title'];
+          this.pendingGroup = parsed.attrs['group-title'];
         }
         if (parsed.attrs['http-user-agent']) {
-          pendingUserAgent = parsed.attrs['http-user-agent'];
+          this.pendingUserAgent = parsed.attrs['http-user-agent'];
         }
         if (parsed.attrs['http-referrer'] || parsed.attrs['http-referer']) {
-          pendingReferrer =
+          this.pendingReferrer =
             parsed.attrs['http-referrer'] || parsed.attrs['http-referer'];
         }
       } else if (upper.startsWith('#EXTGRP:')) {
         const grp = line.slice('#EXTGRP:'.length).trim();
-        if (grp) pendingGroup = grp;
+        if (grp) this.pendingGroup = grp;
       } else if (upper.startsWith('#EXTVLCOPT:')) {
         const opt = line.slice('#EXTVLCOPT:'.length).trim();
         const eqIdx = opt.indexOf('=');
@@ -189,13 +299,16 @@ export function parseM3uPlaylist(
           const optKey = opt.slice(0, eqIdx).trim().toLowerCase();
           const optVal = opt.slice(eqIdx + 1).trim();
           if (optKey === 'http-user-agent' && optVal) {
-            pendingUserAgent = optVal;
-          } else if ((optKey === 'http-referrer' || optKey === 'http-referer') && optVal) {
-            pendingReferrer = optVal;
+            this.pendingUserAgent = optVal;
+          } else if (
+            (optKey === 'http-referrer' || optKey === 'http-referer') &&
+            optVal
+          ) {
+            this.pendingReferrer = optVal;
           }
         }
       }
-      continue;
+      return;
     }
 
     // Stream URL line (supports optional Kodi-style `|User-Agent=...&Referer=...` suffix)
@@ -209,30 +322,46 @@ export function parseM3uPlaylist(
         if (eq <= 0) continue;
         const k = pair.slice(0, eq).trim().toLowerCase();
         const v = decodeURIComponent(pair.slice(eq + 1).trim());
-        if (k === 'user-agent' && v && !pendingUserAgent) {
-          pendingUserAgent = v;
-        } else if ((k === 'referer' || k === 'referrer') && v && !pendingReferrer) {
-          pendingReferrer = v;
+        if (k === 'user-agent' && v && !this.pendingUserAgent) {
+          this.pendingUserAgent = v;
+        } else if (
+          (k === 'referer' || k === 'referrer') &&
+          v &&
+          !this.pendingReferrer
+        ) {
+          this.pendingReferrer = v;
         }
       }
     }
 
-    const resolvedUrl = resolveMaybeRelativeUrl(rawUrlPart, options?.baseUrl);
+    const resolvedUrl = resolveMaybeRelativeUrl(rawUrlPart, this.baseUrl);
     if (!/^https?:\/\//i.test(resolvedUrl)) {
-      resetPending();
-      continue;
+      this.resetPending();
+      return;
     }
 
-    const idx = channels.length;
-    const attrs = pendingAttrs || {};
+    if (this.liveOnly && isLikelyVodUrl(resolvedUrl)) {
+      this.skippedVodCount += 1;
+      this.resetPending();
+      return;
+    }
+
+    if (this.channels.length >= this.maxChannels) {
+      this.truncated = true;
+      this.resetPending();
+      return;
+    }
+
+    const idx = this.channels.length;
+    const attrs = this.pendingAttrs || {};
     const name =
-      pendingName ||
+      this.pendingName ||
       attrs['tvg-name'] ||
       deriveChannelNameFromUrl(resolvedUrl, idx + 1);
-    const group = pendingGroup || attrs['group-title'] || DEFAULT_GROUP;
+    const group = this.pendingGroup || attrs['group-title'] || DEFAULT_GROUP;
     const logo = attrs['tvg-logo'] || undefined;
 
-    channels.push({
+    this.channels.push({
       id: `ch-${fnv1aHash(`${resolvedUrl}#${idx}`)}`,
       name,
       url: resolvedUrl,
@@ -240,16 +369,82 @@ export function parseM3uPlaylist(
       logo,
       tvgId: attrs['tvg-id'] || undefined,
       tvgName: attrs['tvg-name'] || undefined,
-      userAgent: pendingUserAgent || undefined,
-      referrer: pendingReferrer || undefined,
+      userAgent: this.pendingUserAgent || undefined,
+      referrer: this.pendingReferrer || undefined,
       streamKind: detectStreamKindFromUrl(resolvedUrl),
     });
 
-    resetPending();
+    this.resetPending();
+  }
+}
+
+export function parseM3uPlaylist(
+  rawText: string,
+  options?: M3uParseOptions
+): ParsedM3uResult {
+  const parser = new StreamingM3uParser(options);
+  parser.pushChunk(rawText);
+  return parser.finish();
+}
+
+/**
+ * Incrementally parses a ReadableStream (HTTP response body or File.stream()) line-by-line
+ * so even 400 MB M3U playlists do not crash the browser with out-of-memory string allocations.
+ */
+export async function parseM3uStream(
+  stream: ReadableStream<Uint8Array>,
+  options: M3uParseOptions & {
+    signal?: AbortSignal;
+    onProgress?: (progress: M3uStreamProgress) => void;
+  } = {}
+): Promise<ParsedM3uResult> {
+  const parser = new StreamingM3uParser(options);
+  const decoder = new TextDecoder('utf-8');
+  const reader = stream.getReader();
+
+  let bytesRead = 0;
+  let lastProgressAt = 0;
+
+  try {
+    while (true) {
+      if (options.signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      const { done, value } = await reader.read();
+      if (done || !value) break;
+
+      bytesRead += value.byteLength;
+      const chunkText = decoder.decode(value, { stream: true });
+      parser.pushChunk(chunkText);
+
+      const now = performance.now();
+      if (options.onProgress && now - lastProgressAt >= 200) {
+        lastProgressAt = now;
+        options.onProgress({
+          bytesRead,
+          channelsFound: parser.channelsFound,
+          skippedVod: parser.skippedVod,
+        });
+      }
+
+      if (parser.isDoneEarly) {
+        break;
+      }
+    }
+
+    const tail = decoder.decode();
+    if (tail && !parser.isDoneEarly) {
+      parser.pushChunk(tail);
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
   }
 
-  return {
-    channels,
-    isDirectHlsStream: false,
-  };
+  const result = parser.finish();
+  options.onProgress?.({
+    bytesRead,
+    channelsFound: result.channels.length,
+    skippedVod: result.skippedVodCount,
+  });
+  return result;
 }

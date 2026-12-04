@@ -6,7 +6,10 @@ import {
 export interface IptvFetchOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
+  upstreamTimeoutSec?: number;
   preferWorker?: boolean;
+  acceptGzip?: boolean;
+  filterLive?: boolean;
   userAgent?: string;
   referrer?: string;
 }
@@ -79,10 +82,19 @@ export function isHttpOnlyUrl(rawUrl: string): boolean {
 
 export function buildWorkerIptvProxyUrl(
   workerBaseUrl: string,
-  targetUrl: string
+  targetUrl: string,
+  options?: { upstreamTimeoutSec?: number; filterLive?: boolean }
 ): string {
   const base = workerBaseUrl.trim().replace(/\/+$/, '');
-  return `${base}/iptv/proxy?url=${encodeURIComponent(targetUrl)}`;
+  const params = new URLSearchParams();
+  params.set('url', targetUrl);
+  if (options?.upstreamTimeoutSec && options.upstreamTimeoutSec > 0) {
+    params.set('timeout', String(Math.round(options.upstreamTimeoutSec)));
+  }
+  if (options?.filterLive) {
+    params.set('filter', 'live');
+  }
+  return `${base}/iptv/proxy?${params.toString()}`;
 }
 
 async function fetchWithAbortAndTimeout(
@@ -148,6 +160,7 @@ export async function iptvFetch(
     (httpMixedContent ||
       customHeadersNeeded ||
       Boolean(options.preferWorker) ||
+      Boolean(options.filterLive) ||
       isOriginMarkedForWorker(cleanedUrl));
 
   // If page is HTTPS and stream is HTTP without Worker, fail immediately with actionable message
@@ -166,7 +179,10 @@ export async function iptvFetch(
       );
     }
 
-    const proxyUrl = buildWorkerIptvProxyUrl(workerUrl, cleanedUrl);
+    const proxyUrl = buildWorkerIptvProxyUrl(workerUrl, cleanedUrl, {
+      upstreamTimeoutSec: options.upstreamTimeoutSec,
+      filterLive: options.filterLive,
+    });
     const headers: Record<string, string> = {};
     if (workerToken) {
       headers.Authorization = `Bearer ${workerToken}`;
@@ -176,6 +192,9 @@ export async function iptvFetch(
     }
     if (options.referrer) {
       headers['X-IPTV-Referer'] = options.referrer;
+    }
+    if (options.acceptGzip) {
+      headers['X-IPTV-Accept-Gzip'] = '1';
     }
 
     let res: Response;

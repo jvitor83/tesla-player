@@ -1,7 +1,18 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { Cloud, KeyRound, Copy, Check } from 'lucide-react';
 import type { IptvChannel, IptvPlaylistMeta } from '../types/tesla';
-import { parseM3uPlaylist } from '../services/iptv/m3uParser';
+import { parseM3uPlaylist, parseM3uStream } from '../services/iptv/m3uParser';
+import {
+  fetchXtreamLiveChannels,
+  parseXtreamGetUrl,
+} from '../services/iptv/xtreamLoader';
 import {
   clearStoredIptvPlaylist,
   loadLastIptvChannelId,
@@ -36,11 +47,17 @@ function derivePlaylistNameFromUrl(rawUrl: string): string {
     const parsed = new URL(rawUrl);
     const parts = parsed.pathname.split('/').filter(Boolean);
     const last = parts[parts.length - 1];
-    if (last) return decodeURIComponent(last);
+    if (last && last.toLowerCase() !== 'get.php') {
+      return decodeURIComponent(last);
+    }
     return parsed.hostname;
   } catch {
     return 'Lista IPTV (URL)';
   }
+}
+
+function formatMb(bytes: number): string {
+  return (bytes / (1024 * 1024)).toFixed(1).replace('.', ',');
 }
 
 export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
@@ -56,11 +73,18 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
   );
   const [selectedGroup, setSelectedGroup] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+
+  const [liveOnlyMode, setLiveOnlyMode] = useState<boolean>(true);
   const [isLoadingList, setIsLoadingList] = useState<boolean>(false);
+  const [loadProgressText, setLoadProgressText] = useState<string | null>(null);
+  const [listNotice, setListNotice] = useState<string | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [listErrorNeedsWorker, setListErrorNeedsWorker] =
     useState<boolean>(false);
   const [defaultUrlInput] = useState<string>(() => loadLastIptvPlaylistUrl());
+
+  const loadAbortRef = useRef<AbortController | null>(null);
 
   // Shared Stream Worker Gateway modal state
   const [showWorkerModal, setShowWorkerModal] = useState<boolean>(false);
@@ -75,6 +99,13 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
   );
   const [copiedMagicLink, setCopiedMagicLink] = useState<boolean>(false);
   const [reconnectNonce, setReconnectNonce] = useState<number>(0);
+
+  // Cancel any in-flight playlist download on unmount
+  useEffect(() => {
+    return () => {
+      loadAbortRef.current?.abort();
+    };
+  }, []);
 
   // Restore saved playlist & last channel from IndexedDB on mount
   useEffect(() => {
@@ -124,7 +155,7 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
   }, [channels]);
 
   const filteredChannels = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     return channels.filter((ch) => {
       if (selectedGroup !== 'ALL' && ch.group !== selectedGroup) {
         return false;
@@ -134,7 +165,7 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         ch.name.toLowerCase().includes(q) || ch.group.toLowerCase().includes(q)
       );
     });
-  }, [channels, searchQuery, selectedGroup]);
+  }, [channels, deferredSearchQuery, selectedGroup]);
 
   const activeChannelIndex = useMemo(() => {
     if (!currentChannel) return -1;
@@ -167,10 +198,18 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
     if (prevCh) handleSelectChannel(prevCh);
   }, [activeChannelIndex, filteredChannels, handleSelectChannel]);
 
+  const handleCancelLoad = useCallback(() => {
+    loadAbortRef.current?.abort();
+    loadAbortRef.current = null;
+    setIsLoadingList(false);
+    setLoadProgressText(null);
+  }, []);
+
   const applyParsedPlaylist = useCallback(
     async (
       parsedChannels: IptvChannel[],
-      meta: IptvPlaylistMeta
+      meta: IptvPlaylistMeta,
+      notice?: string | null
     ): Promise<boolean> => {
       if (parsedChannels.length === 0) {
         setListError(
@@ -186,11 +225,13 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
       setSearchQuery('');
       setListError(null);
       setListErrorNeedsWorker(false);
+      setListNotice(notice || null);
 
       const first = parsedChannels[0];
       setCurrentChannel(first);
       saveLastIptvChannelId(first.id);
 
+      setLoadProgressText('Salvando canais localmente (IndexedDB)...');
       await saveStoredIptvPlaylist({ meta, channels: parsedChannels });
       return true;
     },
@@ -201,21 +242,114 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
     async (rawUrl: string): Promise<boolean> => {
       const cleaned = rawUrl.trim();
       if (!/^https?:\/\//i.test(cleaned)) {
-        setListError('Informe uma URL válida começando com http:// ou https://.');
+        setListError(
+          'Informe uma URL válida começando com http:// ou https://.'
+        );
         setListErrorNeedsWorker(false);
         return false;
       }
 
+      loadAbortRef.current?.abort();
+      const controller = new AbortController();
+      loadAbortRef.current = controller;
+
       setIsLoadingList(true);
+      setLoadProgressText('Conectando ao servidor IPTV...');
+      setListNotice(null);
       setListError(null);
       setListErrorNeedsWorker(false);
 
       try {
-        const res = await iptvFetch(cleaned, { timeoutMs: 20000 });
-        const text = await res.response.text();
-        const parsed = parseM3uPlaylist(text, {
-          baseUrl: res.finalUrl || cleaned,
+        // 1. Fast path for huge Xtream Codes `get.php` playlists (avoids downloading 400 MB of VOD!)
+        const xtreamCreds = liveOnlyMode ? parseXtreamGetUrl(cleaned) : null;
+        if (xtreamCreds) {
+          try {
+            const xtreamChannels = await fetchXtreamLiveChannels(xtreamCreds, {
+              signal: controller.signal,
+              onStatus: (msg) => setLoadProgressText(msg),
+            });
+            if (controller.signal.aborted) return false;
+            if (xtreamChannels && xtreamChannels.length > 0) {
+              const meta: IptvPlaylistMeta = {
+                name: `${xtreamCreds.hostLabel} (TV ao Vivo)`,
+                sourceType: 'url',
+                sourceUrl: cleaned,
+                channelCount: xtreamChannels.length,
+                updatedAt: Date.now(),
+              };
+              return await applyParsedPlaylist(
+                xtreamChannels,
+                meta,
+                `Modo rápido Xtream: ${xtreamChannels.length.toLocaleString(
+                  'pt-BR'
+                )} canais ao vivo carregados via player_api.php (evitando baixar VOD).`
+              );
+            }
+          } catch (xtErr) {
+            if (controller.signal.aborted) return false;
+            // If Worker auth/config is missing, surface immediately instead of retrying M3U
+            if (xtErr instanceof IptvTransportError && xtErr.needsWorker) {
+              throw xtErr;
+            }
+            // Otherwise fall back seamlessly to streaming M3U below
+            setLoadProgressText(
+              'API Xtream indisponível — baixando lista M3U em modo streaming...'
+            );
+          }
+        }
+
+        // 2. Streaming M3U fetch (with generous 120s timeout, gzip, and optional router-side live filter)
+        setLoadProgressText(
+          liveOnlyMode
+            ? 'Baixando e filtrando canais ao vivo (modo streaming)...'
+            : 'Baixando lista M3U completa (modo streaming)...'
+        );
+
+        const res = await iptvFetch(cleaned, {
+          signal: controller.signal,
+          timeoutMs: 120_000,
+          upstreamTimeoutSec: 120,
+          acceptGzip: true,
+          filterLive: liveOnlyMode,
         });
+        if (controller.signal.aborted) return false;
+
+        const baseUrl = res.finalUrl || cleaned;
+        const parsed = res.response.body
+          ? await parseM3uStream(res.response.body, {
+              baseUrl,
+              liveOnly: liveOnlyMode,
+              signal: controller.signal,
+              onProgress: (p) => {
+                const vodNote =
+                  p.skippedVod > 0
+                    ? ` · ${p.skippedVod.toLocaleString('pt-BR')} VOD ignorados`
+                    : '';
+                setLoadProgressText(
+                  `Recebido ${formatMb(p.bytesRead)} MB · ${p.channelsFound.toLocaleString(
+                    'pt-BR'
+                  )} canais${vodNote}...`
+                );
+              },
+            })
+          : parseM3uPlaylist(await res.response.text(), {
+              baseUrl,
+              liveOnly: liveOnlyMode,
+            });
+
+        if (controller.signal.aborted) return false;
+
+        const noticeParts: string[] = [];
+        if (parsed.skippedVodCount > 0) {
+          noticeParts.push(
+            `${parsed.skippedVodCount.toLocaleString('pt-BR')} filmes/séries VOD ignorados`
+          );
+        }
+        if (parsed.truncated) {
+          noticeParts.push(
+            `limitado a ${parsed.channels.length.toLocaleString('pt-BR')} canais para proteger a memória do navegador`
+          );
+        }
 
         const meta: IptvPlaylistMeta = {
           name: parsed.isDirectHlsStream
@@ -226,8 +360,13 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
           channelCount: parsed.channels.length,
           updatedAt: Date.now(),
         };
-        return await applyParsedPlaylist(parsed.channels, meta);
+        return await applyParsedPlaylist(
+          parsed.channels,
+          meta,
+          noticeParts.length > 0 ? noticeParts.join(' · ') : null
+        );
       } catch (err) {
+        if (controller.signal.aborted) return false;
         const isTransport = err instanceof IptvTransportError;
         setListError(
           err instanceof Error
@@ -237,28 +376,73 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         setListErrorNeedsWorker(isTransport && err.needsWorker);
         return false;
       } finally {
+        if (loadAbortRef.current === controller) {
+          loadAbortRef.current = null;
+        }
         setIsLoadingList(false);
+        setLoadProgressText(null);
       }
     },
-    [applyParsedPlaylist]
+    [applyParsedPlaylist, liveOnlyMode]
   );
 
   const handleLoadFromFile = useCallback(
     async (file: File): Promise<boolean> => {
+      loadAbortRef.current?.abort();
+      const controller = new AbortController();
+      loadAbortRef.current = controller;
+
       setIsLoadingList(true);
+      setLoadProgressText(`Lendo ${file.name} (${formatMb(file.size)} MB)...`);
+      setListNotice(null);
       setListError(null);
       setListErrorNeedsWorker(false);
+
       try {
-        const text = await file.text();
-        const parsed = parseM3uPlaylist(text);
+        const parsed =
+          typeof file.stream === 'function'
+            ? await parseM3uStream(file.stream(), {
+                liveOnly: liveOnlyMode,
+                signal: controller.signal,
+                onProgress: (p) => {
+                  setLoadProgressText(
+                    `Processado ${formatMb(p.bytesRead)} / ${formatMb(
+                      file.size
+                    )} MB · ${p.channelsFound.toLocaleString('pt-BR')} canais...`
+                  );
+                },
+              })
+            : parseM3uPlaylist(await file.text(), {
+                liveOnly: liveOnlyMode,
+              });
+
+        if (controller.signal.aborted) return false;
+
+        const noticeParts: string[] = [];
+        if (parsed.skippedVodCount > 0) {
+          noticeParts.push(
+            `${parsed.skippedVodCount.toLocaleString('pt-BR')} filmes/séries VOD ignorados`
+          );
+        }
+        if (parsed.truncated) {
+          noticeParts.push(
+            `limitado a ${parsed.channels.length.toLocaleString('pt-BR')} canais para proteger a memória`
+          );
+        }
+
         const meta: IptvPlaylistMeta = {
           name: file.name || 'Arquivo M3U Local',
           sourceType: 'file',
           channelCount: parsed.channels.length,
           updatedAt: Date.now(),
         };
-        return await applyParsedPlaylist(parsed.channels, meta);
+        return await applyParsedPlaylist(
+          parsed.channels,
+          meta,
+          noticeParts.length > 0 ? noticeParts.join(' · ') : null
+        );
       } catch (err) {
+        if (controller.signal.aborted) return false;
         setListError(
           err instanceof Error
             ? err.message
@@ -266,10 +450,14 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         );
         return false;
       } finally {
+        if (loadAbortRef.current === controller) {
+          loadAbortRef.current = null;
+        }
         setIsLoadingList(false);
+        setLoadProgressText(null);
       }
     },
-    [applyParsedPlaylist]
+    [applyParsedPlaylist, liveOnlyMode]
   );
 
   const handleRefreshUrlPlaylist = useCallback(async () => {
@@ -279,12 +467,14 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
   }, [handleLoadFromUrl, playlistMeta]);
 
   const handleClearPlaylist = useCallback(async () => {
+    loadAbortRef.current?.abort();
     await clearStoredIptvPlaylist();
     setPlaylistMeta(null);
     setChannels([]);
     setCurrentChannel(null);
     setSelectedGroup('ALL');
     setSearchQuery('');
+    setListNotice(null);
     setListError(null);
     setListErrorNeedsWorker(false);
   }, []);
@@ -312,15 +502,20 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         selectedGroup={selectedGroup}
         searchQuery={searchQuery}
         currentChannel={currentChannel}
+        liveOnlyMode={liveOnlyMode}
         isLoadingList={isLoadingList}
+        loadProgressText={loadProgressText}
+        listNotice={listNotice}
         listError={listError}
         listErrorNeedsWorker={listErrorNeedsWorker}
         defaultUrlInput={defaultUrlInput}
+        onToggleLiveOnlyMode={setLiveOnlyMode}
         onSelectGroup={setSelectedGroup}
         onSearchChange={setSearchQuery}
         onSelectChannel={handleSelectChannel}
         onLoadFromUrl={handleLoadFromUrl}
         onLoadFromFile={handleLoadFromFile}
+        onCancelLoad={handleCancelLoad}
         onRefreshUrlPlaylist={handleRefreshUrlPlaylist}
         onClearPlaylist={handleClearPlaylist}
         onOpenWorkerModal={() => setShowWorkerModal(true)}

@@ -9,6 +9,7 @@ import socket
 import ssl
 import sys
 import time
+import zlib
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
@@ -27,6 +28,8 @@ HOST = os.environ.get("HOST", "127.0.0.1")
 CHUNK_SIZE = 65536  # 64 KB por ciclo (zero buffer em RAM)
 IPTV_CHUNK_SIZE = 32768  # 32 KB para baixa latência em streams IPTV ao vivo
 IPTV_MAX_REDIRECTS = 5
+IPTV_DEFAULT_TIMEOUT = 45
+IPTV_MAX_TIMEOUT = 180
 DEFAULT_IPTV_USER_AGENT = "VLC/3.0.20 LibVLC/3.0.20"
 PROXY_TTL_SECONDS = int(os.environ.get("PROXY_TTL_SECONDS", "21600"))  # 6 horas
 TOKEN_FILE = os.environ.get("WORKER_TOKEN_FILE", "/opt/etc/tesla-worker/.token")
@@ -211,11 +214,30 @@ class SafeIptvRedirectHandler(HTTPRedirectHandler):
 
         new_req = super().redirect_request(req, fp, code, msg, headers, resolved_url)
         if new_req is not None:
-            for header_name in ("User-Agent", "Referer", "Range"):
+            for header_name in ("User-Agent", "Referer", "Range", "Accept-Encoding"):
                 val = req.get_header(header_name)
                 if val and not new_req.has_header(header_name):
                     new_req.add_header(header_name, val)
         return new_req
+
+
+VOD_PATH_RE = re.compile(r"/(?:movie|movies|series|vod)/", re.IGNORECASE)
+VOD_EXT_RE = re.compile(r"\.(?:mkv|mp4|avi|mov|m4v|wmv|flv|webm)(?:$|[?|])", re.IGNORECASE)
+
+
+def is_iptv_vod_url(raw_line):
+    url_part = raw_line.split("|", 1)[0].strip()
+    if not url_part:
+        return False
+    return bool(VOD_PATH_RE.search(url_part) or VOD_EXT_RE.search(url_part))
+
+
+def parse_iptv_timeout(raw_val):
+    try:
+        val = int(raw_val)
+        return max(10, min(val, IPTV_MAX_TIMEOUT))
+    except (TypeError, ValueError):
+        return IPTV_DEFAULT_TIMEOUT
 
 
 class ResolveError(Exception):
@@ -502,7 +524,7 @@ class TeslaWorkerHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
         self.send_header(
             "Access-Control-Allow-Headers",
-            "Range, Content-Type, Authorization, X-IPTV-User-Agent, X-IPTV-Referer",
+            "Range, Content-Type, Authorization, X-IPTV-User-Agent, X-IPTV-Referer, X-IPTV-Accept-Gzip",
         )
         self.send_header("Access-Control-Max-Age", "86400")
         self.send_header("Content-Length", "0")
@@ -529,6 +551,7 @@ class TeslaWorkerHandler(BaseHTTPRequestHandler):
                     "engine": "innertube-visionos-v2",
                     "auth": "required",
                     "iptvProxy": True,
+                    "iptvLiveFilter": True,
                     "message": "Tesla Player Python Stream Gateway is active",
                     "timestamp": ts,
                 },
@@ -586,7 +609,20 @@ class TeslaWorkerHandler(BaseHTTPRequestHandler):
                 self.headers.get("X-IPTV-Referer") or (query.get("ref") or [""])[0],
                 max_len=512,
             )
-            self.proxy_iptv_upstream(target_url, user_agent=custom_ua, referer=custom_ref)
+            req_timeout = parse_iptv_timeout((query.get("timeout") or [None])[0])
+            filter_mode = ((query.get("filter") or [""])[0]).strip().lower()
+            accept_gzip = (
+                self.headers.get("X-IPTV-Accept-Gzip") == "1"
+                or filter_mode == "live"
+            )
+            self.proxy_iptv_upstream(
+                target_url,
+                user_agent=custom_ua,
+                referer=custom_ref,
+                timeout_sec=req_timeout,
+                accept_gzip=accept_gzip,
+                filter_live=(filter_mode == "live"),
+            )
             return
 
         # /info and /stream always require Bearer auth
@@ -638,7 +674,116 @@ class TeslaWorkerHandler(BaseHTTPRequestHandler):
 
         self.send_json(404, {"error": "Not Found"})
 
-    def proxy_iptv_upstream(self, target_url, user_agent="", referer=""):
+    def _write_chunked(self, data):
+        if not data:
+            return
+        self.wfile.write(f"{len(data):x}\r\n".encode("ascii"))
+        self.wfile.write(data)
+        self.wfile.write(b"\r\n")
+        self.wfile.flush()
+
+    def _stream_filtered_live_m3u(self, upstream_res, content_encoding):
+        """Filtra listas M3U gigantes linha-a-linha (zero RAM) descartando VOD (/movie/, /series/, .mkv/.mp4)."""
+        is_gzip = "gzip" in (content_encoding or "").lower()
+        decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS) if is_gzip else None
+        read_fn = getattr(upstream_res, "read1", None) or upstream_res.read
+
+        line_buf = bytearray()
+        pending_meta = []
+        out_buf = bytearray()
+        passthrough_hls = False
+        header_checked = False
+
+        def emit_bytes(b):
+            out_buf.extend(b)
+            if len(out_buf) >= 16384:
+                self._write_chunked(bytes(out_buf))
+                out_buf.clear()
+
+        def process_line(raw_line_bytes):
+            nonlocal passthrough_hls, header_checked
+            text_line = raw_line_bytes.decode("utf-8", errors="replace").strip()
+            if not text_line:
+                return
+            if not header_checked:
+                upper_head = text_line.upper()
+                if (
+                    upper_head.startswith("#EXT-X-TARGETDURATION:")
+                    or upper_head.startswith("#EXT-X-STREAM-INF:")
+                    or upper_head.startswith("#EXT-X-MEDIA-SEQUENCE:")
+                ):
+                    passthrough_hls = True
+                    header_checked = True
+                    for m in pending_meta:
+                        emit_bytes(m)
+                    pending_meta.clear()
+                    emit_bytes((text_line + "\n").encode("utf-8"))
+                    return
+                if not text_line.startswith("#"):
+                    header_checked = True
+
+            if passthrough_hls:
+                emit_bytes((text_line + "\n").encode("utf-8"))
+                return
+
+            if text_line.startswith("#"):
+                upper = text_line.upper()
+                if upper.startswith("#EXTM3U"):
+                    emit_bytes((text_line + "\n").encode("utf-8"))
+                elif (
+                    upper.startswith("#EXTINF:")
+                    or upper.startswith("#EXTGRP:")
+                    or upper.startswith("#EXTVLCOPT:")
+                ):
+                    pending_meta.append((text_line + "\n").encode("utf-8"))
+                return
+
+            # Linha de URL de canal
+            if not is_iptv_vod_url(text_line):
+                for m in pending_meta:
+                    emit_bytes(m)
+                emit_bytes((text_line + "\n").encode("utf-8"))
+            pending_meta.clear()
+
+        while True:
+            raw_chunk = read_fn(CHUNK_SIZE)
+            if not raw_chunk:
+                break
+            decoded = decompressor.decompress(raw_chunk) if decompressor else raw_chunk
+            if not decoded:
+                continue
+            line_buf.extend(decoded)
+            start = 0
+            while True:
+                nl = line_buf.find(b"\n", start)
+                if nl < 0:
+                    break
+                process_line(bytes(line_buf[start:nl]))
+                start = nl + 1
+            if start > 0:
+                del line_buf[:start]
+
+        if decompressor:
+            tail = decompressor.flush()
+            if tail:
+                line_buf.extend(tail)
+        if line_buf:
+            process_line(bytes(line_buf))
+        if out_buf:
+            self._write_chunked(bytes(out_buf))
+            out_buf.clear()
+        self.wfile.write(b"0\r\n\r\n")
+        self.wfile.flush()
+
+    def proxy_iptv_upstream(
+        self,
+        target_url,
+        user_agent="",
+        referer="",
+        timeout_sec=IPTV_DEFAULT_TIMEOUT,
+        accept_gzip=False,
+        filter_live=False,
+    ):
         req_headers = {
             "User-Agent": user_agent or DEFAULT_IPTV_USER_AGENT,
             "Accept": "*/*",
@@ -648,6 +793,8 @@ class TeslaWorkerHandler(BaseHTTPRequestHandler):
         range_header = self.headers.get("Range")
         if range_header:
             req_headers["Range"] = range_header
+        elif accept_gzip:
+            req_headers["Accept-Encoding"] = "gzip"
 
         upstream_req = Request(target_url, headers=req_headers, method="GET")
         opener = build_opener(
@@ -657,7 +804,7 @@ class TeslaWorkerHandler(BaseHTTPRequestHandler):
         )
 
         try:
-            upstream_res = opener.open(upstream_req, timeout=15)
+            upstream_res = opener.open(upstream_req, timeout=timeout_sec)
         except HTTPError as err:
             if err.code == 403 and "Forbidden redirect target" in str(err.reason):
                 self.send_json(
@@ -689,6 +836,9 @@ class TeslaWorkerHandler(BaseHTTPRequestHandler):
             except Exception:
                 final_url = target_url
 
+            upstream_encoding = upstream_res.headers.get("Content-Encoding", "")
+            do_live_filter = filter_live and status == 200 and self.command != "HEAD"
+
             self.send_response(status)
 
             hop_by_hop = {
@@ -707,6 +857,10 @@ class TeslaWorkerHandler(BaseHTTPRequestHandler):
                 "cache-control",
                 "x-final-url",
             }
+            if do_live_filter:
+                hop_by_hop.add("content-length")
+                hop_by_hop.add("content-encoding")
+
             has_content_length = False
             for k, v in upstream_res.headers.items():
                 lower_k = k.lower()
@@ -715,7 +869,7 @@ class TeslaWorkerHandler(BaseHTTPRequestHandler):
                         has_content_length = True
                     self.send_header(k, v)
 
-            use_chunked = (not has_content_length) and (self.command != "HEAD")
+            use_chunked = do_live_filter or ((not has_content_length) and (self.command != "HEAD"))
             if use_chunked:
                 self.send_header("Transfer-Encoding", "chunked")
 
@@ -723,7 +877,7 @@ class TeslaWorkerHandler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
             self.send_header(
                 "Access-Control-Allow-Headers",
-                "Range, Content-Type, Authorization, X-IPTV-User-Agent, X-IPTV-Referer",
+                "Range, Content-Type, Authorization, X-IPTV-User-Agent, X-IPTV-Referer, X-IPTV-Accept-Gzip",
             )
             self.send_header(
                 "Access-Control-Expose-Headers",
@@ -737,18 +891,20 @@ class TeslaWorkerHandler(BaseHTTPRequestHandler):
             if self.command == "HEAD":
                 return
 
+            if do_live_filter:
+                self._stream_filtered_live_m3u(upstream_res, upstream_encoding)
+                return
+
             read_fn = getattr(upstream_res, "read1", None) or upstream_res.read
             while True:
                 chunk = read_fn(IPTV_CHUNK_SIZE)
                 if not chunk:
                     break
                 if use_chunked:
-                    self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii"))
-                    self.wfile.write(chunk)
-                    self.wfile.write(b"\r\n")
+                    self._write_chunked(chunk)
                 else:
                     self.wfile.write(chunk)
-                self.wfile.flush()
+                    self.wfile.flush()
 
             if use_chunked:
                 self.wfile.write(b"0\r\n\r\n")
