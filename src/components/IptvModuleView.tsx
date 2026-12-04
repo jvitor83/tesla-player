@@ -10,7 +10,7 @@ import { Cloud, KeyRound, Copy, Check } from 'lucide-react';
 import type { IptvChannel, IptvPlaylistMeta } from '../types/tesla';
 import { parseM3uPlaylist, parseM3uStream } from '../services/iptv/m3uParser';
 import {
-  fetchXtreamLiveChannels,
+  fetchXtreamChannels,
   parseXtreamGetUrl,
 } from '../services/iptv/xtreamLoader';
 import {
@@ -293,29 +293,41 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
       setListErrorNeedsWorker(false);
 
       try {
-        // 1. Fast path for huge Xtream Codes `get.php` playlists (avoids downloading 400 MB of VOD!)
-        const xtreamCreds = liveOnlyMode ? parseXtreamGetUrl(cleaned) : null;
+        // 1. Fast path for Xtream Codes `get.php` playlists (uses player_api.php so huge servers never crash with HTTP 500)
+        const xtreamCreds = parseXtreamGetUrl(cleaned);
         if (xtreamCreds) {
           try {
-            const xtreamChannels = await fetchXtreamLiveChannels(xtreamCreds, {
+            const includeVod = !liveOnlyMode;
+            const xtreamResult = await fetchXtreamChannels(xtreamCreds, {
+              includeVod,
               signal: controller.signal,
               onStatus: (msg) => setLoadProgressText(msg),
             });
             if (controller.signal.aborted) return false;
-            if (xtreamChannels && xtreamChannels.length > 0) {
+            if (xtreamResult && xtreamResult.channels.length > 0) {
+              const hasVod = xtreamResult.vodCount > 0;
               const meta: IptvPlaylistMeta = {
-                name: `${xtreamCreds.hostLabel} (TV ao Vivo)`,
+                name: hasVod
+                  ? `${xtreamCreds.hostLabel} (TV + Filmes VOD)`
+                  : `${xtreamCreds.hostLabel} (TV ao Vivo)`,
                 sourceType: 'url',
                 sourceUrl: cleaned,
-                channelCount: xtreamChannels.length,
+                channelCount: xtreamResult.channels.length,
                 updatedAt: Date.now(),
               };
+              const notice = hasVod
+                ? `Modo rápido Xtream: ${xtreamResult.liveCount.toLocaleString(
+                    'pt-BR'
+                  )} canais ao vivo + ${xtreamResult.vodCount.toLocaleString(
+                    'pt-BR'
+                  )} filmes VOD carregados via player_api.php.`
+                : `Modo rápido Xtream: ${xtreamResult.liveCount.toLocaleString(
+                    'pt-BR'
+                  )} canais ao vivo carregados via player_api.php.`;
               return await applyParsedPlaylist(
-                xtreamChannels,
+                xtreamResult.channels,
                 meta,
-                `Modo rápido Xtream: ${xtreamChannels.length.toLocaleString(
-                  'pt-BR'
-                )} canais ao vivo carregados via player_api.php (evitando baixar VOD).`
+                notice
               );
             }
           } catch (xtErr) {

@@ -171,7 +171,9 @@ export async function iptvFetch(
     );
   }
 
-  const runWorkerFetch = async (): Promise<IptvFetchResult> => {
+  const runWorkerFetch = async (
+    allowGzip = Boolean(options.acceptGzip)
+  ): Promise<IptvFetchResult> => {
     if (!workerUrl) {
       throw new IptvTransportError(
         'O servidor IPTV bloqueou o acesso direto (CORS). Configure o Stream Worker para reproduzir este canal.',
@@ -193,7 +195,7 @@ export async function iptvFetch(
     if (options.referrer) {
       headers['X-IPTV-Referer'] = options.referrer;
     }
-    if (options.acceptGzip) {
+    if (allowGzip) {
       headers['X-IPTV-Accept-Gzip'] = '1';
     }
 
@@ -228,21 +230,30 @@ export async function iptvFetch(
       );
     }
 
+    // Some IPTV PHP panels fail with HTTP 500/406 when Accept-Encoding: gzip is sent on huge files
+    if (allowGzip && (res.status === 500 || res.status === 406)) {
+      return runWorkerFetch(false);
+    }
+
     if (!res.ok) {
-      let details = `HTTP ${res.status}`;
+      let workerDetails = '';
       try {
         const errJson = (await res.clone().json()) as {
           details?: string;
           error?: string;
         };
         if (errJson.details || errJson.error) {
-          details = `${errJson.error || details}: ${errJson.details || ''}`.trim();
+          workerDetails = `${errJson.error || ''}${
+            errJson.error && errJson.details ? ': ' : ''
+          }${errJson.details || ''}`.trim();
         }
       } catch {
-        // non-JSON upstream error
+        // non-JSON body means the HTTP error came directly from the upstream IPTV server
       }
       throw new IptvTransportError(
-        `Erro no proxy IPTV (${details}).`,
+        workerDetails
+          ? `Erro no proxy IPTV (${workerDetails}).`
+          : `O servidor IPTV retornou HTTP ${res.status} (o painel pode ter falhado ao gerar uma lista muito grande).`,
         { statusCode: res.status }
       );
     }

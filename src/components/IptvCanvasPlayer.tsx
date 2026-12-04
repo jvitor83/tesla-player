@@ -792,6 +792,20 @@ export const IptvCanvasPlayer = forwardRef<
               return;
             }
 
+            if (
+              (firstChunk.byteLength >= 4 &&
+                firstChunk[0] === 0x1a &&
+                firstChunk[1] === 0x45 &&
+                firstChunk[2] === 0xdf &&
+                firstChunk[3] === 0xa3) ||
+              lowerFinalUrl.includes('.mkv') ||
+              contentType.includes('matroska')
+            ) {
+              throw new Error(
+                'Contêiner MKV não é suportado no player Canvas sem transcodificação. Escolha um filme em MP4 ou canal ao vivo TS/HLS.'
+              );
+            }
+
             if (!looksLikeTsBytes(firstChunk) && !contentType.includes('mp2t')) {
               const preview = new TextDecoder().decode(
                 firstChunk.subarray(0, 120)
