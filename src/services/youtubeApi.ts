@@ -169,7 +169,7 @@ export async function fetchUserPlaylists(accessToken: string): Promise<YouTubePl
   const url = new URL(`${YOUTUBE_API_BASE}/playlists`);
   url.searchParams.set('part', 'snippet,contentDetails');
   url.searchParams.set('mine', 'true');
-  url.searchParams.set('maxResults', '25');
+  url.searchParams.set('maxResults', '50');
 
   const res = await fetch(url.toString(), {
     headers: {
@@ -189,6 +189,7 @@ export async function fetchUserPlaylists(accessToken: string): Promise<YouTubePl
         title?: string;
         description?: string;
         channelTitle?: string;
+        publishedAt?: string;
         thumbnails?: RawThumbnailMap;
       };
       contentDetails?: {
@@ -197,14 +198,23 @@ export async function fetchUserPlaylists(accessToken: string): Promise<YouTubePl
     }>;
   };
 
-  return (data.items || []).map((item) => ({
-    id: item.id,
-    title: item.snippet?.title || 'Playlist sem título',
-    description: item.snippet?.description || 'Playlist sincronizada via YouTube Data API v3',
-    thumbnail: pickBestThumbnail(item.snippet?.thumbnails),
-    itemCount: item.contentDetails?.itemCount ?? 0,
-    channelTitle: item.snippet?.channelTitle || 'Minha Biblioteca',
-  }));
+  return (data.items || []).map((item) => {
+    const publishedMs = item.snippet?.publishedAt
+      ? Date.parse(item.snippet.publishedAt)
+      : NaN;
+    return {
+      id: item.id,
+      title: item.snippet?.title || 'Playlist sem título',
+      description:
+        item.snippet?.description ||
+        'Playlist sincronizada via YouTube Data API v3',
+      thumbnail: pickBestThumbnail(item.snippet?.thumbnails),
+      itemCount: item.contentDetails?.itemCount ?? 0,
+      channelTitle: item.snippet?.channelTitle || 'Minha Biblioteca',
+      publishedAt: item.snippet?.publishedAt,
+      lastModifiedAt: Number.isNaN(publishedMs) ? 0 : publishedMs,
+    };
+  });
 }
 
 /**
@@ -262,6 +272,9 @@ export async function fetchPlaylistItems(
       if (!videoId || title === 'Private video' || title === 'Deleted video') {
         return null;
       }
+      const addedMs = item.snippet?.publishedAt
+        ? Date.parse(item.snippet.publishedAt)
+        : NaN;
       return {
         id: videoId,
         title,
@@ -273,10 +286,105 @@ export async function fetchPlaylistItems(
         publishedAt: formatShortDate(
           item.contentDetails?.videoPublishedAt || item.snippet?.publishedAt
         ),
+        addedToPlaylistAt: Number.isNaN(addedMs) ? undefined : addedMs,
         description: item.snippet?.description || '',
       } as YouTubeVideo;
     })
     .filter((v): v is YouTubeVideo => v !== null);
+}
+
+/**
+ * Computes the most recent modification timestamp (epoch ms) for a playlist,
+ * using the latest item addition (`playlistItems.snippet.publishedAt`) or
+ * falling back to the playlist creation date (`playlists.snippet.publishedAt`).
+ */
+export function getPlaylistLastModifiedAt(
+  playlist: Pick<YouTubePlaylist, 'publishedAt' | 'lastModifiedAt' | 'items'>,
+  items?: YouTubeVideo[]
+): number {
+  let latest =
+    typeof playlist.lastModifiedAt === 'number' &&
+    Number.isFinite(playlist.lastModifiedAt)
+      ? playlist.lastModifiedAt
+      : 0;
+
+  if (playlist.publishedAt) {
+    const createdMs = Date.parse(playlist.publishedAt);
+    if (!Number.isNaN(createdMs) && createdMs > latest) {
+      latest = createdMs;
+    }
+  }
+
+  const list = items ?? playlist.items ?? [];
+  for (const video of list) {
+    if (
+      typeof video.addedToPlaylistAt === 'number' &&
+      Number.isFinite(video.addedToPlaylistAt) &&
+      video.addedToPlaylistAt > latest
+    ) {
+      latest = video.addedToPlaylistAt;
+    }
+  }
+
+  return latest;
+}
+
+export function sortPlaylistsByRecentlyModified(
+  playlists: YouTubePlaylist[]
+): YouTubePlaylist[] {
+  return [...playlists].sort(
+    (a, b) => getPlaylistLastModifiedAt(b) - getPlaylistLastModifiedAt(a)
+  );
+}
+
+/**
+ * Fetches the first page (up to 50 items, without pagination) of each user playlist
+ * in parallel batches, computes `lastModifiedAt`, and returns playlists ordered from
+ * most recently modified to oldest.
+ */
+export async function hydrateAndSortPlaylistsByRecent(
+  playlists: YouTubePlaylist[],
+  accessToken: string,
+  concurrency = 6
+): Promise<YouTubePlaylist[]> {
+  if (playlists.length === 0) return [];
+
+  const hydrated: YouTubePlaylist[] = playlists.map((pl) => ({ ...pl }));
+  let cursor = 0;
+
+  const worker = async () => {
+    while (cursor < hydrated.length) {
+      const idx = cursor++;
+      const pl = hydrated[idx];
+      if (!pl || pl.itemCount === 0) {
+        if (pl) {
+          hydrated[idx] = {
+            ...pl,
+            lastModifiedAt: getPlaylistLastModifiedAt(pl),
+          };
+        }
+        continue;
+      }
+      try {
+        const items = await fetchPlaylistItems(pl.id, accessToken);
+        hydrated[idx] = {
+          ...pl,
+          items,
+          lastModifiedAt: getPlaylistLastModifiedAt(pl, items),
+        };
+      } catch {
+        hydrated[idx] = {
+          ...pl,
+          lastModifiedAt: getPlaylistLastModifiedAt(pl),
+        };
+      }
+    }
+  };
+
+  const workerCount = Math.min(concurrency, hydrated.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+  return sortPlaylistsByRecentlyModified(hydrated);
 }
 
 /**

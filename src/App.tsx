@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import type {
   ModuleId,
   YoutubeTabId,
+  RepeatMode,
   YouTubeVideo,
   YouTubePlaylist,
   YouTubeSubscription,
@@ -21,6 +22,8 @@ import {
   fetchGoogleUserProfile,
   fetchUserPlaylists,
   fetchPlaylistItems,
+  getPlaylistLastModifiedAt,
+  hydrateAndSortPlaylistsByRecent,
   fetchLikedVideos,
   fetchUserSubscriptions,
   fetchSubscriptionFeed,
@@ -414,6 +417,7 @@ export function App() {
     initialResume?.currentTimeSec ?? 0
   );
   const [resumeKey, setResumeKey] = useState<number>(0);
+  const [repeatMode, setRepeatMode] = useState<RepeatMode>('off');
 
   // Refs for per-account playback resume persistence
   const hasRestoredResumeRef = useRef<boolean>(Boolean(initialResume));
@@ -607,7 +611,8 @@ export function App() {
     (
       video: YouTubeVideo,
       customQueue?: YouTubeVideo[],
-      playlistTitle?: string
+      playlistTitle?: string,
+      options?: { repeatMode?: RepeatMode }
     ) => {
       const nextQueue =
         customQueue && customQueue.length > 0 ? customQueue : queue;
@@ -631,6 +636,9 @@ export function App() {
       }
       if (playlistTitle) {
         setActivePlaylistTitle(playlistTitle);
+      }
+      if (options?.repeatMode) {
+        setRepeatMode(options.repeatMode);
       }
 
       hasRestoredResumeRef.current = true;
@@ -683,72 +691,82 @@ export function App() {
     [activePlaylistTitle, persistResumeSnapshot, pushToWatchHistory, queue]
   );
 
+  // Advance playback to a specific index in the current queue
+  const advanceToQueueIndex = useCallback(
+    (targetIdx: number) => {
+      const targetVid = queue[targetIdx];
+      if (!targetVid) return;
+      setResumeStartSeconds(0);
+      setCurrentQueueIndex(targetIdx);
+      setCurrentVideo(targetVid);
+      if (targetVid.id === currentVideo.id) {
+        setResumeKey((k) => k + 1);
+      }
+      pushToWatchHistory(targetVid);
+
+      hasRestoredResumeRef.current = true;
+      latestPlaybackRef.current = {
+        video: targetVid,
+        queue,
+        queueIndex: targetIdx,
+        playlistTitle: activePlaylistTitle,
+        currentTimeSec: 0,
+        durationSec: 0,
+        dirty: true,
+      };
+      persistResumeSnapshot(
+        activeProfileRef.current,
+        latestPlaybackRef.current
+      );
+    },
+    [
+      activePlaylistTitle,
+      currentVideo.id,
+      persistResumeSnapshot,
+      pushToWatchHistory,
+      queue,
+    ]
+  );
+
+  // Cycle repeat mode: off -> queue -> track -> off
+  const handleCycleRepeatMode = useCallback(() => {
+    setRepeatMode((prev) =>
+      prev === 'off' ? 'queue' : prev === 'queue' ? 'track' : 'off'
+    );
+  }, []);
+
   // Next / Prev in Continuous Playlist Queue
   const handleNextVideo = useCallback(() => {
     if (queue.length === 0) return;
     const nextIdx = (currentQueueIndex + 1) % queue.length;
-    const nextVid = queue[nextIdx];
-    if (nextVid) {
-      setResumeStartSeconds(0);
-      setCurrentQueueIndex(nextIdx);
-      setCurrentVideo(nextVid);
-      pushToWatchHistory(nextVid);
-
-      hasRestoredResumeRef.current = true;
-      latestPlaybackRef.current = {
-        video: nextVid,
-        queue,
-        queueIndex: nextIdx,
-        playlistTitle: activePlaylistTitle,
-        currentTimeSec: 0,
-        durationSec: 0,
-        dirty: true,
-      };
-      persistResumeSnapshot(
-        activeProfileRef.current,
-        latestPlaybackRef.current
-      );
-    }
-  }, [
-    activePlaylistTitle,
-    currentQueueIndex,
-    persistResumeSnapshot,
-    pushToWatchHistory,
-    queue,
-  ]);
+    advanceToQueueIndex(nextIdx);
+  }, [advanceToQueueIndex, currentQueueIndex, queue.length]);
 
   const handlePrevVideo = useCallback(() => {
     if (queue.length === 0) return;
     const prevIdx = (currentQueueIndex - 1 + queue.length) % queue.length;
-    const prevVid = queue[prevIdx];
-    if (prevVid) {
-      setResumeStartSeconds(0);
-      setCurrentQueueIndex(prevIdx);
-      setCurrentVideo(prevVid);
-      pushToWatchHistory(prevVid);
+    advanceToQueueIndex(prevIdx);
+  }, [advanceToQueueIndex, currentQueueIndex, queue.length]);
 
-      hasRestoredResumeRef.current = true;
-      latestPlaybackRef.current = {
-        video: prevVid,
-        queue,
-        queueIndex: prevIdx,
-        playlistTitle: activePlaylistTitle,
-        currentTimeSec: 0,
-        durationSec: 0,
-        dirty: true,
-      };
-      persistResumeSnapshot(
-        activeProfileRef.current,
-        latestPlaybackRef.current
-      );
+  // End-of-video behavior according to active repeatMode
+  const handleVideoEnded = useCallback(() => {
+    if (queue.length === 0) return;
+    if (repeatMode === 'track') {
+      setResumeStartSeconds(0);
+      setResumeKey((k) => k + 1);
+      return;
     }
-  }, [
-    activePlaylistTitle,
-    currentQueueIndex,
-    persistResumeSnapshot,
-    pushToWatchHistory,
-    queue,
-  ]);
+    if (repeatMode === 'queue') {
+      const nextIdx = (currentQueueIndex + 1) % queue.length;
+      advanceToQueueIndex(nextIdx);
+      return;
+    }
+    // repeatMode === 'off': advance through the queue and stop after the last item
+    const nextIdx = currentQueueIndex + 1;
+    if (nextIdx < queue.length) {
+      advanceToQueueIndex(nextIdx);
+    }
+  }, [advanceToQueueIndex, currentQueueIndex, queue.length, repeatMode]);
 
   // Toggle Like in Library
   const handleToggleLike = useCallback((video: YouTubeVideo) => {
@@ -817,22 +835,14 @@ export function App() {
           userPlaylists.status === 'fulfilled' &&
           userPlaylists.value.length > 0
         ) {
-          let activePl = userPlaylists.value[0];
-          for (const pl of userPlaylists.value.slice(0, 4)) {
-            try {
-              const items = await fetchPlaylistItems(pl.id, accessToken);
-              pl.items = items;
-              if (
-                items.length > 0 &&
-                (!activePl.items || activePl.items.length === 0)
-              ) {
-                activePl = pl;
-              }
-            } catch {
-              // ignore individual playlist error
-            }
-          }
-          setPlaylists([...userPlaylists.value, ...DEFAULT_PLAYLISTS]);
+          const sortedUserPlaylists = await hydrateAndSortPlaylistsByRecent(
+            userPlaylists.value,
+            accessToken
+          );
+          const activePl =
+            sortedUserPlaylists.find((pl) => pl.items && pl.items.length > 0) ||
+            sortedUserPlaylists[0];
+          setPlaylists([...sortedUserPlaylists, ...DEFAULT_PLAYLISTS]);
           setSelectedPlaylist(activePl);
           if (activePl.items && activePl.items.length > 0) {
             fallbackHomeVideos = activePl.items;
@@ -1389,9 +1399,12 @@ export function App() {
   // Select Playlist & load playlistItems.list if needed
   const handleSelectPlaylist = useCallback(
     async (playlist: YouTubePlaylist) => {
+      setRepeatMode('queue');
       if (playlist.items && playlist.items.length > 0) {
         setSelectedPlaylist(playlist);
-        handleSelectVideo(playlist.items[0], playlist.items, playlist.title);
+        handleSelectVideo(playlist.items[0], playlist.items, playlist.title, {
+          repeatMode: 'queue',
+        });
         return;
       }
 
@@ -1409,6 +1422,7 @@ export function App() {
           ...playlist,
           items,
           itemCount: items.length || playlist.itemCount,
+          lastModifiedAt: getPlaylistLastModifiedAt(playlist, items),
         };
         setPlaylists((prev) =>
           prev.map((p) => (p.id === playlist.id ? hydrated : p))
@@ -1418,7 +1432,8 @@ export function App() {
           handleSelectVideo(
             hydrated.items[0],
             hydrated.items,
-            hydrated.title
+            hydrated.title,
+            { repeatMode: 'queue' }
           );
         }
         setApiStatusBanner(null);
@@ -1474,11 +1489,14 @@ export function App() {
           thumbnail: items[0].thumbnail,
           itemCount: items.length,
           channelTitle: items[0].channelTitle,
+          lastModifiedAt: getPlaylistLastModifiedAt({}, items),
           items,
         };
         setPlaylists((prev) => [customPl, ...prev]);
         setSelectedPlaylist(customPl);
-        handleSelectVideo(items[0], items, customPl.title);
+        handleSelectVideo(items[0], items, customPl.title, {
+          repeatMode: 'queue',
+        });
         setApiStatusBanner(null);
       } catch (err) {
         setApiStatusBanner(
@@ -1722,6 +1740,7 @@ export function App() {
               resumeKey={resumeKey}
               isViewportMaximized={isViewportMaximized}
               isLiked={isCurrentVideoLiked}
+              repeatMode={repeatMode}
               onToggleViewportMaximize={() =>
                 setIsViewportMaximized((prev) => !prev)
               }
@@ -1729,6 +1748,8 @@ export function App() {
               onSelectQueueVideo={handleSelectQueueVideo}
               onNextVideo={handleNextVideo}
               onPrevVideo={handlePrevVideo}
+              onVideoEnded={handleVideoEnded}
+              onCycleRepeatMode={handleCycleRepeatMode}
               onToggleLike={handleToggleLike}
               onPlaybackProgress={handlePlaybackProgress}
             />

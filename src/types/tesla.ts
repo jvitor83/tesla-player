@@ -2,6 +2,8 @@ export type ModuleId = 'youtube' | 'iptv' | 'more_soon' | 'roadmap';
 
 export type YoutubeTabId = 'home' | 'playlists' | 'library' | 'subscriptions';
 
+export type RepeatMode = 'off' | 'track' | 'queue';
+
 export interface YouTubeVideo {
   id: string;
   title: string;
@@ -9,6 +11,7 @@ export interface YouTubeVideo {
   channelId?: string;
   thumbnail: string;
   publishedAt: string;
+  addedToPlaylistAt?: number;
   duration?: string;
   viewCount?: string;
   description?: string;
@@ -21,6 +24,8 @@ export interface YouTubePlaylist {
   thumbnail: string;
   itemCount: number;
   channelTitle: string;
+  publishedAt?: string;
+  lastModifiedAt?: number;
   items?: YouTubeVideo[];
 }
 

@@ -19,6 +19,7 @@ import { activateWebAudioKeepAlive } from '../utils/driveVideoGuard';
 
 const AV_SYNC_WATCHDOG_MS = 3_000;
 const AV_MAX_DRIFT_SEC = 0.35;
+const LOAD_RETRY_DELAY_MS = 1_000;
 
 export interface CanvasPlayerHandle {
   togglePlay: () => void;
@@ -34,7 +35,7 @@ interface LocalModeCanvasPlayerProps {
   resumeKey?: number;
   isPlaying: boolean;
   isMuted: boolean;
-  autoContinuousPlay: boolean;
+  loopCurrentVideo: boolean;
   onPlayStateChange: (playing: boolean) => void;
   onMuteStateChange: (muted: boolean) => void;
   onTimeUpdate?: (currentTimeSec: number, durationSec: number) => void;
@@ -90,7 +91,7 @@ export const LocalModeCanvasPlayer = forwardRef<
       resumeKey = 0,
       isPlaying,
       isMuted,
-      autoContinuousPlay,
+      loopCurrentVideo,
       onPlayStateChange,
       onMuteStateChange,
       onTimeUpdate,
@@ -125,16 +126,27 @@ export const LocalModeCanvasPlayer = forwardRef<
     const lastEmittedDurRef = useRef<number>(-1);
     const decodedCountRef = useRef<number>(0);
     const loadSessionIdRef = useRef<number>(0);
+    const retryTimerRef = useRef<number | null>(null);
+    const retryCountRef = useRef<number>(0);
+    const fetchAbortControllerRef = useRef<AbortController | null>(null);
 
     const [statusText, setStatusText] = useState<string>(
       'Inicializando MP4Box.js + TinyH264 WASM Web Worker...'
     );
     const [streamError, setStreamError] = useState<string | null>(null);
     const [isBufferingStream, setIsBufferingStream] = useState<boolean>(false);
+    const [retryAttempt, setRetryAttempt] = useState<number>(0);
+
+    const clearRetryTimer = useCallback(() => {
+      if (retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+    }, []);
 
     const isPlayingRef = useRef<boolean>(isPlaying);
     const isMutedRef = useRef<boolean>(isMuted);
-    const autoContinuousPlayRef = useRef<boolean>(autoContinuousPlay);
+    const loopCurrentVideoRef = useRef<boolean>(loopCurrentVideo);
     const onPlayStateChangeRef = useRef(onPlayStateChange);
     const onMuteStateChangeRef = useRef(onMuteStateChange);
     const onTimeUpdateRef = useRef(onTimeUpdate);
@@ -154,7 +166,7 @@ export const LocalModeCanvasPlayer = forwardRef<
     useEffect(() => {
       isPlayingRef.current = isPlaying;
       isMutedRef.current = isMuted;
-      autoContinuousPlayRef.current = autoContinuousPlay;
+      loopCurrentVideoRef.current = loopCurrentVideo;
       onPlayStateChangeRef.current = onPlayStateChange;
       onMuteStateChangeRef.current = onMuteStateChange;
       onTimeUpdateRef.current = onTimeUpdate;
@@ -164,7 +176,7 @@ export const LocalModeCanvasPlayer = forwardRef<
     }, [
       isPlaying,
       isMuted,
-      autoContinuousPlay,
+      loopCurrentVideo,
       onPlayStateChange,
       onMuteStateChange,
       onTimeUpdate,
@@ -496,6 +508,13 @@ export const LocalModeCanvasPlayer = forwardRef<
       activateWebAudioKeepAlive();
       audioAutoplayBlockedRef.current = false;
       userInitiatedPauseRef.current = false;
+      if (
+        isStreamCompleteRef.current &&
+        samplesRef.current.length > 0 &&
+        currentSampleIdxRef.current >= samplesRef.current.length
+      ) {
+        seekToSeconds(0);
+      }
       isPlayingRef.current = true;
       onPlayStateChangeRef.current(true);
       clockStartRef.current =
@@ -510,7 +529,7 @@ export const LocalModeCanvasPlayer = forwardRef<
           { fromUserGesture: true }
         );
       }
-    }, [attemptAudioPlaySynced]);
+    }, [attemptAudioPlaySynced, seekToSeconds]);
 
     const pauseSynchronized = useCallback(() => {
       userInitiatedPauseRef.current = true;
@@ -527,6 +546,7 @@ export const LocalModeCanvasPlayer = forwardRef<
         mp4Url: string,
         audioSourceUrl: string,
         sessionId: number,
+        abortSignal?: AbortSignal,
         maxBytes = 24 * 1024 * 1024
       ): Promise<boolean> => {
         if (sessionId !== loadSessionIdRef.current) return false;
@@ -535,7 +555,7 @@ export const LocalModeCanvasPlayer = forwardRef<
         fallbackAudioUrlRef.current = mp4Url;
         audioFailedRef.current = false;
 
-        const res = await fetch(mp4Url, { mode: 'cors' });
+        const res = await fetch(mp4Url, { mode: 'cors', signal: abortSignal });
         if (!res.ok) {
           throw new Error(`HTTP ${res.status}`);
         }
@@ -771,6 +791,9 @@ export const LocalModeCanvasPlayer = forwardRef<
           if (playbackStarted || sessionId !== loadSessionIdRef.current) return;
           if (samplesRef.current.length === 0) return;
           playbackStarted = true;
+          clearRetryTimer();
+          retryCountRef.current = 0;
+          setRetryAttempt(0);
           setStreamError(null);
 
           displaySizeRef.current = { width: trackWidth, height: trackHeight };
@@ -977,6 +1000,7 @@ export const LocalModeCanvasPlayer = forwardRef<
       },
       [
         attemptAudioPlaySynced,
+        clearRetryTimer,
         decodeSampleAtIndex,
         emitTimeUpdate,
         ensureTinyH264Worker,
@@ -1021,119 +1045,193 @@ export const LocalModeCanvasPlayer = forwardRef<
     }, [emitTimeUpdate]);
 
     // Stream the selected YouTube video (youtube.com/watch?v=VIDEO_ID) into mp4box.js + tinyh264 Web Worker
-    const startVideoSession = useCallback(async () => {
-      const sessionId = ++loadSessionIdRef.current;
-      resetActivePlayback();
-      const targetStart = Math.max(
-        0,
-        Math.floor(initialStartSecondsRef.current || 0)
-      );
-      if (targetStart > 2) {
-        pendingInitialSeekRef.current = targetStart;
-        emitTimeUpdate(targetStart, 0);
-      }
-      setIsBufferingStream(true);
-      onPlayStateChangeRef.current(true);
+    const startVideoSession = useCallback(
+      async (options?: { isRetry?: boolean; forceRefresh?: boolean }) => {
+        const isRetry = Boolean(options?.isRetry);
+        const forceRefresh = Boolean(options?.forceRefresh || isRetry);
 
-      try {
-        const cfWorkerUrl = getSavedCloudflareWorkerUrl();
+        clearRetryTimer();
+        fetchAbortControllerRef.current?.abort();
+        const abortController = new AbortController();
+        fetchAbortControllerRef.current = abortController;
 
-        // 1. If Stream Worker Gateway is configured, resolve dynamic stream for ANY videoId immediately!
-        if (cfWorkerUrl) {
-          setStatusText(
-            `Conectando stream YouTube (${videoId}) via Stream Worker Gateway...`
-          );
-          const resolved = await resolveCorsStreamsForVideo(videoId);
+        const sessionId = ++loadSessionIdRef.current;
+        if (!isRetry) {
+          retryCountRef.current = 0;
+          setRetryAttempt(0);
+        }
+        const attemptPrefix =
+          retryCountRef.current > 0
+            ? `Tentativa ${retryCountRef.current + 1}: `
+            : '';
+
+        resetActivePlayback();
+        const targetStart = Math.max(
+          0,
+          Math.floor(initialStartSecondsRef.current || 0)
+        );
+        if (targetStart > 2) {
+          pendingInitialSeekRef.current = targetStart;
+          emitTimeUpdate(targetStart, 0);
+        }
+        setIsBufferingStream(true);
+        onPlayStateChangeRef.current(true);
+
+        const scheduleLoadRetry = (
+          errorMessage: string,
+          statusMessage?: string
+        ) => {
           if (sessionId !== loadSessionIdRef.current) return;
+          const nextRetry = retryCountRef.current + 1;
+          retryCountRef.current = nextRetry;
+          setRetryAttempt(nextRetry);
+          setIsBufferingStream(false);
+          setStreamError(errorMessage);
+          setStatusText(
+            statusMessage ||
+              `${errorMessage} Tentando novamente em 1s... (tentativa ${
+                nextRetry + 1
+              })`
+          );
+          clearRetryTimer();
+          retryTimerRef.current = window.setTimeout(() => {
+            retryTimerRef.current = null;
+            if (sessionId !== loadSessionIdRef.current) return;
+            void startVideoSessionRef.current({
+              isRetry: true,
+              forceRefresh: true,
+            });
+          }, LOAD_RETRY_DELAY_MS);
+        };
 
-          if (!resolved.isFallback && resolved.mp4Url) {
+        try {
+          const cfWorkerUrl = getSavedCloudflareWorkerUrl();
+          const catalogEntry = getStreamForYouTubeVideoId(videoId);
+
+          // 1. If Stream Worker Gateway is configured, resolve dynamic stream for ANY videoId immediately!
+          if (cfWorkerUrl) {
+            setStatusText(
+              `${attemptPrefix}Conectando stream YouTube (${videoId}) via Stream Worker Gateway...`
+            );
+            const resolved = await resolveCorsStreamsForVideo(
+              videoId,
+              forceRefresh
+            );
+            if (sessionId !== loadSessionIdRef.current) return;
+
+            if (!resolved.isFallback && resolved.mp4Url) {
+              const ok = await streamAndDemuxMp4Url(
+                resolved.mp4Url,
+                resolved.audioUrl || resolved.mp4Url,
+                sessionId,
+                abortController.signal
+              );
+              if (!ok && sessionId === loadSessionIdRef.current) {
+                scheduleLoadRetry(
+                  `Não foi possível extrair átomos H.264 do stream (${videoId}) via Stream Worker.`
+                );
+              }
+              return;
+            }
+
+            if (!catalogEntry) {
+              const specific = describeStreamResolutionError(resolved);
+              scheduleLoadRetry(
+                specific ||
+                  `O Stream Worker não conseguiu resolver "${videoTitleRef.current}" (${videoId}).`,
+                specific
+                  ? `Stream indisponível para (${videoId}). Tentando novamente em 1s...`
+                  : undefined
+              );
+              return;
+            }
+          }
+
+          // 2. Check if videoId is one of the 8 pre-packaged catalog streams
+          if (catalogEntry) {
+            setStatusText(
+              `${attemptPrefix}Conectando stream YouTube "${videoTitleRef.current.slice(
+                0,
+                38
+              )}" (${videoId})...`
+            );
             const ok = await streamAndDemuxMp4Url(
-              resolved.mp4Url,
-              resolved.audioUrl || resolved.mp4Url,
-              sessionId
+              catalogEntry.mp4Url,
+              catalogEntry.mp4Url,
+              sessionId,
+              abortController.signal
             );
             if (!ok && sessionId === loadSessionIdRef.current) {
-              setIsBufferingStream(false);
-              setStreamError(
-                `Não foi possível extrair átomos H.264 do stream (${videoId}) via Stream Worker.`
+              scheduleLoadRetry(
+                `Não foi possível carregar o stream de "${videoTitleRef.current}" (${videoId}).`
               );
             }
             return;
           }
-        }
 
-        // 2. Check if videoId is one of the 8 pre-packaged catalog streams
-        const catalogEntry = getStreamForYouTubeVideoId(videoId);
-        if (catalogEntry) {
+          // 3. User selected a video from their logged-in playlist, liked videos, subscriptions, or search:
+          // NEVER play a default catalog video! Resolve the exact YouTube videoId via CORS instances.
           setStatusText(
-            `Conectando stream YouTube "${videoTitleRef.current.slice(
+            `${attemptPrefix}Resolvendo stream YouTube "${videoTitleRef.current.slice(
               0,
-              38
-            )}" (${videoId})...`
+              36
+            )}" (${videoId}) via Piped / Invidious CORS...`
           );
-          await streamAndDemuxMp4Url(
-            catalogEntry.mp4Url,
-            catalogEntry.mp4Url,
-            sessionId
-          );
-          return;
-        }
 
-        // 3. User selected a video from their logged-in playlist, liked videos, subscriptions, or search:
-        // NEVER play a default catalog video! Resolve the exact YouTube videoId via CORS instances.
-        setStatusText(
-          `Resolvendo stream YouTube "${videoTitleRef.current.slice(
-            0,
-            36
-          )}" (${videoId}) via Piped / Invidious CORS...`
-        );
-
-        const resolved = await resolveCorsStreamsForVideo(videoId);
-        if (sessionId !== loadSessionIdRef.current) return;
-
-        if (!resolved.isFallback && resolved.mp4Url) {
-          setStatusText(
-            `Conectando MP4Box.js + WASM ao stream YouTube (${videoId}) via ${resolved.instanceName}...`
+          const resolved = await resolveCorsStreamsForVideo(
+            videoId,
+            forceRefresh
           );
-          const ok = await streamAndDemuxMp4Url(
-            resolved.mp4Url,
-            resolved.audioUrl || resolved.mp4Url,
-            sessionId
-          );
-          if (!ok && sessionId === loadSessionIdRef.current) {
-            setIsBufferingStream(false);
-            setStreamError(
-              `O stream retornado para "${videoTitleRef.current}" (${videoId}) não contém átomos MP4 H.264 compatíveis.`
-            );
+          if (sessionId !== loadSessionIdRef.current) return;
+
+          if (!resolved.isFallback && resolved.mp4Url) {
             setStatusText(
-              `Falha ao demuxar MP4 (${videoId}). Tente clicar em Reconectar.`
+              `${attemptPrefix}Conectando MP4Box.js + WASM ao stream YouTube (${videoId}) via ${resolved.instanceName}...`
+            );
+            const ok = await streamAndDemuxMp4Url(
+              resolved.mp4Url,
+              resolved.audioUrl || resolved.mp4Url,
+              sessionId,
+              abortController.signal
+            );
+            if (!ok && sessionId === loadSessionIdRef.current) {
+              scheduleLoadRetry(
+                `O stream retornado para "${videoTitleRef.current}" (${videoId}) não contém átomos MP4 H.264 compatíveis.`,
+                `Falha ao demuxar MP4 (${videoId}). Tentando novamente em 1s...`
+              );
+            }
+          } else {
+            const specific = describeStreamResolutionError(resolved);
+            scheduleLoadRetry(
+              specific ||
+                `As instâncias públicas CORS (Piped / Invidious) bloquearam ou limitaram temporariamente a extração direta de "${videoTitleRef.current}" (${videoId}). Configure o Cloudflare Worker para tentar novamente.`,
+              specific
+                ? `Stream indisponível para (${videoId}). Tentando novamente em 1s...`
+                : `Stream direto indisponível nas instâncias públicas para (${videoId}). Tentando novamente em 1s...`
             );
           }
-        } else {
-          setIsBufferingStream(false);
-          const specific = describeStreamResolutionError(resolved);
-          setStreamError(
-            specific ||
-              `As instâncias públicas CORS (Piped / Invidious) bloquearam ou limitaram temporariamente a extração direta de "${videoTitleRef.current}" (${videoId}). Configure o Cloudflare Worker para tentar novamente.`
-          );
-          setStatusText(
-            specific
-              ? `Stream indisponível para (${videoId}).`
-              : `Stream direto indisponível nas instâncias públicas para (${videoId}). Clique em Reconectar ou configure o Cloudflare Worker.`
-          );
+        } catch (err) {
+          if (
+            sessionId === loadSessionIdRef.current &&
+            !abortController.signal.aborted
+          ) {
+            const msg =
+              err instanceof Error ? err.message : 'Erro ao demuxar stream MP4';
+            scheduleLoadRetry(
+              `Erro ao carregar o vídeo "${videoTitleRef.current}" (${videoId}): ${msg}`,
+              `Erro no stream (${videoId}): ${msg}`
+            );
+          }
         }
-      } catch (err) {
-        if (sessionId === loadSessionIdRef.current) {
-          setIsBufferingStream(false);
-          const msg =
-            err instanceof Error ? err.message : 'Erro ao demuxar stream MP4';
-          setStreamError(
-            `Erro ao carregar o vídeo "${videoTitleRef.current}" (${videoId}): ${msg}`
-          );
-          setStatusText(`Erro no stream (${videoId}): ${msg}`);
-        }
-      }
-    }, [emitTimeUpdate, resetActivePlayback, streamAndDemuxMp4Url, videoId]);
+      },
+      [
+        clearRetryTimer,
+        emitTimeUpdate,
+        resetActivePlayback,
+        streamAndDemuxMp4Url,
+        videoId,
+      ]
+    );
 
     const startVideoSessionRef = useRef(startVideoSession);
     useEffect(() => {
@@ -1141,8 +1239,11 @@ export const LocalModeCanvasPlayer = forwardRef<
     }, [startVideoSession]);
 
     useEffect(() => {
-      startVideoSessionRef.current();
+      void startVideoSessionRef.current({ isRetry: false });
       return () => {
+        clearRetryTimer();
+        fetchAbortControllerRef.current?.abort();
+        fetchAbortControllerRef.current = null;
         loadSessionIdRef.current += 1;
         if (webCodecsDecoderRef.current) {
           try {
@@ -1152,7 +1253,7 @@ export const LocalModeCanvasPlayer = forwardRef<
           }
         }
       };
-    }, [videoId, resumeKey]);
+    }, [clearRetryTimer, videoId, resumeKey]);
 
     // Clean up Web Worker on unmount
     useEffect(() => {
@@ -1243,7 +1344,13 @@ export const LocalModeCanvasPlayer = forwardRef<
             prevIdx >= 0 && prevIdx < samplesRef.current.length
               ? samplesRef.current[prevIdx].ptsSec
               : 0;
-          if (Math.abs(audio.currentTime - lastVideoPts) > AV_MAX_DRIFT_SEC) {
+          const audioAheadOfLastSample =
+            currentSampleIdxRef.current >= samplesRef.current.length &&
+            audio.currentTime >= lastVideoPts;
+          if (
+            !audioAheadOfLastSample &&
+            Math.abs(audio.currentTime - lastVideoPts) > AV_MAX_DRIFT_SEC
+          ) {
             syncVideoOnlyToSeconds(audio.currentTime);
           }
         }
@@ -1340,7 +1447,7 @@ export const LocalModeCanvasPlayer = forwardRef<
 
           if (
             (currentSampleIdxRef.current > 0 && drift < -0.5) ||
-            drift > 1.25
+            (currentSampleIdxRef.current < samples.length && drift > 1.25)
           ) {
             syncVideoOnlyToSeconds(mediaSec);
           } else {
@@ -1360,14 +1467,27 @@ export const LocalModeCanvasPlayer = forwardRef<
             isStreamCompleteRef.current &&
             currentSampleIdxRef.current >= samples.length
           ) {
-            if (autoContinuousPlayRef.current) {
-              seekToSeconds(0);
-              if (audioRef.current && audioRef.current.getAttribute('src')) {
-                attemptAudioPlaySynced(0, loadSessionIdRef.current);
+            const lastSample = samples[samples.length - 1];
+            const lastDur =
+              Number.isFinite(lastSample.durationSec) &&
+              lastSample.durationSec > 0
+                ? Math.min(lastSample.durationSec, 15)
+                : 0.033;
+            const videoEndSec = lastSample.ptsSec + lastDur;
+            const reachedEnd =
+              mediaSec >= videoEndSec - 0.05 ||
+              Boolean(hasActiveAudio && audio?.ended);
+
+            if (reachedEnd) {
+              if (loopCurrentVideoRef.current) {
+                seekToSeconds(0);
+                if (audioRef.current && audioRef.current.getAttribute('src')) {
+                  attemptAudioPlaySynced(0, loadSessionIdRef.current);
+                }
+              } else {
+                pauseSynchronized();
+                onEndedRef.current();
               }
-            } else {
-              pauseSynchronized();
-              onEndedRef.current();
             }
           }
         }
@@ -1427,7 +1547,7 @@ export const LocalModeCanvasPlayer = forwardRef<
             seekToSeconds(pausedMediaTimeRef.current);
             playSynchronizedFromGesture();
           } else {
-            startVideoSession();
+            void startVideoSession({ isRetry: false, forceRefresh: true });
           }
         },
       }),
@@ -1507,11 +1627,23 @@ export const LocalModeCanvasPlayer = forwardRef<
             >
               {streamError || statusText}
             </div>
+            {streamError && retryAttempt > 0 && (
+              <div
+                style={{
+                  fontSize: '12px',
+                  color: '#9fb0c7',
+                }}
+              >
+                Tentando novamente em 1s... (tentativa {retryAttempt + 1})
+              </div>
+            )}
             {streamError && (
               <button
                 type="button"
                 className="canvas-hud-btn canvas-hud-btn--active"
-                onClick={() => startVideoSession()}
+                onClick={() =>
+                  void startVideoSession({ isRetry: true, forceRefresh: true })
+                }
               >
                 <RefreshCw size={12} />
                 <span>Tentar Novamente ({videoId})</span>

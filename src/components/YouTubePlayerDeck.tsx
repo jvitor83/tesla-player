@@ -14,12 +14,13 @@ import {
   Heart,
   ExternalLink,
   Repeat,
+  Repeat1,
   Cloud,
   KeyRound,
   Copy,
   Check,
 } from 'lucide-react';
-import type { YouTubeVideo } from '../types/tesla';
+import type { RepeatMode, YouTubeVideo } from '../types/tesla';
 import {
   installDriveVideoGuard,
   activateWebAudioKeepAlive,
@@ -47,11 +48,14 @@ interface YouTubePlayerDeckProps {
   resumeKey?: number;
   isViewportMaximized: boolean;
   isLiked: boolean;
+  repeatMode: RepeatMode;
   onToggleViewportMaximize: () => void;
   onSetViewportMaximized: (maximized: boolean) => void;
   onSelectQueueVideo: (video: YouTubeVideo, index: number) => void;
   onNextVideo: () => void;
   onPrevVideo: () => void;
+  onVideoEnded: () => void;
+  onCycleRepeatMode: () => void;
   onToggleLike: (video: YouTubeVideo) => void;
   onPlaybackProgress?: (currentTimeSec: number, durationSec: number) => void;
 }
@@ -65,11 +69,14 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
   resumeKey = 0,
   isViewportMaximized,
   isLiked,
+  repeatMode,
   onToggleViewportMaximize,
   onSetViewportMaximized,
   onSelectQueueVideo,
   onNextVideo,
   onPrevVideo,
+  onVideoEnded,
+  onCycleRepeatMode,
   onToggleLike,
   onPlaybackProgress,
 }) => {
@@ -78,7 +85,6 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
 
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
   const [isMuted, setIsMuted] = useState<boolean>(false);
-  const [autoContinuousPlay, setAutoContinuousPlay] = useState<boolean>(true);
   const [showQueueDrawer, setShowQueueDrawer] = useState<boolean>(true);
   const [wakeLockActive, setWakeLockActive] = useState<boolean>(false);
   const [showCfModal, setShowCfModal] = useState<boolean>(false);
@@ -250,6 +256,38 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isViewportMaximized]);
 
+  const shouldLoopCurrentVideo =
+    repeatMode === 'track' || (repeatMode === 'queue' && queue.length <= 1);
+
+  const repeatButtonConfig =
+    repeatMode === 'queue'
+      ? {
+          className: 'transport-btn transport-btn--active',
+          ariaLabel: 'Repetição: Fila. Toque para alternar para 1 faixa',
+          title: 'Repetição: Fila (lista inteira)',
+          label: 'Fila',
+        }
+      : repeatMode === 'track'
+      ? {
+          className: 'transport-btn transport-btn--repeat-track',
+          ariaLabel: 'Repetição: 1 faixa. Toque para desligar',
+          title: 'Repetição: 1 Faixa',
+          label: '1x',
+        }
+      : {
+          className: 'transport-btn',
+          ariaLabel: 'Repetição: Desligada. Toque para repetir a fila',
+          title: 'Repetição: Desligada',
+          label: null,
+        };
+
+  const queueRepeatStatusText =
+    repeatMode === 'queue'
+      ? 'Repetição da fila ativada (reinicia ao chegar no fim)'
+      : repeatMode === 'track'
+      ? 'Repetição de 1 faixa ativada (repete o vídeo atual)'
+      : 'Repetição desligada (avança até o último item da fila)';
+
   return (
     <section
       id="tesla-youtube-player-deck"
@@ -272,11 +310,11 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
           resumeKey={resumeKey}
           isPlaying={isPlaying}
           isMuted={isMuted}
-          autoContinuousPlay={autoContinuousPlay}
+          loopCurrentVideo={shouldLoopCurrentVideo}
           onPlayStateChange={(playing) => setIsPlaying(playing)}
           onMuteStateChange={(muted) => setIsMuted(muted)}
           onTimeUpdate={handlePlayerTimeUpdate}
-          onEnded={onNextVideo}
+          onEnded={onVideoEnded}
         />
 
         {/* Transparent Canvas Heartbeat */}
@@ -418,20 +456,24 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
           </button>
 
           <button
-            id="btn-player-autoplay-queue"
+            id="btn-player-repeat-mode"
             type="button"
-            className={`transport-btn ${
-              autoContinuousPlay ? 'transport-btn--active' : ''
-            }`}
-            onClick={() => setAutoContinuousPlay((v) => !v)}
-            aria-label="Alternar reprodução contínua da playlist"
-            title={
-              autoContinuousPlay
-                ? 'Reprodução Contínua: Ligada'
-                : 'Reprodução Contínua: Desligada'
-            }
+            className={repeatButtonConfig.className}
+            onClick={onCycleRepeatMode}
+            aria-label={repeatButtonConfig.ariaLabel}
+            title={repeatButtonConfig.title}
+            data-repeat-mode={repeatMode}
           >
-            <Repeat size={16} />
+            {repeatMode === 'track' ? (
+              <Repeat1 size={16} />
+            ) : (
+              <Repeat size={16} />
+            )}
+            {repeatButtonConfig.label && (
+              <span className="transport-btn__sub">
+                {repeatButtonConfig.label}
+              </span>
+            )}
           </button>
 
           <button
@@ -480,10 +522,9 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
           <div className="player-deck__queue-header">
             <div>
               <strong>
-                Fila de Reprodução Contínua:{' '}
-                {activePlaylistTitle || 'Seleção Atual'}
+                Fila de Reprodução: {activePlaylistTitle || 'Seleção Atual'}
               </strong>
-              <span>Avanço automático ativado na fila de reprodução</span>
+              <span>{queueRepeatStatusText}</span>
             </div>
             <button
               id="btn-close-queue-drawer"
@@ -496,7 +537,10 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
           </div>
           <div className="player-deck__queue-list">
             {queue.map((item, idx) => {
-              const active = item.id === currentVideo.id;
+              const active =
+                queue[currentQueueIndex]?.id === currentVideo.id
+                  ? idx === currentQueueIndex
+                  : item.id === currentVideo.id;
               return (
                 <button
                   key={`${item.id}-${idx}`}

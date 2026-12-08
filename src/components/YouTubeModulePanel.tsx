@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import type {
   YoutubeTabId,
+  RepeatMode,
   YouTubeVideo,
   YouTubePlaylist,
   YouTubeSubscription,
@@ -49,7 +50,12 @@ interface YouTubeModulePanelProps {
   onSelectHomeFeed: () => void;
   onSelectTrending: () => void;
   onSearchSubmit: (query: string) => void;
-  onSelectVideo: (video: YouTubeVideo, customQueue?: YouTubeVideo[], playlistTitle?: string) => void;
+  onSelectVideo: (
+    video: YouTubeVideo,
+    customQueue?: YouTubeVideo[],
+    playlistTitle?: string,
+    options?: { repeatMode?: RepeatMode }
+  ) => void;
   onSelectPlaylist: (playlist: YouTubePlaylist) => void;
   onLoadCustomPlaylistId: (playlistId: string) => void;
   onSelectSubscriptionChannel: (sub: YouTubeSubscription) => void;
@@ -481,7 +487,8 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                         onSelectVideo(
                           selectedPlaylist.items[0],
                           selectedPlaylist.items,
-                          selectedPlaylist.title
+                          selectedPlaylist.title,
+                          { repeatMode: 'queue' }
                         );
                       }
                     }}

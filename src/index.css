@@ -523,6 +523,12 @@ a {
   color: #9ec0ff;
 }
 
+.transport-btn--repeat-track {
+  background-color: rgba(23, 201, 100, 0.2);
+  border-color: var(--tesla-green);
+  color: #6ef0a6;
+}
+
 .transport-btn--liked {
   background-color: rgba(232, 33, 39, 0.2);
   border-color: var(--tesla-red);
