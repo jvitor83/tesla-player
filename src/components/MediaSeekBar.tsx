@@ -198,15 +198,19 @@ export const MediaSeekBar: React.FC<MediaSeekBarProps> = ({
     if (!isInteractive) return;
     if (e.key === 'ArrowRight') {
       e.preventDefault();
-      commitSeek(safeCurrent + 10);
+      e.stopPropagation();
+      commitSeek(safeCurrent + 5);
     } else if (e.key === 'ArrowLeft') {
       e.preventDefault();
-      commitSeek(safeCurrent - 10);
+      e.stopPropagation();
+      commitSeek(safeCurrent - 5);
     } else if (e.key === 'Home') {
       e.preventDefault();
+      e.stopPropagation();
       commitSeek(0);
     } else if (e.key === 'End') {
       e.preventDefault();
+      e.stopPropagation();
       commitSeek(Math.max(0, safeDuration - 0.5));
     }
   };

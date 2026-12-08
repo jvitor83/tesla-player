@@ -352,6 +352,8 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
     onSeekBackward: isVodSeekable ? handleSeekBackward : undefined,
     onSeekForward: isVodSeekable ? handleSeekForward : undefined,
     onSeekTo: isVodSeekable ? handleSeekTo : undefined,
+    onToggleMute: handleToggleMute,
+    onToggleMaximize: onToggleViewportMaximize,
     fallbackDocumentTitle: 'IPTV | Tesla Play Center',
   });
 

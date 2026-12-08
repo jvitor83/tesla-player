@@ -41,8 +41,31 @@ export interface UseTeslaMediaSessionOptions {
   onSeekBackward?: (offsetSeconds: number) => void;
   onSeekForward?: (offsetSeconds: number) => void;
   onSeekTo?: (seekTimeSeconds: number) => void;
+  onToggleMute?: () => void;
+  onToggleMaximize?: () => void;
   /** Document title used when enabled is false (restored to default on unmount) */
   fallbackDocumentTitle?: string;
+}
+
+const KEY_REPEAT_SEEK_THROTTLE_MS = 220;
+
+function isEditableOrModalEventTarget(target: EventTarget | null): boolean {
+  if (typeof document !== 'undefined') {
+    if (document.querySelector('[role="dialog"], .cf-modal-backdrop')) {
+      return true;
+    }
+  }
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  if (target.isContentEditable) {
+    return true;
+  }
+  return Boolean(
+    target.closest(
+      'input, textarea, select, [contenteditable], [contenteditable="true"], [role="textbox"]'
+    )
+  );
 }
 
 function resolveSafeArtworkUrl(rawUrl?: string): string | null {
@@ -100,6 +123,8 @@ export function useTeslaMediaSession({
   onSeekBackward,
   onSeekForward,
   onSeekTo,
+  onToggleMute,
+  onToggleMaximize,
   fallbackDocumentTitle,
 }: UseTeslaMediaSessionOptions): void {
   const callbacksRef = useRef({
@@ -112,12 +137,20 @@ export function useTeslaMediaSession({
     onSeekBackward,
     onSeekForward,
     onSeekTo,
+    onToggleMute,
+    onToggleMaximize,
   });
   const isPlayingRef = useRef(isPlaying);
+  const durationRef = useRef(positionState?.duration ?? 0);
 
   // De-duplicate simultaneous MediaSession + DOM keydown dispatches for hardware media keys
   const lastTransportEventAtRef = useRef(0);
   const lastTrackEventAtRef = useRef(0);
+  const lastRepeatSeekAtRef = useRef(0);
+
+  const duration = positionState?.duration ?? 0;
+  const position = positionState?.position ?? 0;
+  const playbackRate = positionState?.playbackRate ?? 1;
 
   useEffect(() => {
     callbacksRef.current = {
@@ -130,9 +163,13 @@ export function useTeslaMediaSession({
       onSeekBackward,
       onSeekForward,
       onSeekTo,
+      onToggleMute,
+      onToggleMaximize,
     };
     isPlayingRef.current = isPlaying;
+    durationRef.current = Number.isFinite(duration) && duration > 0 ? duration : 0;
   }, [
+    duration,
     isPlaying,
     onNextTrack,
     onPause,
@@ -142,6 +179,8 @@ export function useTeslaMediaSession({
     onSeekForward,
     onSeekTo,
     onStop,
+    onToggleMaximize,
+    onToggleMute,
     onTogglePlay,
   ]);
 
@@ -219,10 +258,6 @@ export function useTeslaMediaSession({
   }, [enabled, isPlaying]);
 
   // 5. Synchronize MediaSession positionState for seekable media (clear for live streams)
-  const duration = positionState?.duration ?? 0;
-  const position = positionState?.position ?? 0;
-  const playbackRate = positionState?.playbackRate ?? 1;
-
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) {
       return;
@@ -367,18 +402,18 @@ export function useTeslaMediaSession({
     hasSeekTo,
   ]);
 
-  // 7. Hardware media keyboard shortcuts fallback (MediaPlayPause, MediaTrackNext, MediaTrackPrevious, etc.)
+  // 7. Hardware media keys & YouTube-style desktop keyboard shortcuts
   useEffect(() => {
     if (!enabled || typeof window === 'undefined') return;
 
     const handleMediaKeyDown = (e: KeyboardEvent) => {
-      if (e.repeat) return;
-
       const key = e.key;
       const code = e.code;
       const now = performance.now();
 
+      // --- 7a. Hardware media keys (work regardless of focus/modal) ---
       if (key === 'MediaPlayPause' || code === 'MediaPlayPause') {
+        if (e.repeat) return;
         e.preventDefault();
         if (
           now - lastTransportEventAtRef.current <
@@ -398,6 +433,7 @@ export function useTeslaMediaSession({
       }
 
       if (key === 'MediaPlay' || code === 'MediaPlay') {
+        if (e.repeat) return;
         e.preventDefault();
         if (
           now - lastTransportEventAtRef.current <
@@ -411,6 +447,7 @@ export function useTeslaMediaSession({
       }
 
       if (key === 'MediaPause' || code === 'MediaPause') {
+        if (e.repeat) return;
         e.preventDefault();
         if (
           now - lastTransportEventAtRef.current <
@@ -424,6 +461,7 @@ export function useTeslaMediaSession({
       }
 
       if (key === 'MediaStop' || code === 'MediaStop') {
+        if (e.repeat) return;
         e.preventDefault();
         if (
           now - lastTransportEventAtRef.current <
@@ -437,7 +475,7 @@ export function useTeslaMediaSession({
       }
 
       if (key === 'MediaTrackNext' || code === 'MediaTrackNext') {
-        if (!callbacksRef.current.onNextTrack) return;
+        if (e.repeat || !callbacksRef.current.onNextTrack) return;
         e.preventDefault();
         if (now - lastTrackEventAtRef.current < MEDIA_EVENT_DEDUPE_WINDOW_MS) {
           return;
@@ -448,7 +486,7 @@ export function useTeslaMediaSession({
       }
 
       if (key === 'MediaTrackPrevious' || code === 'MediaTrackPrevious') {
-        if (!callbacksRef.current.onPreviousTrack) return;
+        if (e.repeat || !callbacksRef.current.onPreviousTrack) return;
         e.preventDefault();
         if (now - lastTrackEventAtRef.current < MEDIA_EVENT_DEDUPE_WINDOW_MS) {
           return;
@@ -459,14 +497,159 @@ export function useTeslaMediaSession({
       }
 
       if (key === 'MediaFastForward' && callbacksRef.current.onSeekForward) {
+        if (e.repeat) return;
         e.preventDefault();
         callbacksRef.current.onSeekForward(15);
         return;
       }
 
       if (key === 'MediaRewind' && callbacksRef.current.onSeekBackward) {
+        if (e.repeat) return;
         e.preventDefault();
         callbacksRef.current.onSeekBackward(15);
+        return;
+      }
+
+      // --- 7b. YouTube-style desktop keyboard shortcuts ---
+      if (
+        e.defaultPrevented ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        isEditableOrModalEventTarget(e.target)
+      ) {
+        return;
+      }
+
+      const lowerKey = key.toLowerCase();
+
+      // Shift+N (next) and Shift+P (previous) — standard YouTube shortcuts
+      if (e.shiftKey) {
+        if (lowerKey === 'n' && callbacksRef.current.onNextTrack) {
+          e.preventDefault();
+          if (!e.repeat) {
+            callbacksRef.current.onNextTrack();
+          }
+          return;
+        }
+        if (lowerKey === 'p' && callbacksRef.current.onPreviousTrack) {
+          e.preventDefault();
+          if (!e.repeat) {
+            callbacksRef.current.onPreviousTrack();
+          }
+          return;
+        }
+        return;
+      }
+
+      // Space or K: Play / Pause
+      if (key === ' ' || code === 'Space' || lowerKey === 'k') {
+        e.preventDefault();
+        if (e.repeat) return;
+        if (isPlayingRef.current) {
+          callbacksRef.current.onPause();
+        } else {
+          callbacksRef.current.onPlay();
+        }
+        return;
+      }
+
+      // ArrowLeft / ArrowRight: -5s / +5s (same as YouTube; throttled while held)
+      if (key === 'ArrowLeft' && callbacksRef.current.onSeekBackward) {
+        e.preventDefault();
+        if (
+          e.repeat &&
+          now - lastRepeatSeekAtRef.current < KEY_REPEAT_SEEK_THROTTLE_MS
+        ) {
+          return;
+        }
+        lastRepeatSeekAtRef.current = now;
+        callbacksRef.current.onSeekBackward(5);
+        return;
+      }
+
+      if (key === 'ArrowRight' && callbacksRef.current.onSeekForward) {
+        e.preventDefault();
+        if (
+          e.repeat &&
+          now - lastRepeatSeekAtRef.current < KEY_REPEAT_SEEK_THROTTLE_MS
+        ) {
+          return;
+        }
+        lastRepeatSeekAtRef.current = now;
+        callbacksRef.current.onSeekForward(5);
+        return;
+      }
+
+      // J / L: -10s / +10s (same as YouTube; throttled while held)
+      if (lowerKey === 'j' && callbacksRef.current.onSeekBackward) {
+        e.preventDefault();
+        if (
+          e.repeat &&
+          now - lastRepeatSeekAtRef.current < KEY_REPEAT_SEEK_THROTTLE_MS
+        ) {
+          return;
+        }
+        lastRepeatSeekAtRef.current = now;
+        callbacksRef.current.onSeekBackward(10);
+        return;
+      }
+
+      if (lowerKey === 'l' && callbacksRef.current.onSeekForward) {
+        e.preventDefault();
+        if (
+          e.repeat &&
+          now - lastRepeatSeekAtRef.current < KEY_REPEAT_SEEK_THROTTLE_MS
+        ) {
+          return;
+        }
+        lastRepeatSeekAtRef.current = now;
+        callbacksRef.current.onSeekForward(10);
+        return;
+      }
+
+      // M: Toggle Mute
+      if (lowerKey === 'm' && callbacksRef.current.onToggleMute) {
+        e.preventDefault();
+        if (!e.repeat) {
+          callbacksRef.current.onToggleMute();
+        }
+        return;
+      }
+
+      // F: Toggle Maximize / Fullscreen Viewport
+      if (lowerKey === 'f' && callbacksRef.current.onToggleMaximize) {
+        e.preventDefault();
+        if (!e.repeat) {
+          callbacksRef.current.onToggleMaximize();
+        }
+        return;
+      }
+
+      // Home / End and 0-9 percentage jumps for seekable media
+      const dur = durationRef.current;
+      if (callbacksRef.current.onSeekTo && dur > 0) {
+        if (key === 'Home') {
+          e.preventDefault();
+          if (!e.repeat) {
+            callbacksRef.current.onSeekTo(0);
+          }
+          return;
+        }
+        if (key === 'End') {
+          e.preventDefault();
+          if (!e.repeat) {
+            callbacksRef.current.onSeekTo(Math.max(0, dur - 0.5));
+          }
+          return;
+        }
+        if (key.length === 1 && key >= '0' && key <= '9') {
+          e.preventDefault();
+          if (!e.repeat) {
+            const pct = Number(key) / 10;
+            callbacksRef.current.onSeekTo(dur * pct);
+          }
+        }
       }
     };
 

@@ -319,6 +319,11 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
     [playbackCurrentSec, playbackDurationSec]
   );
 
+  const handleToggleViewportMaximize = useCallback(() => {
+    setShowQueueDrawer(isViewportMaximized);
+    onToggleViewportMaximize();
+  }, [isViewportMaximized, onToggleViewportMaximize]);
+
   useTeslaMediaSession({
     enabled: Boolean(currentVideo.id),
     isPlaying,
@@ -333,12 +338,9 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
     onSeekBackward: handleSeekBackward,
     onSeekForward: handleSeekForward,
     onSeekTo: handleSeekTo,
+    onToggleMute: handleToggleMute,
+    onToggleMaximize: handleToggleViewportMaximize,
   });
-
-  const handleToggleViewportMaximize = useCallback(() => {
-    setShowQueueDrawer(isViewportMaximized);
-    onToggleViewportMaximize();
-  }, [isViewportMaximized, onToggleViewportMaximize]);
 
   const handleAutoMaximize = useCallback(() => {
     setShowQueueDrawer(false);

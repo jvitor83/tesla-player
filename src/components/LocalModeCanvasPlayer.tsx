@@ -1881,12 +1881,17 @@ export const LocalModeCanvasPlayer = forwardRef<
       );
       const handleWindowRecover = () => checkAndSyncAudioVideo(false);
       const handleSilentGestureUnlock = (evt: Event) => {
-        if (
-          'key' in evt &&
-          typeof (evt as KeyboardEvent).key === 'string' &&
-          (evt as KeyboardEvent).key.startsWith('Media')
-        ) {
-          return;
+        if ('key' in evt && typeof (evt as KeyboardEvent).key === 'string') {
+          const kbEvt = evt as KeyboardEvent;
+          const lower = kbEvt.key.toLowerCase();
+          if (
+            kbEvt.key.startsWith('Media') ||
+            kbEvt.key === ' ' ||
+            kbEvt.code === 'Space' ||
+            lower === 'k'
+          ) {
+            return;
+          }
         }
         const audio = audioRef.current;
         if (
