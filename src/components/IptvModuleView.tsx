@@ -75,6 +75,13 @@ function formatMb(bytes: number): string {
   return (bytes / (1024 * 1024)).toFixed(1).replace('.', ',');
 }
 
+function normalizeSearchText(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
 function findMatchingChannel(
   list: IptvChannel[],
   targetId?: string,
@@ -124,7 +131,8 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
     };
   });
   const selectedGroup = selectedGroupByTab[contentTab];
-  const [groupSearchQuery, setGroupSearchQuery] = useState<string>('');
+  const [globalSearchQuery, setGlobalSearchQuery] = useState<string>('');
+  const deferredGlobalSearch = useDeferredValue(globalSearchQuery);
   const [channelSearchQuery, setChannelSearchQuery] = useState<string>('');
   const deferredChannelSearch = useDeferredValue(channelSearchQuery);
   const [showChannelDrawer, setShowChannelDrawer] = useState<boolean>(true);
@@ -204,21 +212,63 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  const { liveChannels, vodChannels } = useMemo(() => {
+  const { liveChannels, vodChannels, indexedLive, indexedVod } = useMemo(() => {
     const live: IptvChannel[] = [];
     const vod: IptvChannel[] = [];
+    const idxLive: Array<{ channel: IptvChannel; searchKey: string }> = [];
+    const idxVod: Array<{ channel: IptvChannel; searchKey: string }> = [];
     for (const ch of channels) {
+      const searchKey = normalizeSearchText(`${ch.name} ${ch.group}`);
       if (resolveIptvContentType(ch) === 'vod') {
         vod.push(ch);
+        idxVod.push({ channel: ch, searchKey });
       } else {
         live.push(ch);
+        idxLive.push({ channel: ch, searchKey });
       }
     }
-    return { liveChannels: live, vodChannels: vod };
+    return {
+      liveChannels: live,
+      vodChannels: vod,
+      indexedLive: idxLive,
+      indexedVod: idxVod,
+    };
   }, [channels]);
+
+  const normalizedGlobalQuery = useMemo(
+    () => normalizeSearchText(deferredGlobalSearch.trim()),
+    [deferredGlobalSearch]
+  );
+  const isGlobalSearchActive = normalizedGlobalQuery.length > 0;
+
+  const liveSearchResults = useMemo(() => {
+    if (!isGlobalSearchActive) return liveChannels;
+    const tokens = normalizedGlobalQuery.split(/\s+/).filter(Boolean);
+    const matches: IptvChannel[] = [];
+    for (const item of indexedLive) {
+      if (tokens.every((token) => item.searchKey.includes(token))) {
+        matches.push(item.channel);
+      }
+    }
+    return matches;
+  }, [indexedLive, isGlobalSearchActive, liveChannels, normalizedGlobalQuery]);
+
+  const vodSearchResults = useMemo(() => {
+    if (!isGlobalSearchActive) return vodChannels;
+    const tokens = normalizedGlobalQuery.split(/\s+/).filter(Boolean);
+    const matches: IptvChannel[] = [];
+    for (const item of indexedVod) {
+      if (tokens.every((token) => item.searchKey.includes(token))) {
+        matches.push(item.channel);
+      }
+    }
+    return matches;
+  }, [indexedVod, isGlobalSearchActive, normalizedGlobalQuery, vodChannels]);
 
   const channelsInActiveTab =
     contentTab === 'vod' ? vodChannels : liveChannels;
+  const activeSearchResults =
+    contentTab === 'vod' ? vodSearchResults : liveSearchResults;
 
   const groups = useMemo(() => {
     const counts = new Map<string, number>();
@@ -231,35 +281,42 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
   }, [channelsInActiveTab]);
 
   const channelsInSelectedGroup = useMemo(() => {
-    const q = deferredChannelSearch.trim().toLowerCase();
-    return channelsInActiveTab.filter((ch) => {
-      if (selectedGroup !== 'ALL' && ch.group !== selectedGroup) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        ch.name.toLowerCase().includes(q) || ch.group.toLowerCase().includes(q)
-      );
-    });
-  }, [channelsInActiveTab, deferredChannelSearch, selectedGroup]);
+    const baseList = isGlobalSearchActive
+      ? activeSearchResults
+      : selectedGroup === 'ALL'
+      ? channelsInActiveTab
+      : channelsInActiveTab.filter((ch) => ch.group === selectedGroup);
+
+    const q = normalizeSearchText(deferredChannelSearch.trim());
+    if (!q) return baseList;
+    return baseList.filter((ch) =>
+      normalizeSearchText(`${ch.name} ${ch.group}`).includes(q)
+    );
+  }, [
+    activeSearchResults,
+    channelsInActiveTab,
+    deferredChannelSearch,
+    isGlobalSearchActive,
+    selectedGroup,
+  ]);
 
   const activeChannelIndex = useMemo(() => {
     if (!currentChannel) return -1;
     return channelsInSelectedGroup.findIndex((c) => c.id === currentChannel.id);
   }, [currentChannel, channelsInSelectedGroup]);
 
-  const selectedGroupLabel =
-    selectedGroup === 'ALL'
-      ? contentTab === 'vod'
-        ? 'Todos os VODs'
-        : 'Todos os Canais'
-      : selectedGroup;
+  const selectedGroupLabel = isGlobalSearchActive
+    ? `Busca: "${deferredGlobalSearch.trim()}"`
+    : selectedGroup === 'ALL'
+    ? contentTab === 'vod'
+      ? 'Todos os VODs'
+      : 'Todos os Canais'
+    : selectedGroup;
 
   const handleSelectContentTab = useCallback((nextTab: IptvContentType) => {
     setContentTab(nextTab);
     saveLastIptvContentTab(nextTab);
     saveLastIptvGroup(selectedGroupByTabRef.current[nextTab] || 'ALL');
-    setGroupSearchQuery('');
     setChannelSearchQuery('');
     setShowChannelDrawer(true);
   }, []);
@@ -386,7 +443,7 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         vod: chosenTab === 'vod' ? chosenGroup : 'ALL',
       });
       saveLastIptvGroup(chosenGroup);
-      setGroupSearchQuery('');
+      setGlobalSearchQuery('');
       setChannelSearchQuery('');
       setShowChannelDrawer(true);
       setListError(null);
@@ -736,7 +793,7 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
     setCurrentChannel(null);
     setContentTab('live');
     setSelectedGroupByTab({ live: 'ALL', vod: 'ALL' });
-    setGroupSearchQuery('');
+    setGlobalSearchQuery('');
     setChannelSearchQuery('');
     setListNotice(null);
     setListError(null);
@@ -773,10 +830,15 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         totalChannelCount={channels.length}
         liveCount={liveChannels.length}
         vodCount={vodChannels.length}
+        liveMatchCount={liveSearchResults.length}
+        vodMatchCount={vodSearchResults.length}
+        isGlobalSearchActive={isGlobalSearchActive}
+        globalSearchQuery={globalSearchQuery}
+        searchResults={activeSearchResults}
+        currentChannelId={currentChannel?.id}
         contentTab={contentTab}
         groups={groups}
         selectedGroup={selectedGroup}
-        groupSearchQuery={groupSearchQuery}
         isRestoringPlaylist={isRestoringPlaylist}
         isLoadingList={isLoadingList}
         loadProgressText={loadProgressText}
@@ -786,7 +848,8 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         defaultUrlInput={defaultUrlInput}
         onSelectContentTab={handleSelectContentTab}
         onSelectGroup={handleSelectGroup}
-        onGroupSearchChange={setGroupSearchQuery}
+        onSelectChannel={handleSelectChannel}
+        onGlobalSearchChange={setGlobalSearchQuery}
         onLoadFromUrl={handleLoadFromUrl}
         onLoadFromFile={handleLoadFromFile}
         onCancelLoad={handleCancelLoad}

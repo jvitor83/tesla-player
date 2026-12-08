@@ -2664,6 +2664,37 @@ a {
   color: #ffb8ba;
 }
 
+.iptv-content-tab__count--matched {
+  background: rgba(62, 106, 225, 0.3);
+  border: 1px solid rgba(114, 152, 255, 0.55);
+  color: #d6e4ff;
+}
+
+.iptv-content-tab--active .iptv-content-tab__count--matched {
+  background: rgba(232, 33, 39, 0.28);
+  border: 1px solid rgba(255, 118, 122, 0.55);
+  color: #ffd3d4;
+}
+
+.iptv-content-tab__count--zero {
+  opacity: 0.45;
+}
+
+.iptv-search-results-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.iptv-empty-state__actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
 .iptv-loader-card {
   display: flex;
   flex-direction: column;
@@ -2771,8 +2802,7 @@ a {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--border-subtle);
+  padding: 10px 14px 8px;
   background-color: var(--bg-panel);
   flex-shrink: 0;
 }
@@ -2793,7 +2823,7 @@ a {
 .iptv-search-bar__input {
   width: 100%;
   height: 42px;
-  padding: 0 36px 0 34px;
+  padding: 0 42px 0 34px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background-color: var(--bg-cockpit);
@@ -2808,15 +2838,22 @@ a {
 
 .iptv-search-bar__clear {
   position: absolute;
-  right: 4px;
+  right: 5px;
   width: 32px;
   height: 32px;
   min-width: 32px;
   min-height: 32px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--text-muted);
+  color: var(--text-primary);
+  transition: background-color 140ms ease;
+}
+
+.iptv-search-bar__clear:hover {
+  background: rgba(255, 255, 255, 0.18);
 }
 
 .iptv-group-pills {
