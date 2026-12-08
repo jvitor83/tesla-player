@@ -168,7 +168,6 @@ export async function fetchXtreamChannels(
   const encodedPass = encodeURIComponent(creds.password);
 
   const channels: IptvChannel[] = [];
-  const usedLiveGroupNames = new Set<string>();
 
   for (let i = 0; i < rawLive.length; i++) {
     const item = rawLive[i] as XtreamLiveStream;
@@ -187,7 +186,6 @@ export async function fetchXtreamChannels(
       (item.category_id !== undefined
         ? liveCatMap.get(String(item.category_id))
         : undefined) || 'TV ao Vivo';
-    usedLiveGroupNames.add(group);
 
     const name = (item.name || '').trim() || `Canal ${streamId}`;
     const logo =
@@ -201,6 +199,7 @@ export async function fetchXtreamChannels(
       url,
       group,
       streamKind: liveStreamKind,
+      contentType: 'live',
     };
     if (logo) entry.logo = logo;
     if (item.epg_channel_id) entry.tvgId = String(item.epg_channel_id);
@@ -256,13 +255,10 @@ export async function fetchXtreamChannels(
               ? item.direct_source.trim()
               : `${creds.baseUrl}/movie/${encodedUser}/${encodedPass}/${streamId}.${containerExt}`;
 
-          let group =
+          const group =
             (item.category_id !== undefined
               ? vodCatMap.get(String(item.category_id))
               : undefined) || 'Filmes (VOD)';
-          if (usedLiveGroupNames.has(group)) {
-            group = `VOD · ${group}`;
-          }
 
           const name = (item.name || '').trim() || `Filme ${streamId}`;
           const logo =
@@ -286,6 +282,7 @@ export async function fetchXtreamChannels(
             url,
             group,
             streamKind,
+            contentType: 'vod',
           };
           if (logo) entry.logo = logo;
           channels.push(entry);

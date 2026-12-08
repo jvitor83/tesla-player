@@ -1,4 +1,8 @@
-import type { IptvChannel, IptvStreamKind } from '../../types/tesla';
+import type {
+  IptvChannel,
+  IptvContentType,
+  IptvStreamKind,
+} from '../../types/tesla';
 
 export interface ParsedM3uResult {
   channels: IptvChannel[];
@@ -29,6 +33,7 @@ const DEFAULT_GROUP = 'Sem Categoria';
 const DEFAULT_MAX_CHANNELS = 60_000;
 const VOD_PATH_REGEX = /\/(?:movie|movies|series|vod)\//i;
 const VOD_EXT_REGEX = /\.(?:mkv|mp4|avi|mov|m4v|wmv|flv|webm)(?:$|[?|])/i;
+const VOD_GROUP_PREFIX_REGEX = /^vod(?:\s*[·|:\-/]|\s*$)/i;
 
 function fnv1aHash(input: string): string {
   let hash = 0x811c9dc5;
@@ -43,6 +48,23 @@ export function isLikelyVodUrl(rawUrl: string): boolean {
   const clean = rawUrl.split('|')[0].trim();
   if (!clean) return false;
   return VOD_PATH_REGEX.test(clean) || VOD_EXT_REGEX.test(clean);
+}
+
+export function resolveIptvContentType(
+  channel: Pick<
+    IptvChannel,
+    'id' | 'url' | 'group' | 'streamKind' | 'contentType'
+  >
+): IptvContentType {
+  if (channel.contentType === 'live' || channel.contentType === 'vod') {
+    return channel.contentType;
+  }
+  if (channel.id.startsWith('xt-vod-')) return 'vod';
+  if (channel.id.startsWith('xt-live-')) return 'live';
+  if (channel.streamKind === 'mp4') return 'vod';
+  if (isLikelyVodUrl(channel.url)) return 'vod';
+  if (VOD_GROUP_PREFIX_REGEX.test(channel.group.trim())) return 'vod';
+  return 'live';
 }
 
 export function detectStreamKindFromUrl(rawUrl: string): IptvStreamKind {
@@ -233,6 +255,7 @@ export class StreamingM3uParser {
             url,
             group: 'Stream Direto',
             streamKind: 'hls',
+            contentType: 'live',
           },
         ],
       };
@@ -360,6 +383,13 @@ export class StreamingM3uParser {
       deriveChannelNameFromUrl(resolvedUrl, idx + 1);
     const group = this.pendingGroup || attrs['group-title'] || DEFAULT_GROUP;
     const logo = attrs['tvg-logo'] || undefined;
+    const streamKind = detectStreamKindFromUrl(resolvedUrl);
+    const contentType: IptvContentType =
+      streamKind === 'mp4' ||
+      isLikelyVodUrl(resolvedUrl) ||
+      VOD_GROUP_PREFIX_REGEX.test(group.trim())
+        ? 'vod'
+        : 'live';
 
     this.channels.push({
       id: `ch-${fnv1aHash(`${resolvedUrl}#${idx}`)}`,
@@ -371,7 +401,8 @@ export class StreamingM3uParser {
       tvgName: attrs['tvg-name'] || undefined,
       userAgent: this.pendingUserAgent || undefined,
       referrer: this.pendingReferrer || undefined,
-      streamKind: detectStreamKindFromUrl(resolvedUrl),
+      streamKind,
+      contentType,
     });
 
     this.resetPending();

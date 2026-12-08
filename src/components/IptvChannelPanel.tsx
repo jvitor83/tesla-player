@@ -6,6 +6,7 @@ import {
   RefreshCw,
   Trash2,
   Tv,
+  Film,
   X,
   FolderPlus,
   Cloud,
@@ -14,11 +15,14 @@ import {
   Layers,
   ChevronRight,
 } from 'lucide-react';
-import type { IptvPlaylistMeta } from '../types/tesla';
+import type { IptvContentType, IptvPlaylistMeta } from '../types/tesla';
 
 interface IptvChannelPanelProps {
   playlistMeta: IptvPlaylistMeta | null;
   totalChannelCount: number;
+  liveCount: number;
+  vodCount: number;
+  contentTab: IptvContentType;
   groups: Array<{ name: string; count: number }>;
   selectedGroup: string;
   groupSearchQuery: string;
@@ -29,6 +33,7 @@ interface IptvChannelPanelProps {
   listError: string | null;
   listErrorNeedsWorker: boolean;
   defaultUrlInput: string;
+  onSelectContentTab: (tab: IptvContentType) => void;
   onSelectGroup: (group: string) => void;
   onGroupSearchChange: (q: string) => void;
   onLoadFromUrl: (url: string) => Promise<boolean>;
@@ -44,6 +49,9 @@ const GROUPS_PAGE_SIZE = 150;
 export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
   playlistMeta,
   totalChannelCount,
+  liveCount,
+  vodCount,
+  contentTab,
   groups,
   selectedGroup,
   groupSearchQuery,
@@ -54,6 +62,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
   listError,
   listErrorNeedsWorker,
   defaultUrlInput,
+  onSelectContentTab,
   onSelectGroup,
   onGroupSearchChange,
   onLoadFromUrl,
@@ -66,8 +75,18 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [urlInput, setUrlInput] = useState<string>(defaultUrlInput);
   const [showLoaderBox, setShowLoaderBox] = useState<boolean>(false);
-  const [visibleGroupsCount, setVisibleGroupsCount] =
-    useState<number>(GROUPS_PAGE_SIZE);
+  const paginationKey = `${contentTab}\0${groupSearchQuery}`;
+  const [groupPagination, setGroupPagination] = useState<{
+    key: string;
+    count: number;
+  }>({ key: paginationKey, count: GROUPS_PAGE_SIZE });
+  const visibleGroupsCount =
+    groupPagination.key === paginationKey
+      ? groupPagination.count
+      : GROUPS_PAGE_SIZE;
+
+  const isVodTab = contentTab === 'vod';
+  const activeTabItemCount = isVodTab ? vodCount : liveCount;
 
   const isLoaderVisible =
     showLoaderBox || (totalChannelCount === 0 && !isRestoringPlaylist);
@@ -90,7 +109,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
     const ok = await onLoadFromUrl(trimmed);
     if (ok) {
       setShowLoaderBox(false);
-      setVisibleGroupsCount(GROUPS_PAGE_SIZE);
+      setGroupPagination({ key: paginationKey, count: GROUPS_PAGE_SIZE });
     }
   };
 
@@ -101,13 +120,12 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
     const ok = await onLoadFromFile(file);
     if (ok) {
       setShowLoaderBox(false);
-      setVisibleGroupsCount(GROUPS_PAGE_SIZE);
+      setGroupPagination({ key: paginationKey, count: GROUPS_PAGE_SIZE });
     }
   };
 
   const handleGroupSearch = (val: string) => {
     onGroupSearchChange(val);
-    setVisibleGroupsCount(GROUPS_PAGE_SIZE);
   };
 
   return (
@@ -120,12 +138,23 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
       <header className="iptv-panel__header">
         <div className="iptv-panel__heading">
           <div className="iptv-panel__title-row">
-            <Tv size={18} className="iptv-panel__title-icon" />
-            <h1>IPTV · Agrupamentos</h1>
+            {isVodTab ? (
+              <Film size={18} className="iptv-panel__title-icon" />
+            ) : (
+              <Tv size={18} className="iptv-panel__title-icon" />
+            )}
+            <h1>{isVodTab ? 'IPTV · VOD' : 'IPTV · Canais'}</h1>
             {playlistMeta && (
               <span className="iptv-panel__count-badge">
                 {groups.length.toLocaleString('pt-BR')} grupos ·{' '}
-                {playlistMeta.channelCount.toLocaleString('pt-BR')} canais
+                {activeTabItemCount.toLocaleString('pt-BR')}{' '}
+                {isVodTab
+                  ? activeTabItemCount === 1
+                    ? 'VOD'
+                    : 'VODs'
+                  : activeTabItemCount === 1
+                  ? 'canal'
+                  : 'canais'}
               </span>
             )}
           </div>
@@ -184,6 +213,50 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
           )}
         </div>
       </header>
+
+      {/* Primary Canais / VOD Segmented Tabs */}
+      {totalChannelCount > 0 && (
+        <div
+          id="iptv-content-tabs"
+          className="iptv-content-tabs"
+          role="tablist"
+          aria-label="Separar Canais ao Vivo e VOD"
+        >
+          <button
+            id="btn-iptv-tab-live"
+            type="button"
+            role="tab"
+            aria-selected={!isVodTab}
+            className={`iptv-content-tab ${
+              !isVodTab ? 'iptv-content-tab--active' : ''
+            }`}
+            onClick={() => onSelectContentTab('live')}
+          >
+            <Tv size={15} />
+            <span>Canais</span>
+            <span className="iptv-content-tab__count">
+              {liveCount.toLocaleString('pt-BR')}
+            </span>
+          </button>
+
+          <button
+            id="btn-iptv-tab-vod"
+            type="button"
+            role="tab"
+            aria-selected={isVodTab}
+            className={`iptv-content-tab ${
+              isVodTab ? 'iptv-content-tab--active' : ''
+            }`}
+            onClick={() => onSelectContentTab('vod')}
+          >
+            <Film size={15} />
+            <span>VOD</span>
+            <span className="iptv-content-tab__count">
+              {vodCount.toLocaleString('pt-BR')}
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* Collapsible Playlist Loader (URL or Local File) */}
       {isLoaderVisible && (
@@ -292,7 +365,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
       )}
 
       {/* Search Groups Bar */}
-      {totalChannelCount > 0 && (
+      {activeTabItemCount > 0 && (
         <div className="iptv-filters">
           <div className="iptv-search-bar">
             <Search size={15} className="iptv-search-bar__icon" />
@@ -303,7 +376,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
               onChange={(e) => handleGroupSearch(e.target.value)}
               placeholder={`Buscar entre ${groups.length.toLocaleString(
                 'pt-BR'
-              )} agrupamentos...`}
+              )} categorias de ${isVodTab ? 'VOD' : 'canais'}...`}
               className="iptv-search-bar__input"
             />
             {groupSearchQuery && (
@@ -321,7 +394,11 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
       )}
 
       {/* Groups Grid (Right Side) */}
-      <div className="iptv-groups-scroll" role="tablist" aria-label="Agrupamentos IPTV">
+      <div
+        className="iptv-groups-scroll"
+        role="tablist"
+        aria-label={isVodTab ? 'Categorias de VOD' : 'Agrupamentos de Canais'}
+      >
         {totalChannelCount === 0 && isRestoringPlaylist ? (
           <div className="iptv-empty-state">
             <RefreshCw size={28} className="spin-icon" />
@@ -337,9 +414,23 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
             <h3>Carregue sua lista IPTV</h3>
             <p>
               Cole a URL da sua lista <code>.m3u</code> / <code>get.php</code>{' '}
-              ou envie um arquivo acima. Os agrupamentos aparecem aqui e os
-              canais do agrupamento selecionado aparecem abaixo do player à
-              esquerda.
+              ou envie um arquivo acima. Os agrupamentos aparecem separados em{' '}
+              <strong>Canais</strong> e <strong>VOD</strong> aqui, e os itens do
+              grupo selecionado aparecem abaixo do player à esquerda.
+            </p>
+          </div>
+        ) : activeTabItemCount === 0 ? (
+          <div className="iptv-empty-state">
+            {isVodTab ? <Film size={32} /> : <Tv size={32} />}
+            <h3>
+              {isVodTab
+                ? 'Nenhum VOD nesta lista'
+                : 'Nenhum canal ao vivo nesta lista'}
+            </h3>
+            <p>
+              {isVodTab
+                ? 'Esta lista contém apenas canais ao vivo. Alterne para a aba Canais acima para assisti-los.'
+                : 'Esta lista contém apenas itens VOD (filmes/séries). Alterne para a aba VOD acima para acessá-los.'}
             </p>
           </div>
         ) : filteredGroups.length === 0 && groupSearchQuery.trim() ? (
@@ -347,8 +438,9 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
             <Search size={28} />
             <h3>Nenhum agrupamento encontrado</h3>
             <p>
-              Tente outro termo de busca ou limpe o filtro para ver todos os{' '}
-              {groups.length.toLocaleString('pt-BR')} agrupamentos.
+              Tente outro termo de busca ou limpe o filtro para ver todas as{' '}
+              {groups.length.toLocaleString('pt-BR')} categorias de{' '}
+              {isVodTab ? 'VOD' : 'canais'}.
             </p>
           </div>
         ) : (
@@ -369,10 +461,17 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                   </div>
                   <div className="iptv-group-card__info">
                     <strong className="iptv-group-card__name">
-                      Todos os Canais
+                      {isVodTab ? 'Todos os VODs' : 'Todos os Canais'}
                     </strong>
                     <span className="iptv-group-card__count">
-                      {totalChannelCount.toLocaleString('pt-BR')} canais
+                      {activeTabItemCount.toLocaleString('pt-BR')}{' '}
+                      {isVodTab
+                        ? activeTabItemCount === 1
+                          ? 'VOD'
+                          : 'VODs'
+                        : activeTabItemCount === 1
+                        ? 'canal'
+                        : 'canais'}
                     </span>
                   </div>
                   <ChevronRight size={16} className="iptv-group-card__chevron" />
@@ -394,7 +493,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                     title={grp.name}
                   >
                     <div className="iptv-group-card__icon">
-                      <Tv size={17} />
+                      {isVodTab ? <Film size={17} /> : <Tv size={17} />}
                     </div>
                     <div className="iptv-group-card__info">
                       <strong className="iptv-group-card__name">
@@ -402,7 +501,13 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                       </strong>
                       <span className="iptv-group-card__count">
                         {grp.count.toLocaleString('pt-BR')}{' '}
-                        {grp.count === 1 ? 'canal' : 'canais'}
+                        {isVodTab
+                          ? grp.count === 1
+                            ? 'VOD'
+                            : 'VODs'
+                          : grp.count === 1
+                          ? 'canal'
+                          : 'canais'}
                       </span>
                     </div>
                     <ChevronRight
@@ -420,7 +525,10 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                   type="button"
                   className="touch-pill-btn touch-pill-btn--primary"
                   onClick={() =>
-                    setVisibleGroupsCount((c) => c + GROUPS_PAGE_SIZE)
+                    setGroupPagination({
+                      key: paginationKey,
+                      count: visibleGroupsCount + GROUPS_PAGE_SIZE,
+                    })
                   }
                 >
                   Mostrar mais agrupamentos (

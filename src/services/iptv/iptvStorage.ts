@@ -1,4 +1,8 @@
-import type { IptvChannel, IptvStoredPlaylist } from '../../types/tesla';
+import type {
+  IptvChannel,
+  IptvContentType,
+  IptvStoredPlaylist,
+} from '../../types/tesla';
 
 const DB_NAME = 'tesla_play_iptv_db_v1';
 const DB_VERSION = 1;
@@ -8,6 +12,7 @@ const ACTIVE_PLAYLIST_KEY = 'active_playlist';
 const LAST_CHANNEL_KEY = 'tesla_play_iptv_last_channel_id_v1';
 const LAST_CHANNEL_SNAPSHOT_KEY = 'tesla_play_iptv_last_channel_v1';
 const LAST_GROUP_KEY = 'tesla_play_iptv_last_group_v1';
+const LAST_CONTENT_TAB_KEY = 'tesla_play_iptv_last_content_tab_v1';
 const LAST_URL_KEY = 'tesla_play_iptv_last_playlist_url_v1';
 const LAST_ACTIVE_SOURCE_KEY = 'tesla_play_iptv_active_source_v1';
 
@@ -120,6 +125,7 @@ export async function clearStoredIptvPlaylist(): Promise<void> {
     localStorage.removeItem(LAST_CHANNEL_KEY);
     localStorage.removeItem(LAST_CHANNEL_SNAPSHOT_KEY);
     localStorage.removeItem(LAST_GROUP_KEY);
+    localStorage.removeItem(LAST_CONTENT_TAB_KEY);
     localStorage.removeItem(LAST_ACTIVE_SOURCE_KEY);
   } catch {
     // ignore
@@ -175,6 +181,10 @@ export function loadLastIptvChannel(): IptvChannel | null {
           parsed.streamKind === 'mp4'
             ? parsed.streamKind
             : 'unknown',
+        contentType:
+          parsed.contentType === 'live' || parsed.contentType === 'vod'
+            ? parsed.contentType
+            : undefined,
       };
     }
   } catch {
@@ -212,6 +222,23 @@ export function saveLastIptvGroup(group: string): void {
     } else {
       localStorage.removeItem(LAST_GROUP_KEY);
     }
+  } catch {
+    // ignore
+  }
+}
+
+export function loadLastIptvContentTab(): IptvContentType | '' {
+  try {
+    const val = localStorage.getItem(LAST_CONTENT_TAB_KEY);
+    return val === 'live' || val === 'vod' ? val : '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveLastIptvContentTab(tab: IptvContentType): void {
+  try {
+    localStorage.setItem(LAST_CONTENT_TAB_KEY, tab);
   } catch {
     // ignore
   }

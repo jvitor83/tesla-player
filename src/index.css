@@ -2609,6 +2609,61 @@ a {
   flex-shrink: 0;
 }
 
+/* IPTV Content Type Tabs (Canais ao Vivo vs VOD) */
+.iptv-content-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+  padding: 8px 14px;
+  background-color: var(--bg-panel);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.iptv-content-tab {
+  min-height: 40px;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  padding: 0 10px;
+  white-space: nowrap;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.iptv-content-tab:hover {
+  color: var(--text-primary);
+  background-color: var(--bg-card-hover);
+}
+
+.iptv-content-tab--active {
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
+  border-color: var(--tesla-red);
+  box-shadow: inset 0 -2px 0 var(--tesla-red);
+}
+
+.iptv-content-tab__count {
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+}
+
+.iptv-content-tab--active .iptv-content-tab__count {
+  background: rgba(232, 33, 39, 0.22);
+  color: #ffb8ba;
+}
+
 .iptv-loader-card {
   display: flex;
   flex-direction: column;

@@ -16,9 +16,10 @@ import {
   ListVideo,
   Search,
   Tv,
+  Film,
   X,
 } from 'lucide-react';
-import type { IptvChannel } from '../types/tesla';
+import type { IptvChannel, IptvContentType } from '../types/tesla';
 import {
   installDriveVideoGuard,
   activateWebAudioKeepAlive,
@@ -47,6 +48,7 @@ const formatPlaybackTime = (sec: number): string => {
 
 interface IptvPlayerDeckProps {
   currentChannel: IptvChannel | null;
+  contentTab: IptvContentType;
   channelsInGroup: IptvChannel[];
   selectedGroupLabel: string;
   channelIndex: number;
@@ -69,6 +71,7 @@ interface IptvPlayerDeckProps {
 
 export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
   currentChannel,
+  contentTab,
   channelsInGroup,
   selectedGroupLabel,
   channelIndex,
@@ -91,6 +94,7 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
   const playerRef = useRef<IptvCanvasPlayerHandle | null>(null);
   const compositorCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawerScrollRef = useRef<HTMLDivElement | null>(null);
+  const isVodTab = contentTab === 'vod';
 
   const channelKey = currentChannel
     ? `${currentChannel.id}\0${currentChannel.url}`
@@ -173,7 +177,7 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
     [channelKey]
   );
 
-  const filterKey = `${selectedGroupLabel}\0${channelSearchQuery}`;
+  const filterKey = `${contentTab}\0${selectedGroupLabel}\0${channelSearchQuery}`;
   const [pagination, setPagination] = useState<{ key: string; count: number }>({
     key: filterKey,
     count: DRAWER_PAGE_SIZE,
@@ -626,7 +630,13 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
               <strong title={selectedGroupLabel}>{selectedGroupLabel}</strong>
               <span>
                 {channelsInGroup.length.toLocaleString('pt-BR')}{' '}
-                {channelsInGroup.length === 1 ? 'canal' : 'canais'}
+                {isVodTab
+                  ? channelsInGroup.length === 1
+                    ? 'VOD'
+                    : 'VODs'
+                  : channelsInGroup.length === 1
+                  ? 'canal'
+                  : 'canais'}
               </span>
             </div>
 
@@ -638,7 +648,9 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
                   type="text"
                   value={channelSearchQuery}
                   onChange={(e) => onChannelSearchChange(e.target.value)}
-                  placeholder="Filtrar canal..."
+                  placeholder={
+                    isVodTab ? 'Filtrar filme ou série...' : 'Filtrar canal...'
+                  }
                   className="iptv-drawer-search__input"
                 />
                 {channelSearchQuery && (
@@ -646,7 +658,9 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
                     type="button"
                     className="iptv-drawer-search__clear"
                     onClick={() => onChannelSearchChange('')}
-                    aria-label="Limpar busca de canal"
+                    aria-label={
+                      isVodTab ? 'Limpar busca de VOD' : 'Limpar busca de canal'
+                    }
                   >
                     <X size={12} />
                   </button>
@@ -671,10 +685,14 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
           >
             {channelsInGroup.length === 0 ? (
               <div className="iptv-drawer-empty">
-                <Tv size={22} />
+                {isVodTab ? <Film size={22} /> : <Tv size={22} />}
                 <span>
                   {channelSearchQuery
-                    ? 'Nenhum canal encontrado neste agrupamento.'
+                    ? isVodTab
+                      ? 'Nenhum VOD encontrado nesta categoria.'
+                      : 'Nenhum canal encontrado neste agrupamento.'
+                    : isVodTab
+                    ? 'Nenhum VOD disponível nesta seleção.'
                     : 'Carregue uma lista e selecione um agrupamento à direita.'}
                 </span>
               </div>
@@ -710,6 +728,11 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
                               });
                             }}
                           />
+                        ) : isVodTab ? (
+                          <Film
+                            size={15}
+                            className="iptv-channel-row__logo-fallback"
+                          />
                         ) : (
                           <Tv
                             size={15}
@@ -728,7 +751,7 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
                       </div>
                       {isActive && (
                         <span className="iptv-channel-row__live-pill">
-                          <Radio size={11} />
+                          {isVodTab ? <Film size={11} /> : <Radio size={11} />}
                           <span>Tocando</span>
                         </span>
                       )}
@@ -748,8 +771,9 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
                         })
                       }
                     >
-                      Mostrar mais canais ({visibleCount.toLocaleString('pt-BR')}{' '}
-                      de {channelsInGroup.length.toLocaleString('pt-BR')})
+                      {isVodTab ? 'Mostrar mais VODs' : 'Mostrar mais canais'} (
+                      {visibleCount.toLocaleString('pt-BR')} de{' '}
+                      {channelsInGroup.length.toLocaleString('pt-BR')})
                     </button>
                   </div>
                 )}
