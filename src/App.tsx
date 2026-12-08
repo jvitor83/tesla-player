@@ -37,7 +37,6 @@ import {
   YouTubeModulePanel,
   type HomeFeedMode,
 } from './components/YouTubeModulePanel';
-import { ReservedModuleView } from './components/ReservedModuleView';
 import { RoadmapAndCloudView } from './components/RoadmapAndCloudView';
 import { IptvModuleView } from './components/IptvModuleView';
 
@@ -1812,15 +1811,7 @@ export function App() {
           />
         )}
 
-        {/* More Soon Modules View */}
-        {activeModule === 'more_soon' && (
-          <ReservedModuleView
-            onReturnToYoutube={() => setActiveModule('youtube')}
-            onOpenRoadmap={() => setActiveModule('roadmap')}
-          />
-        )}
-
-        {/* Cloud Configuration & Roadmap Module */}
+        {/* Cloud Configuration Module */}
         {activeModule === 'roadmap' && (
           <RoadmapAndCloudView
             cloudConfig={cloudConfig}

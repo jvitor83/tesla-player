@@ -1,4 +1,4 @@
-export type ModuleId = 'youtube' | 'iptv' | 'more_soon' | 'roadmap';
+export type ModuleId = 'youtube' | 'iptv' | 'roadmap';
 
 export type YoutubeTabId = 'home' | 'playlists' | 'library' | 'subscriptions';
 
