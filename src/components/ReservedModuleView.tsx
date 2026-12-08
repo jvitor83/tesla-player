@@ -142,7 +142,7 @@ export const ReservedModuleView: React.FC<ReservedModuleViewProps> = ({
             className="tesla-btn tesla-btn--secondary"
             onClick={onOpenRoadmap}
           >
-            <span>Configurações Google Cloud &amp; Roadmap</span>
+            <span>Configurações Google Cloud OAuth 2.0</span>
           </button>
         </div>
       </div>

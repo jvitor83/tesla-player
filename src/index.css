@@ -1470,12 +1470,13 @@ a {
 
 .roadmap-view__columns {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 14px;
+  grid-template-columns: minmax(340px, 430px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
 }
 
 .cloud-config-card,
-.roadmap-stages-card {
+.cloud-guide-card {
   background-color: var(--bg-panel);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
@@ -1485,18 +1486,25 @@ a {
   gap: 14px;
 }
 
-.cloud-config-card__header {
+.cloud-config-card {
+  position: sticky;
+  top: 0;
+}
+
+.cloud-config-card__header,
+.cloud-guide-card__header {
   display: flex;
   align-items: center;
   gap: 10px;
 }
 
 .cloud-config-card__header h2,
-.roadmap-stages-card h2 {
+.cloud-guide-card__header h2 {
   font-size: 1rem;
 }
 
-.cloud-config-card__header span {
+.cloud-config-card__header span,
+.cloud-guide-card__header span {
   font-size: 0.74rem;
   color: var(--text-secondary);
 }
@@ -1563,6 +1571,7 @@ a {
   font-family: var(--font-mono);
   font-size: 0.74rem;
   color: #9ec0ff;
+  word-break: break-all;
 }
 
 .cloud-config-form__actions {
@@ -1586,123 +1595,401 @@ a {
   color: #7ef2ae;
 }
 
-.cloud-QuickSteps {
+/* Live Configuration Checklist */
+.cloud-checklist {
   border-top: 1px solid var(--border-subtle);
-  padding-top: 10px;
-}
-
-.cloud-QuickSteps h3 {
-  font-size: 0.82rem;
-  margin-bottom: 6px;
-}
-
-.cloud-QuickSteps ol {
-  padding-left: 16px;
+  padding-top: 12px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 8px;
+}
+
+.cloud-checklist h3 {
+  font-size: 0.8rem;
+  color: var(--text-primary);
+}
+
+.cloud-checklist ul {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cloud-checklist li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-size: 0.74rem;
   color: var(--text-secondary);
 }
 
-/* Roadmap Timeline */
-.roadmap-timeline {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.cloud-checklist__item--done {
+  color: var(--text-primary);
 }
 
-.roadmap-stage-item {
+.cloud-checklist__item--pending {
+  color: var(--text-muted);
+}
+
+.cloud-checklist code {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: #9ec0ff;
+}
+
+/* Detailed Illustrated Google Cloud Guide */
+.cloud-guide-nav {
   display: flex;
-  gap: 10px;
-  padding: 10px;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cloud-guide-nav__pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  min-height: 32px;
+  border-radius: 99px;
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+  font-weight: 600;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.cloud-guide-nav__pill:hover {
+  background-color: var(--bg-card-hover);
+  border-color: var(--tesla-blue);
+  color: var(--text-primary);
+}
+
+.cloud-guide-nav__num {
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: var(--tesla-red);
+}
+
+.cloud-guide-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.cloud-guide-step {
   background-color: var(--bg-card);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  scroll-margin-top: 12px;
 }
 
-.roadmap-stage-item__number {
+.cloud-guide-step__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cloud-guide-step__heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.cloud-guide-step__num {
   width: 30px;
   height: 30px;
   border-radius: 8px;
-  background-color: var(--bg-elevated);
+  background-color: rgba(232, 33, 39, 0.16);
+  border: 1px solid rgba(232, 33, 39, 0.45);
+  color: #ff6b70;
   font-family: var(--font-mono);
-  font-weight: 700;
-  font-size: 0.76rem;
+  font-size: 0.78rem;
+  font-weight: 800;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--tesla-red);
   flex-shrink: 0;
 }
 
-.roadmap-stage-item__body {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.roadmap-stage-item__top {
+.cloud-guide-step__title-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
-.roadmap-stage-item__top h3 {
-  font-size: 0.8rem;
+.cloud-guide-step__title-row h3 {
+  font-size: 0.9rem;
+  line-height: 1.3;
 }
 
-.roadmap-status-badge {
+.cloud-guide-step__tag {
   font-family: var(--font-mono);
-  font-size: 0.64rem;
-  padding: 2px 6px;
+  font-size: 0.62rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 2px 7px;
   border-radius: 99px;
-  background-color: rgba(23, 201, 100, 0.16);
-  color: var(--tesla-green);
+  background-color: rgba(62, 106, 225, 0.2);
+  color: #9ec0ff;
 }
 
-.roadmap-stage-item__body ul {
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.roadmap-stage-item__body li {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.72rem;
+.cloud-guide-step__tag--optional {
+  background-color: rgba(164, 174, 192, 0.16);
   color: var(--text-secondary);
 }
 
-.roadmap-arch-highlights {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
-  margin-top: auto;
+.cloud-guide-step__path {
+  display: block;
+  margin-top: 2px;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  color: var(--text-muted);
 }
 
-.arch-mini-box {
-  background-color: var(--bg-obsidian);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  padding: 8px;
+.cloud-guide-step__links {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cloud-guide-step__link {
+  font-size: 0.72rem;
+  min-height: 32px;
+  padding: 0 10px;
+  color: #9ec0ff;
+  border-color: rgba(62, 106, 225, 0.4);
+  background-color: rgba(62, 106, 225, 0.12);
+}
+
+.cloud-guide-step__link:hover {
+  background-color: rgba(62, 106, 225, 0.24);
+  color: #ffffff;
+}
+
+.cloud-guide-step__figure {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cloud-guide-step__image-btn {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  background-color: #f1f3f4;
+  transition: border-color 150ms ease, transform 150ms ease;
+}
+
+.cloud-guide-step__image-btn:hover {
+  border-color: var(--tesla-blue);
+}
+
+.cloud-guide-step__image {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.cloud-guide-step__zoom-pill {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 99px;
+  background-color: rgba(11, 13, 16, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: #f4f6f9;
+  font-size: 0.68rem;
+  font-weight: 600;
+}
+
+.cloud-guide-step__figure figcaption {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+
+.cloud-guide-step__list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cloud-guide-step__list li {
   display: flex;
   align-items: flex-start;
-  gap: 6px;
-  font-size: 0.68rem;
+  gap: 9px;
 }
 
-.arch-mini-box strong {
+.cloud-guide-step__pin {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background-color: var(--tesla-red);
+  color: #ffffff;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.cloud-guide-step__text {
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.cloud-guide-step__text strong {
+  color: var(--text-primary);
+}
+
+.cloud-guide-step__text code {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background-color: var(--bg-obsidian);
+  border: 1px solid var(--border-subtle);
+  color: #9ec0ff;
+}
+
+.cloud-guide-step__copy-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-obsidian);
+  border: 1px solid var(--border-strong);
+}
+
+.cloud-guide-step__copy-box strong {
+  display: block;
+  font-size: 0.7rem;
+  color: var(--text-secondary);
+  margin-bottom: 2px;
+}
+
+.cloud-guide-step__copy-box code {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: #9ec0ff;
+  word-break: break-all;
+}
+
+.cloud-guide-callout {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 0.74rem;
+  line-height: 1.45;
+}
+
+.cloud-guide-callout svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.cloud-guide-callout > div > strong {
   display: block;
   margin-bottom: 2px;
 }
 
-.arch-mini-box span {
+.cloud-guide-callout code {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+}
+
+.cloud-guide-callout--info {
+  background-color: rgba(62, 106, 225, 0.14);
+  border: 1px solid rgba(62, 106, 225, 0.36);
+  color: #cfe0ff;
+}
+
+.cloud-guide-callout--warning {
+  background-color: rgba(245, 165, 36, 0.14);
+  border: 1px solid rgba(245, 165, 36, 0.42);
+  color: #ffd791;
+}
+
+/* Image Lightbox Modal */
+.cloud-guide-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background-color: rgba(6, 8, 12, 0.86);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.cloud-guide-lightbox__card {
+  width: min(1040px, 100%);
+  max-height: 92vh;
+  background-color: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: auto;
+}
+
+.cloud-guide-lightbox__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cloud-guide-lightbox__header strong {
+  display: block;
+  font-size: 0.92rem;
+}
+
+.cloud-guide-lightbox__header span {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
   color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.cloud-guide-lightbox__img {
+  width: 100%;
+  height: auto;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background-color: #f1f3f4;
 }
 
 .text-accent-red {
@@ -1725,6 +2012,16 @@ a {
 
 .spin-icon {
   animation: spin 1s linear infinite;
+}
+
+@media (max-width: 960px) {
+  .roadmap-view__columns {
+    grid-template-columns: 1fr;
+  }
+
+  .cloud-config-card {
+    position: static;
+  }
 }
 
 /* Small / Narrow Screen Layout (< 760px):
@@ -1755,7 +2052,6 @@ a {
     overflow: visible;
   }
 
-  .roadmap-view__columns,
   .reserved-module-view__grid {
     grid-template-columns: 1fr;
   }

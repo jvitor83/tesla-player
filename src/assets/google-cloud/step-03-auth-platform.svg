@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 440" width="800" height="440" role="img" aria-label="Tela do Google Cloud Console: Plataforma de autenticação do Google e tela de permissão OAuth">
+  <defs>
+    <filter id="cardShadow" x="-4%" y="-4%" width="108%" height="112%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#0f172a" flood-opacity="0.16"/>
+    </filter>
+    <style>
+      .f { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif; }
+      .mono { font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; }
+    </style>
+  </defs>
+
+  <!-- Browser frame -->
+  <rect x="0" y="0" width="800" height="440" rx="12" fill="#f1f3f4"/>
+  <rect x="0" y="0" width="800" height="32" rx="12" fill="#e8eaed"/>
+  <rect x="0" y="18" width="800" height="14" fill="#e8eaed"/>
+  <circle cx="18" cy="16" r="5" fill="#ea4335"/>
+  <circle cx="34" cy="16" r="5" fill="#fbbc04"/>
+  <circle cx="50" cy="16" r="5" fill="#34a853"/>
+  <rect x="74" y="6" width="690" height="20" rx="10" fill="#ffffff"/>
+  <text x="92" y="20" class="mono" font-size="11" fill="#5f6368">https://console.cloud.google.com/auth/overview</text>
+
+  <!-- GCP Top Bar -->
+  <rect x="0" y="32" width="800" height="46" fill="#ffffff"/>
+  <line x1="0" y1="78" x2="800" y2="78" stroke="#dadce0"/>
+  <path d="M18 49h16M18 55h16M18 61h16" stroke="#5f6368" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="54" cy="55" r="8" fill="none" stroke="#4285f4" stroke-width="2.5"/>
+  <text x="68" y="60" class="f" font-size="15" font-weight="600" fill="#3c4043">Google Cloud</text>
+  <rect x="184" y="42" width="164" height="26" rx="4" fill="#f1f3f4" stroke="#dadce0"/>
+  <text x="196" y="59" class="f" font-size="11.5" font-weight="600" fill="#202124">Tesla Play Center ▾</text>
+
+  <!-- Left Sidebar: Google Auth Platform -->
+  <rect x="0" y="78" width="206" height="362" fill="#ffffff"/>
+  <line x1="206" y1="78" x2="206" y2="440" stroke="#dadce0"/>
+  <text x="14" y="102" class="f" font-size="11" font-weight="700" fill="#202124">Plataforma de autenticação</text>
+  <text x="14" y="116" class="f" font-size="10.5" fill="#5f6368">(Google Auth Platform)</text>
+
+  <rect x="8" y="128" width="190" height="30" rx="4" fill="#e8f0fe" stroke="#e82127" stroke-width="2"/>
+  <text x="20" y="147" class="f" font-size="12" font-weight="700" fill="#1a73e8">Visão geral / Começar</text>
+  <text x="20" y="178" class="f" font-size="12" fill="#5f6368">Branding</text>
+  <text x="20" y="206" class="f" font-size="12" fill="#5f6368">Público-alvo (Audience)</text>
+  <text x="20" y="234" class="f" font-size="12" fill="#5f6368">Clientes (Clients)</text>
+  <text x="20" y="262" class="f" font-size="12" fill="#5f6368">Acesso a dados (Scopes)</text>
+
+  <!-- Main Card: Setup Wizard -->
+  <rect x="226" y="94" width="552" height="328" rx="8" fill="#ffffff" stroke="#dadce0" filter="url(#cardShadow)"/>
+  <text x="250" y="122" class="f" font-size="16" font-weight="700" fill="#202124">Configuração do projeto (Começar)</text>
+
+  <!-- Step 1: Informações do app -->
+  <circle cx="260" cy="148" r="9" fill="#1a73e8"/>
+  <text x="260" y="152" text-anchor="middle" class="f" font-size="10.5" font-weight="700" fill="#ffffff">1</text>
+  <text x="278" y="152" class="f" font-size="12.5" font-weight="700" fill="#202124">Informações do app</text>
+  <rect x="278" y="160" width="225" height="30" rx="4" fill="#f8f9fa" stroke="#dadce0"/>
+  <text x="288" y="179" class="f" font-size="11.5" fill="#202124">Nome: Tesla Play Center</text>
+  <rect x="513" y="160" width="242" height="30" rx="4" fill="#f8f9fa" stroke="#dadce0"/>
+  <text x="523" y="179" class="f" font-size="11.5" fill="#202124">E-mail suporte: seuemail@gmail.com</text>
+
+  <!-- Step 2: Público-alvo (Externo) - Callout 2 -->
+  <circle cx="260" cy="218" r="9" fill="#1a73e8"/>
+  <text x="260" y="222" text-anchor="middle" class="f" font-size="10.5" font-weight="700" fill="#ffffff">2</text>
+  <text x="278" y="222" class="f" font-size="12.5" font-weight="700" fill="#202124">Público-alvo</text>
+
+  <rect x="278" y="230" width="160" height="44" rx="6" fill="#f8f9fa" stroke="#dadce0"/>
+  <circle cx="294" cy="252" r="6" fill="none" stroke="#9aa0a6" stroke-width="1.8"/>
+  <text x="308" y="249" class="f" font-size="11.5" fill="#80868b">Interno</text>
+  <text x="308" y="263" class="f" font-size="9.5" fill="#9aa0a6">Apenas Workspace</text>
+
+  <rect x="448" y="230" width="307" height="44" rx="6" fill="#e8f0fe" stroke="#e82127" stroke-width="2"/>
+  <circle cx="464" cy="252" r="6" fill="none" stroke="#1a73e8" stroke-width="2"/>
+  <circle cx="464" cy="252" r="3" fill="#1a73e8"/>
+  <text x="478" y="249" class="f" font-size="12" font-weight="700" fill="#174ea6">Externo (External)</text>
+  <text x="478" y="264" class="f" font-size="10" fill="#174ea6">Obrigatório para contas pessoais @gmail.com</text>
+
+  <!-- Step 3: Contato -->
+  <circle cx="260" cy="300" r="9" fill="#1a73e8"/>
+  <text x="260" y="304" text-anchor="middle" class="f" font-size="10.5" font-weight="700" fill="#ffffff">3</text>
+  <text x="278" y="304" class="f" font-size="12" font-weight="700" fill="#202124">Informações de contato:</text>
+  <rect x="466" y="286" width="289" height="28" rx="4" fill="#f8f9fa" stroke="#dadce0"/>
+  <text x="478" y="304" class="f" font-size="11.5" fill="#202124">seuemail@gmail.com</text>
+
+  <!-- Step 4: Concluir & Criar (Callout 3) -->
+  <circle cx="260" cy="342" r="9" fill="#1a73e8"/>
+  <text x="260" y="346" text-anchor="middle" class="f" font-size="10.5" font-weight="700" fill="#ffffff">4</text>
+  <rect x="278" y="331" width="15" height="15" rx="3" fill="#1a73e8"/>
+  <path d="M281 339l3 3 6-6" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="300" y="343" class="f" font-size="11.5" fill="#3c4043">Concordo com a Política de dados do usuário dos serviços de API do Google</text>
+
+  <rect x="278" y="366" width="128" height="36" rx="4" fill="#1a73e8" stroke="#e82127" stroke-width="2.2"/>
+  <text x="342" y="389" text-anchor="middle" class="f" font-size="13" font-weight="700" fill="#ffffff">CRIAR</text>
+
+  <rect x="422" y="366" width="333" height="36" rx="6" fill="#fef7e0" stroke="#fdd663"/>
+  <text x="434" y="388" class="f" font-size="10" font-weight="600" fill="#b06000">Layout antigo? Abra "Tela de permissão OAuth".</text>
+
+  <!-- Callout Pins -->
+  <g>
+    <circle cx="198" cy="130" r="12" fill="#e82127" stroke="#ffffff" stroke-width="2"/>
+    <text x="198" y="134.5" text-anchor="middle" class="f" font-size="12" font-weight="800" fill="#ffffff">1</text>
+  </g>
+  <g>
+    <circle cx="755" cy="232" r="12" fill="#e82127" stroke="#ffffff" stroke-width="2"/>
+    <text x="755" y="236.5" text-anchor="middle" class="f" font-size="12" font-weight="800" fill="#ffffff">2</text>
+  </g>
+  <g>
+    <circle cx="278" cy="366" r="12" fill="#e82127" stroke="#ffffff" stroke-width="2"/>
+    <text x="278" y="370.5" text-anchor="middle" class="f" font-size="12" font-weight="800" fill="#ffffff">3</text>
+  </g>
+</svg>
