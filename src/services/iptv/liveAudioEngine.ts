@@ -21,10 +21,13 @@ function bytesToHexKey(bytes: Uint8Array | undefined): string {
 
 /**
  * Pure Web Audio + WebCodecs AudioDecoder engine for live/VOD IPTV playback in Tesla Drive Mode.
- * Uses ZERO <video> and ZERO <audio> elements, providing a stable PTS-locked AudioContext master clock.
+ * Uses ZERO <video> elements and supports routing GainNode output to an external
+ * MediaStreamAudioDestinationNode -> <audio> bridge (for Chromium/Tesla MediaSession),
+ * falling back to AudioContext.destination when no external destination is supplied.
  */
 export class LiveAudioEngine {
   private getSharedContext?: () => AudioContext | null;
+  private getOutputDestination?: (ctx: AudioContext) => AudioNode | null;
   private audioCtx: AudioContext | null = null;
   private ownsContext = true;
   private gainNode: GainNode | null = null;
@@ -47,8 +50,12 @@ export class LiveAudioEngine {
   private fallbackBatch: DemuxedAudioFrame[] = [];
   private pendingFrames: DemuxedAudioFrame[] = [];
 
-  constructor(getSharedContext?: () => AudioContext | null) {
+  constructor(
+    getSharedContext?: () => AudioContext | null,
+    getOutputDestination?: (ctx: AudioContext) => AudioNode | null
+  ) {
     this.getSharedContext = getSharedContext;
+    this.getOutputDestination = getOutputDestination;
   }
 
   private ensureContext(): AudioContext | null {
@@ -69,7 +76,12 @@ export class LiveAudioEngine {
       }
       this.gainNode = this.audioCtx.createGain();
       this.gainNode.gain.value = this.isMuted ? 0 : 1;
-      this.gainNode.connect(this.audioCtx.destination);
+      const externalDest = this.getOutputDestination?.(this.audioCtx) ?? null;
+      if (externalDest && externalDest.context === this.audioCtx) {
+        this.gainNode.connect(externalDest);
+      } else {
+        this.gainNode.connect(this.audioCtx.destination);
+      }
     }
     return this.audioCtx;
   }

@@ -9,7 +9,10 @@ import {
 import { RefreshCw, Cloud, Tv } from 'lucide-react';
 import type { IptvChannel } from '../types/tesla';
 import { WebGLYuvRenderer } from '../utils/webglYuvRenderer';
-import { activateWebAudioKeepAlive } from '../utils/driveVideoGuard';
+import {
+  activateWebAudioKeepAlive,
+  suspendWebAudioKeepAlive,
+} from '../utils/driveVideoGuard';
 import { iptvFetch, IptvTransportError } from '../services/iptv/iptvTransport';
 import {
   MpegTsDemuxer,
@@ -27,10 +30,16 @@ export interface IptvStreamStatusInfo {
   streamMode?: 'HLS' | 'MPEG-TS' | 'MP4';
   viaWorker?: boolean;
   audioWarning?: string | null;
+  isVodSeekable?: boolean;
+  durationSec?: number;
 }
 
 export interface IptvCanvasPlayerHandle {
+  play: () => void;
+  pause: () => void;
   togglePlay: () => void;
+  seekBy: (deltaSeconds: number) => void;
+  seekTo: (targetSeconds: number) => void;
   toggleMute: () => void;
   reconnect: () => void;
 }
@@ -42,7 +51,21 @@ interface IptvCanvasPlayerProps {
   onPlayStateChange: (playing: boolean) => void;
   onMuteStateChange: (muted: boolean) => void;
   onStreamInfoChange?: (info: IptvStreamStatusInfo) => void;
+  onTimeUpdate?: (currentTimeSec: number, durationSec: number) => void;
+  onBufferUpdate?: (bufferedStartSec: number, bufferedEndSec: number) => void;
+  onSeekingStateChange?: (isSeeking: boolean) => void;
   onOpenWorkerSettings?: () => void;
+}
+
+interface ActiveVodMp4Session {
+  sessionId: number;
+  finalUrl: string;
+  viaWorker: boolean;
+  userAgent?: string;
+  referrer?: string;
+  demuxer: Fmp4StreamDemuxer;
+  rangeAbortController: AbortController | null;
+  rangeSeq: number;
 }
 
 interface WorkerPictureReadyMessage {
@@ -51,6 +74,17 @@ interface WorkerPictureReadyMessage {
   height?: number;
   renderStateId?: number;
   data?: ArrayBuffer;
+}
+
+function parseContentRangeStart(
+  header: string | null,
+  fallbackOffset: number
+): number {
+  if (!header) return fallbackOffset;
+  const match = header.match(/bytes\s+(\d+)-/i);
+  if (!match) return fallbackOffset;
+  const parsed = Number.parseInt(match[1], 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallbackOffset;
 }
 
 const MAX_ENCODED_VIDEO_QUEUE = 600;
@@ -135,6 +169,9 @@ export const IptvCanvasPlayer = forwardRef<
       onPlayStateChange,
       onMuteStateChange,
       onStreamInfoChange,
+      onTimeUpdate,
+      onBufferUpdate,
+      onSeekingStateChange,
       onOpenWorkerSettings,
     },
     ref
@@ -145,6 +182,12 @@ export const IptvCanvasPlayer = forwardRef<
     const sessionIdRef = useRef<number>(0);
     const abortControllerRef = useRef<AbortController | null>(null);
     const sharedAudioCtxRef = useRef<AudioContext | null>(null);
+    const outputAudioRef = useRef<HTMLAudioElement | null>(null);
+    const sharedMediaStreamDestRef =
+      useRef<MediaStreamAudioDestinationNode | null>(null);
+    const sharedKeepLiveSourceRef = useRef<ConstantSourceNode | null>(null);
+    const internalAudioPauseRef = useRef<boolean>(false);
+    const lastGestureAudioUnlockAtRef = useRef<number>(0);
     const audioEngineRef = useRef<LiveAudioEngine | null>(null);
 
     // WebCodecs VideoDecoder & TinyH264 WASM fallback refs
@@ -171,6 +214,15 @@ export const IptvCanvasPlayer = forwardRef<
     const isLiveStreamRef = useRef<boolean>(false);
     const vodStreamEndedRef = useRef<boolean>(false);
     const vodDecoderFlushedRef = useRef<boolean>(false);
+    const activeVodMp4Ref = useRef<ActiveVodMp4Session | null>(null);
+    const vodDurationSecRef = useRef<number>(0);
+    const vodIsSeekableRef = useRef<boolean>(false);
+    const vodCurrentSecRef = useRef<number>(0);
+    const isVodSeekingRef = useRef<boolean>(false);
+    const lastEmittedVodSecRef = useRef<number>(-1);
+    const lastEmittedVodDurRef = useRef<number>(-1);
+    const lastEmittedVodBufStartRef = useRef<number>(-1);
+    const lastEmittedVodBufEndRef = useRef<number>(-1);
     const fallbackClockAnchorRef = useRef<{
       mediaPtsSec: number;
       perfNowMs: number;
@@ -192,6 +244,9 @@ export const IptvCanvasPlayer = forwardRef<
     const onPlayStateChangeRef = useRef(onPlayStateChange);
     const onMuteStateChangeRef = useRef(onMuteStateChange);
     const onStreamInfoChangeRef = useRef(onStreamInfoChange);
+    const onTimeUpdateRef = useRef(onTimeUpdate);
+    const onBufferUpdateRef = useRef(onBufferUpdate);
+    const onSeekingStateChangeRef = useRef(onSeekingStateChange);
 
     const [statusText, setStatusText] = useState<string>(
       'Selecione um canal para iniciar a reprodução.'
@@ -208,13 +263,19 @@ export const IptvCanvasPlayer = forwardRef<
       onPlayStateChangeRef.current = onPlayStateChange;
       onMuteStateChangeRef.current = onMuteStateChange;
       onStreamInfoChangeRef.current = onStreamInfoChange;
+      onTimeUpdateRef.current = onTimeUpdate;
+      onBufferUpdateRef.current = onBufferUpdate;
+      onSeekingStateChangeRef.current = onSeekingStateChange;
     }, [
       channel,
       isMuted,
       isPlaying,
+      onBufferUpdate,
       onMuteStateChange,
       onPlayStateChange,
+      onSeekingStateChange,
       onStreamInfoChange,
+      onTimeUpdate,
     ]);
 
     const emitStreamInfo = useCallback(
@@ -226,7 +287,46 @@ export const IptvCanvasPlayer = forwardRef<
           streamMode: currentStreamModeRef.current,
           viaWorker: currentViaWorkerRef.current,
           audioWarning: audioWarningRef.current,
+          isVodSeekable: vodIsSeekableRef.current,
+          durationSec: vodDurationSecRef.current || undefined,
         });
+      },
+      []
+    );
+
+    const emitVodTimeUpdate = useCallback(
+      (currentSec: number, durationSec?: number) => {
+        if (typeof durationSec === 'number') {
+          vodDurationSecRef.current = Math.max(0, durationSec);
+        }
+        const curFloor = Math.max(0, Math.floor(currentSec));
+        const durFloor = Math.max(0, Math.floor(vodDurationSecRef.current));
+        if (
+          curFloor !== lastEmittedVodSecRef.current ||
+          durFloor !== lastEmittedVodDurRef.current
+        ) {
+          lastEmittedVodSecRef.current = curFloor;
+          lastEmittedVodDurRef.current = durFloor;
+          onTimeUpdateRef.current?.(curFloor, durFloor);
+        }
+      },
+      []
+    );
+
+    const emitVodBufferUpdate = useCallback(
+      (startSec: number, endSec: number) => {
+        const dur = vodDurationSecRef.current;
+        const safeStart = Math.max(0, Math.floor(startSec));
+        const clampedEnd = dur > 0 ? Math.min(endSec, dur) : endSec;
+        const safeEnd = Math.max(safeStart, Math.ceil(clampedEnd));
+        if (
+          safeStart !== lastEmittedVodBufStartRef.current ||
+          safeEnd !== lastEmittedVodBufEndRef.current
+        ) {
+          lastEmittedVodBufStartRef.current = safeStart;
+          lastEmittedVodBufEndRef.current = safeEnd;
+          onBufferUpdateRef.current?.(safeStart, safeEnd);
+        }
       },
       []
     );
@@ -269,6 +369,76 @@ export const IptvCanvasPlayer = forwardRef<
       }
       return sharedAudioCtxRef.current;
     }, []);
+
+    // Route Web Audio GainNode -> MediaStreamAudioDestinationNode -> hidden <audio>
+    // so Chromium/Tesla registers MediaSession and Miniplayer controls for IPTV.
+    const getOrCreateOutputDestination = useCallback(
+      (ctx: AudioContext): AudioNode | null => {
+        const audioEl = outputAudioRef.current;
+        if (
+          !audioEl ||
+          typeof ctx.createMediaStreamDestination !== 'function'
+        ) {
+          return null;
+        }
+        if (
+          sharedMediaStreamDestRef.current &&
+          sharedMediaStreamDestRef.current.context === ctx
+        ) {
+          if (audioEl.srcObject !== sharedMediaStreamDestRef.current.stream) {
+            audioEl.srcObject = sharedMediaStreamDestRef.current.stream;
+          }
+          return sharedMediaStreamDestRef.current;
+        }
+        try {
+          const dest = ctx.createMediaStreamDestination();
+          // Keep MediaStreamTrack ticking silently during buffering/channel switches
+          if (typeof ctx.createConstantSource === 'function') {
+            try {
+              const keepLive = ctx.createConstantSource();
+              keepLive.offset.value = 0;
+              keepLive.connect(dest);
+              keepLive.start();
+              sharedKeepLiveSourceRef.current = keepLive;
+            } catch {
+              // ignore if ConstantSourceNode is unavailable
+            }
+          }
+          sharedMediaStreamDestRef.current = dest;
+          audioEl.srcObject = dest.stream;
+          audioEl.muted = false;
+          return dest;
+        } catch {
+          sharedMediaStreamDestRef.current = null;
+          return null;
+        }
+      },
+      []
+    );
+
+    const syncOutputAudioPlayback = useCallback(
+      (shouldPlay: boolean) => {
+        const audioEl = outputAudioRef.current;
+        if (!audioEl) return;
+        if (shouldPlay) {
+          const sharedCtx = getOrCreateSharedAudioContext();
+          if (sharedCtx) {
+            getOrCreateOutputDestination(sharedCtx);
+          }
+          internalAudioPauseRef.current = false;
+          if (audioEl.srcObject && audioEl.paused) {
+            audioEl.muted = false;
+            audioEl.play().catch(() => undefined);
+          }
+        } else {
+          internalAudioPauseRef.current = true;
+          if (!audioEl.paused) {
+            audioEl.pause();
+          }
+        }
+      },
+      [getOrCreateOutputDestination, getOrCreateSharedAudioContext]
+    );
 
     const closeVideoDecoder = useCallback(() => {
       if (videoDecoderRef.current) {
@@ -341,6 +511,10 @@ export const IptvCanvasPlayer = forwardRef<
                     msg.height
                   );
                   lastFrameRenderedAtRef.current = performance.now();
+                  if (isVodSeekingRef.current) {
+                    isVodSeekingRef.current = false;
+                    onSeekingStateChangeRef.current?.(false);
+                  }
                   const resStr = `${msg.width}x${msg.height}`;
                   if (currentResolutionRef.current !== resStr) {
                     currentResolutionRef.current = resStr;
@@ -502,6 +676,10 @@ export const IptvCanvasPlayer = forwardRef<
     );
 
     const teardownSession = useCallback(() => {
+      if (activeVodMp4Ref.current) {
+        activeVodMp4Ref.current.rangeAbortController?.abort();
+        activeVodMp4Ref.current = null;
+      }
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
         abortControllerRef.current = null;
@@ -517,6 +695,17 @@ export const IptvCanvasPlayer = forwardRef<
       isLiveStreamRef.current = false;
       vodStreamEndedRef.current = false;
       vodDecoderFlushedRef.current = false;
+      vodDurationSecRef.current = 0;
+      vodIsSeekableRef.current = false;
+      vodCurrentSecRef.current = 0;
+      isVodSeekingRef.current = false;
+      lastEmittedVodSecRef.current = -1;
+      lastEmittedVodDurRef.current = -1;
+      lastEmittedVodBufStartRef.current = -1;
+      lastEmittedVodBufEndRef.current = -1;
+      onSeekingStateChangeRef.current?.(false);
+      emitVodTimeUpdate(0, 0);
+      emitVodBufferUpdate(0, 0);
       fallbackClockAnchorRef.current = null;
       lastFrameRenderedAtRef.current = 0;
       streamConnectedAtRef.current = 0;
@@ -532,7 +721,205 @@ export const IptvCanvasPlayer = forwardRef<
         audioEngineRef.current = null;
       }
       webglRendererRef.current?.clearFrame();
-    }, [closeAllDecodedVideoFrames, closeVideoDecoder]);
+    }, [
+      closeAllDecodedVideoFrames,
+      closeVideoDecoder,
+      emitVodBufferUpdate,
+      emitVodTimeUpdate,
+    ]);
+
+    const waitForQueueBackpressure = useCallback(async (signal: AbortSignal) => {
+      while (!signal.aborted) {
+        const vLen = encodedVideoQueueRef.current.length;
+        const aLen = encodedAudioQueueRef.current.length;
+        const videoFull =
+          vLen > 120 &&
+          (aLen > 20 ||
+            audioWarningRef.current !== null ||
+            lastFrameRenderedAtRef.current > 0);
+        const audioFull = aLen > 220 && vLen > 15;
+        const hardCap = vLen > 600 || aLen > 1500;
+        if (!videoFull && !audioFull && !hardCap) break;
+        await sleepAbortable(100, signal);
+      }
+    }, []);
+
+    // HTTP Range Seek for IPTV VOD MP4 streams using mp4box.seek() + Range: bytes=<offset>-
+    const seekVodMp4To = useCallback(
+      (targetSeconds: number) => {
+        const vod = activeVodMp4Ref.current;
+        if (
+          !vod ||
+          vod.sessionId !== sessionIdRef.current ||
+          !vodIsSeekableRef.current ||
+          vodDurationSecRef.current <= 0
+        ) {
+          return;
+        }
+
+        const clampedTarget = Math.max(
+          0,
+          Math.min(targetSeconds, Math.max(0, vodDurationSecRef.current - 0.5))
+        );
+
+        vod.rangeAbortController?.abort();
+
+        const seekInfo = vod.demuxer.seek(clampedTarget);
+        if (!seekInfo) return;
+
+        // Flush decoders, queues & audio timeline cleanly before streaming from the target keyframe
+        closeAllDecodedVideoFrames();
+        encodedVideoQueueRef.current = [];
+        encodedAudioQueueRef.current = [];
+        closeVideoDecoder();
+        renderStateIdRef.current += 1;
+        audioEngineRef.current?.resetTimeline();
+        alignedStartPtsRef.current = null;
+        alignedAtMsRef.current = 0;
+        audioClockLostAtMsRef.current = 0;
+        fallbackClockAnchorRef.current = null;
+        vodStreamEndedRef.current = false;
+        vodDecoderFlushedRef.current = false;
+
+        vodCurrentSecRef.current = seekInfo.timeSec;
+        emitVodTimeUpdate(seekInfo.timeSec, vodDurationSecRef.current);
+        emitVodBufferUpdate(seekInfo.timeSec, seekInfo.timeSec);
+        isVodSeekingRef.current = true;
+        onSeekingStateChangeRef.current?.(true);
+
+        const rangeController = new AbortController();
+        vod.rangeAbortController = rangeController;
+        const myRangeSeq = ++vod.rangeSeq;
+        const parentSignal = abortControllerRef.current?.signal;
+        const onParentAbort = () => rangeController.abort();
+        if (parentSignal) {
+          if (parentSignal.aborted) {
+            rangeController.abort();
+          } else {
+            parentSignal.addEventListener('abort', onParentAbort, {
+              once: true,
+            });
+          }
+        }
+
+        const rangeSignal = rangeController.signal;
+
+        void (async () => {
+          try {
+            const fetched = await iptvFetch(vod.finalUrl, {
+              signal: rangeSignal,
+              timeoutMs: 20000,
+              preferWorker: vod.viaWorker,
+              userAgent: vod.userAgent,
+              referrer: vod.referrer,
+              range: `bytes=${seekInfo.offset}-`,
+            });
+            if (
+              rangeSignal.aborted ||
+              vod.sessionId !== sessionIdRef.current ||
+              myRangeSeq !== vod.rangeSeq
+            ) {
+              return;
+            }
+
+            let fileOffset =
+              fetched.response.status === 206
+                ? parseContentRangeStart(
+                    fetched.response.headers.get('content-range'),
+                    seekInfo.offset
+                  )
+                : 0;
+
+            if (!fetched.response.body) {
+              const allBytes = new Uint8Array(
+                await fetched.response.arrayBuffer()
+              );
+              if (
+                rangeSignal.aborted ||
+                vod.sessionId !== sessionIdRef.current ||
+                myRangeSeq !== vod.rangeSeq
+              ) {
+                return;
+              }
+              vod.demuxer.pushAtOffset(allBytes, fileOffset);
+              vod.demuxer.flush();
+              vodStreamEndedRef.current = true;
+              if (
+                isVodSeekingRef.current &&
+                encodedVideoQueueRef.current.length === 0 &&
+                decodedVideoFramesRef.current.length === 0
+              ) {
+                isVodSeekingRef.current = false;
+                onSeekingStateChangeRef.current?.(false);
+              }
+              return;
+            }
+
+            const reader = fetched.response.body.getReader();
+            try {
+              while (
+                !rangeSignal.aborted &&
+                vod.sessionId === sessionIdRef.current &&
+                myRangeSeq === vod.rangeSeq
+              ) {
+                await waitForQueueBackpressure(rangeSignal);
+                if (
+                  rangeSignal.aborted ||
+                  vod.sessionId !== sessionIdRef.current ||
+                  myRangeSeq !== vod.rangeSeq
+                ) {
+                  break;
+                }
+                const { done, value } = await reader.read();
+                if (done || !value) {
+                  if (
+                    !rangeSignal.aborted &&
+                    vod.sessionId === sessionIdRef.current &&
+                    myRangeSeq === vod.rangeSeq
+                  ) {
+                    vod.demuxer.flush();
+                    vodStreamEndedRef.current = true;
+                    if (
+                      isVodSeekingRef.current &&
+                      encodedVideoQueueRef.current.length === 0 &&
+                      decodedVideoFramesRef.current.length === 0
+                    ) {
+                      isVodSeekingRef.current = false;
+                      onSeekingStateChangeRef.current?.(false);
+                    }
+                  }
+                  break;
+                }
+                vod.demuxer.pushAtOffset(value, fileOffset);
+                fileOffset += value.byteLength;
+              }
+            } finally {
+              await reader.cancel().catch(() => undefined);
+            }
+          } catch {
+            if (
+              !rangeSignal.aborted &&
+              vod.sessionId === sessionIdRef.current &&
+              myRangeSeq === vod.rangeSeq
+            ) {
+              isVodSeekingRef.current = false;
+              onSeekingStateChangeRef.current?.(false);
+            }
+          } finally {
+            if (parentSignal) {
+              parentSignal.removeEventListener('abort', onParentAbort);
+            }
+          }
+        })();
+      },
+      [
+        closeAllDecodedVideoFrames,
+        closeVideoDecoder,
+        emitVodBufferUpdate,
+        emitVodTimeUpdate,
+        waitForQueueBackpressure,
+      ]
+    );
 
     /**
      * Trims BOTH encoded video and encoded audio to the EXACT same keyframe PTS near the live edge
@@ -652,11 +1039,17 @@ export const IptvCanvasPlayer = forwardRef<
         abortControllerRef.current = controller;
         const signal = controller.signal;
 
-        const audioEngine = new LiveAudioEngine(getOrCreateSharedAudioContext);
+        const audioEngine = new LiveAudioEngine(
+          getOrCreateSharedAudioContext,
+          getOrCreateOutputDestination
+        );
         audioEngine.setMuted(isMutedRef.current);
         audioEngine.setPaused(!isPlayingRef.current);
         if (isPlayingRef.current) {
           audioEngine.unlockFromGesture();
+          syncOutputAudioPlayback(true);
+        } else {
+          syncOutputAudioPlayback(false);
         }
         audioEngineRef.current = audioEngine;
 
@@ -697,24 +1090,21 @@ export const IptvCanvasPlayer = forwardRef<
         const fmp4Demuxer = new Fmp4StreamDemuxer({
           onVideoFrame: pushVideoFrameToQueue,
           onAudioFrame: pushAudioFrameToQueue,
+          onReady: ({ durationSec, isSeekable }) => {
+            if (sessionId !== sessionIdRef.current) return;
+            if (currentStreamModeRef.current === 'MP4' && durationSec > 0) {
+              vodDurationSecRef.current = durationSec;
+              vodIsSeekableRef.current = isSeekable;
+              emitVodTimeUpdate(vodCurrentSecRef.current, durationSec);
+              emitStreamInfo(
+                lastFrameRenderedAtRef.current > 0 ? 'playing' : 'loading'
+              );
+            }
+          },
           onUnsupportedAudio: handleUnsupportedAudio,
         });
 
-        const waitForBackpressure = async () => {
-          while (!signal.aborted) {
-            const vLen = encodedVideoQueueRef.current.length;
-            const aLen = encodedAudioQueueRef.current.length;
-            const videoFull =
-              vLen > 120 &&
-              (aLen > 20 ||
-                audioWarningRef.current !== null ||
-                lastFrameRenderedAtRef.current > 0);
-            const audioFull = aLen > 220 && vLen > 15;
-            const hardCap = vLen > 600 || aLen > 1500;
-            if (!videoFull && !audioFull && !hardCap) break;
-            await sleepAbortable(100, signal);
-          }
-        };
+        const waitForBackpressure = () => waitForQueueBackpressure(signal);
 
         try {
           const initial = await iptvFetch(activeChannel.url, {
@@ -857,6 +1247,16 @@ export const IptvCanvasPlayer = forwardRef<
             if (looksLikeMp4Bytes(allBytes)) {
               currentStreamModeRef.current = 'MP4';
               isLiveStreamRef.current = false;
+              activeVodMp4Ref.current = {
+                sessionId,
+                finalUrl,
+                viaWorker: initial.viaWorker,
+                userAgent: activeChannel.userAgent,
+                referrer: activeChannel.referrer,
+                demuxer: fmp4Demuxer,
+                rangeAbortController: null,
+                rangeSeq: 0,
+              };
               fmp4Demuxer.push(allBytes);
               fmp4Demuxer.flush();
               vodStreamEndedRef.current = true;
@@ -958,6 +1358,23 @@ export const IptvCanvasPlayer = forwardRef<
             if (isMp4) {
               currentStreamModeRef.current = 'MP4';
               isLiveStreamRef.current = false;
+
+              const initialRangeController = new AbortController();
+              const onParentAbort = () => initialRangeController.abort();
+              signal.addEventListener('abort', onParentAbort, { once: true });
+
+              const vodSession: ActiveVodMp4Session = {
+                sessionId,
+                finalUrl,
+                viaWorker: initial.viaWorker,
+                userAgent: activeChannel.userAgent,
+                referrer: activeChannel.referrer,
+                demuxer: fmp4Demuxer,
+                rangeAbortController: initialRangeController,
+                rangeSeq: 0,
+              };
+              activeVodMp4Ref.current = vodSession;
+
               setStatusText(
                 `Recebendo stream MP4${
                   initial.viaWorker ? ' via Stream Worker' : ' (direto)'
@@ -966,14 +1383,52 @@ export const IptvCanvasPlayer = forwardRef<
               emitStreamInfo('loading');
               fmp4Demuxer.push(firstChunk);
 
-              while (!signal.aborted) {
-                await waitForBackpressure();
-                const { done, value } = await reader.read();
-                if (done || !value) break;
-                fmp4Demuxer.push(value);
+              try {
+                while (
+                  !signal.aborted &&
+                  !initialRangeController.signal.aborted &&
+                  vodSession.rangeSeq === 0
+                ) {
+                  await waitForQueueBackpressure(initialRangeController.signal);
+                  if (
+                    signal.aborted ||
+                    initialRangeController.signal.aborted ||
+                    vodSession.rangeSeq !== 0
+                  ) {
+                    break;
+                  }
+                  const { done, value } = await reader.read();
+                  if (done || !value) break;
+                  if (
+                    signal.aborted ||
+                    initialRangeController.signal.aborted ||
+                    vodSession.rangeSeq !== 0
+                  ) {
+                    break;
+                  }
+                  fmp4Demuxer.push(value);
+                }
+                if (
+                  !signal.aborted &&
+                  !initialRangeController.signal.aborted &&
+                  vodSession.rangeSeq === 0
+                ) {
+                  fmp4Demuxer.flush();
+                  vodStreamEndedRef.current = true;
+                }
+              } catch (rangeErr) {
+                // If aborted solely because the user triggered an HTTP Range Seek, exit silently
+                if (
+                  initialRangeController.signal.aborted &&
+                  !signal.aborted &&
+                  vodSession.rangeSeq > 0
+                ) {
+                  return;
+                }
+                throw rangeErr;
+              } finally {
+                signal.removeEventListener('abort', onParentAbort);
               }
-              fmp4Demuxer.flush();
-              vodStreamEndedRef.current = true;
               return;
             }
 
@@ -1097,10 +1552,14 @@ export const IptvCanvasPlayer = forwardRef<
       },
       [
         emitStreamInfo,
+        emitVodTimeUpdate,
+        getOrCreateOutputDestination,
         getOrCreateSharedAudioContext,
         pushAudioFrameToQueue,
         pushVideoFrameToQueue,
+        syncOutputAudioPlayback,
         teardownSession,
+        waitForQueueBackpressure,
       ]
     );
 
@@ -1118,14 +1577,34 @@ export const IptvCanvasPlayer = forwardRef<
       };
     }, [channel?.id, channel?.url, teardownSession]);
 
-    // Clean up WASM worker and shared AudioContext on component unmount
+    // Clean up WASM worker, MediaStream audio bridge and shared AudioContext on component unmount
     useEffect(() => {
+      const outputAudioEl = outputAudioRef.current;
       return () => {
         if (workerRef.current) {
           workerRef.current.terminate();
           workerRef.current = null;
           workerReadyRef.current = false;
         }
+        internalAudioPauseRef.current = true;
+        if (outputAudioEl) {
+          try {
+            outputAudioEl.pause();
+            outputAudioEl.srcObject = null;
+          } catch {
+            // ignore
+          }
+        }
+        if (sharedKeepLiveSourceRef.current) {
+          try {
+            sharedKeepLiveSourceRef.current.stop();
+            sharedKeepLiveSourceRef.current.disconnect();
+          } catch {
+            // ignore
+          }
+          sharedKeepLiveSourceRef.current = null;
+        }
+        sharedMediaStreamDestRef.current = null;
         if (sharedAudioCtxRef.current) {
           try {
             void sharedAudioCtxRef.current.close();
@@ -1137,30 +1616,60 @@ export const IptvCanvasPlayer = forwardRef<
       };
     }, []);
 
-    // Synchronize Play/Pause and Mute with LiveAudioEngine
+    // Synchronize Play/Pause and Mute with LiveAudioEngine and the hidden <audio> MediaStream bridge
     useEffect(() => {
-      audioEngineRef.current?.setPaused(!isPlaying);
-      if (isPlaying) {
+      const active = Boolean(channel) && isPlaying;
+      audioEngineRef.current?.setPaused(!active);
+      syncOutputAudioPlayback(active);
+      if (active) {
+        activateWebAudioKeepAlive();
         fallbackClockAnchorRef.current = null;
         audioClockLostAtMsRef.current = 0;
+      } else {
+        suspendWebAudioKeepAlive();
+        if (
+          !channel &&
+          sharedAudioCtxRef.current &&
+          sharedAudioCtxRef.current.state === 'running'
+        ) {
+          sharedAudioCtxRef.current.suspend().catch(() => undefined);
+        }
       }
-    }, [isPlaying]);
+    }, [channel, isPlaying, syncOutputAudioPlayback]);
 
     useEffect(() => {
       audioEngineRef.current?.setMuted(isMuted);
     }, [isMuted]);
 
-    // Unlock shared Web Audio context synchronously on any touch/click (including selecting first channel)
+    // Unlock shared Web Audio context + MediaStream <audio> synchronously on any touch/click
     useEffect(() => {
       const unlock = () => {
         const shouldUnlock = !channelRef.current || isPlayingRef.current;
         if (!shouldUnlock) return;
-        activateWebAudioKeepAlive();
+        const wasAudioBlocked = Boolean(
+          channelRef.current &&
+            isPlayingRef.current &&
+            ((sharedAudioCtxRef.current &&
+              sharedAudioCtxRef.current.state === 'suspended') ||
+              (outputAudioRef.current &&
+                outputAudioRef.current.srcObject &&
+                outputAudioRef.current.paused))
+        );
         const sharedCtx = getOrCreateSharedAudioContext();
-        if (sharedCtx && sharedCtx.state === 'suspended') {
-          sharedCtx.resume().catch(() => undefined);
+        if (sharedCtx) {
+          getOrCreateOutputDestination(sharedCtx);
+          if (sharedCtx.state === 'suspended') {
+            sharedCtx.resume().catch(() => undefined);
+          }
         }
-        audioEngineRef.current?.unlockFromGesture();
+        if (channelRef.current && isPlayingRef.current) {
+          activateWebAudioKeepAlive();
+          syncOutputAudioPlayback(true);
+          audioEngineRef.current?.unlockFromGesture();
+          if (wasAudioBlocked) {
+            lastGestureAudioUnlockAtRef.current = performance.now();
+          }
+        }
       };
       window.addEventListener('pointerdown', unlock, true);
       window.addEventListener('click', unlock, true);
@@ -1168,7 +1677,11 @@ export const IptvCanvasPlayer = forwardRef<
         window.removeEventListener('pointerdown', unlock, true);
         window.removeEventListener('click', unlock, true);
       };
-    }, [getOrCreateSharedAudioContext]);
+    }, [
+      getOrCreateOutputDestination,
+      getOrCreateSharedAudioContext,
+      syncOutputAudioPlayback,
+    ]);
 
     // Main 60fps requestAnimationFrame loop: synchronized A/V startup, paced feeding, and PTS-locked rendering
     useEffect(() => {
@@ -1303,6 +1816,38 @@ export const IptvCanvasPlayer = forwardRef<
                     fallbackClockAnchorRef.current.mediaPtsSec + elapsedSec;
                 }
               }
+            }
+
+            // 2a. Report VOD MP4 playback time & buffered range to the seek bar and MediaSession
+            if (
+              !isLiveStreamRef.current &&
+              vodDurationSecRef.current > 0 &&
+              mediaSec !== null
+            ) {
+              const clampedMediaSec = Math.max(
+                0,
+                Math.min(mediaSec, vodDurationSecRef.current)
+              );
+              vodCurrentSecRef.current = clampedMediaSec;
+              emitVodTimeUpdate(clampedMediaSec, vodDurationSecRef.current);
+
+              let bufferedEnd = clampedMediaSec;
+              if (encodedVQ.length > 0) {
+                bufferedEnd = Math.max(
+                  bufferedEnd,
+                  encodedVQ[encodedVQ.length - 1].ptsSec
+                );
+              }
+              if (decodedQ.length > 0) {
+                bufferedEnd = Math.max(
+                  bufferedEnd,
+                  decodedQ[decodedQ.length - 1].timestamp / 1_000_000
+                );
+              }
+              emitVodBufferUpdate(
+                clampedMediaSec,
+                Math.min(bufferedEnd, vodDurationSecRef.current)
+              );
             }
 
             // 2b. Coordinated live-edge catch-up ONLY for LIVE MPEG-TS when playback fell far behind
@@ -1520,6 +2065,11 @@ export const IptvCanvasPlayer = forwardRef<
                 lastFrameRenderedAtRef.current = performance.now();
                 reconnectAttemptsRef.current = 0;
 
+                if (isVodSeekingRef.current) {
+                  isVodSeekingRef.current = false;
+                  onSeekingStateChangeRef.current?.(false);
+                }
+
                 const resStr = `${fw}x${fh}`;
                 if (wasFirstFrame || currentResolutionRef.current !== resStr) {
                   currentResolutionRef.current = resStr;
@@ -1528,6 +2078,27 @@ export const IptvCanvasPlayer = forwardRef<
                   emitStreamInfo('playing');
                 }
               }
+            }
+          }
+        } else if (
+          !isPlayingRef.current &&
+          channelRef.current &&
+          !isLiveStreamRef.current &&
+          vodDurationSecRef.current > 0
+        ) {
+          const encodedVQ = encodedVideoQueueRef.current;
+          if (encodedVQ.length > 0) {
+            const newestPts = encodedVQ[encodedVQ.length - 1].ptsSec;
+            emitVodBufferUpdate(
+              vodCurrentSecRef.current,
+              Math.min(
+                Math.max(vodCurrentSecRef.current, newestPts),
+                vodDurationSecRef.current
+              )
+            );
+            if (isVodSeekingRef.current && encodedVQ.some((f) => f.isKey)) {
+              isVodSeekingRef.current = false;
+              onSeekingStateChangeRef.current?.(false);
             }
           }
         }
@@ -1540,6 +2111,8 @@ export const IptvCanvasPlayer = forwardRef<
     }, [
       configureVideoDecoderForFrame,
       emitStreamInfo,
+      emitVodBufferUpdate,
+      emitVodTimeUpdate,
       performCoordinatedLiveCatchup,
       postNaluToTinyH264,
     ]);
@@ -1569,40 +2142,100 @@ export const IptvCanvasPlayer = forwardRef<
       return () => window.clearInterval(intervalId);
     }, []);
 
+    const playSynchronized = useCallback(() => {
+      if (!channelRef.current) return;
+      activateWebAudioKeepAlive();
+      const sharedCtx = getOrCreateSharedAudioContext();
+      if (sharedCtx) {
+        getOrCreateOutputDestination(sharedCtx);
+        if (sharedCtx.state === 'suspended') {
+          sharedCtx.resume().catch(() => undefined);
+        }
+      }
+      syncOutputAudioPlayback(true);
+      audioEngineRef.current?.setPaused(false);
+      audioEngineRef.current?.unlockFromGesture();
+      isPlayingRef.current = true;
+      onPlayStateChangeRef.current(true);
+    }, [
+      getOrCreateOutputDestination,
+      getOrCreateSharedAudioContext,
+      syncOutputAudioPlayback,
+    ]);
+
+    const pauseSynchronized = useCallback(() => {
+      syncOutputAudioPlayback(false);
+      audioEngineRef.current?.setPaused(true);
+      suspendWebAudioKeepAlive();
+      isPlayingRef.current = false;
+      onPlayStateChangeRef.current(false);
+    }, [syncOutputAudioPlayback]);
+
+    const togglePlaySynchronized = useCallback(() => {
+      if (!channelRef.current) return;
+      const justUnlockedAudio =
+        performance.now() - lastGestureAudioUnlockAtRef.current < 400;
+      const needsAudioStart = Boolean(
+        isPlayingRef.current &&
+          ((sharedAudioCtxRef.current &&
+            sharedAudioCtxRef.current.state === 'suspended') ||
+            (outputAudioRef.current &&
+              outputAudioRef.current.srcObject &&
+              outputAudioRef.current.paused))
+      );
+      if (!isPlayingRef.current || needsAudioStart || justUnlockedAudio) {
+        playSynchronized();
+      } else {
+        pauseSynchronized();
+      }
+    }, [pauseSynchronized, playSynchronized]);
+
     useImperativeHandle(
       ref,
       () => ({
-        togglePlay: () => {
-          activateWebAudioKeepAlive();
-          const sharedCtx = getOrCreateSharedAudioContext();
-          if (sharedCtx && sharedCtx.state === 'suspended') {
-            sharedCtx.resume().catch(() => undefined);
-          }
-          audioEngineRef.current?.unlockFromGesture();
-          const next = !isPlayingRef.current;
-          onPlayStateChangeRef.current(next);
-        },
+        play: playSynchronized,
+        pause: pauseSynchronized,
+        togglePlay: togglePlaySynchronized,
         toggleMute: () => {
           const next = !isMutedRef.current;
           onMuteStateChangeRef.current(next);
         },
+        seekBy: (deltaSeconds: number) => {
+          seekVodMp4To(vodCurrentSecRef.current + deltaSeconds);
+        },
+        seekTo: (targetSeconds: number) => {
+          seekVodMp4To(targetSeconds);
+        },
         reconnect: () => {
           activateWebAudioKeepAlive();
           const sharedCtx = getOrCreateSharedAudioContext();
-          if (sharedCtx && sharedCtx.state === 'suspended') {
-            sharedCtx.resume().catch(() => undefined);
+          if (sharedCtx) {
+            getOrCreateOutputDestination(sharedCtx);
+            if (sharedCtx.state === 'suspended') {
+              sharedCtx.resume().catch(() => undefined);
+            }
           }
+          syncOutputAudioPlayback(true);
           audioEngineRef.current?.unlockFromGesture();
+          isPlayingRef.current = true;
           onPlayStateChangeRef.current(true);
           void startChannelSessionRef.current(false);
         },
       }),
-      [getOrCreateSharedAudioContext]
+      [
+        getOrCreateOutputDestination,
+        getOrCreateSharedAudioContext,
+        pauseSynchronized,
+        playSynchronized,
+        seekVodMp4To,
+        syncOutputAudioPlayback,
+        togglePlaySynchronized,
+      ]
     );
 
     return (
       <div className="canvas-mode-stage" id="iptv-canvas-stage">
-        {/* Pure WebGL HTML5 <canvas> surface (ZERO <video> and ZERO <audio> tags in DOM) */}
+        {/* Pure WebGL HTML5 <canvas> surface (ZERO <video> tags; audio routed via MediaStreamAudioDestinationNode -> <audio>) */}
         <canvas
           ref={canvasRef}
           id="iptv-h264-canvas"
@@ -1610,14 +2243,16 @@ export const IptvCanvasPlayer = forwardRef<
           width={1280}
           height={720}
           onClick={() => {
-            activateWebAudioKeepAlive();
-            const sharedCtx = getOrCreateSharedAudioContext();
-            if (sharedCtx && sharedCtx.state === 'suspended') {
-              sharedCtx.resume().catch(() => undefined);
-            }
-            audioEngineRef.current?.unlockFromGesture();
-            if (channel) {
-              onPlayStateChange(!isPlaying);
+            if (channelRef.current) {
+              togglePlaySynchronized();
+            } else {
+              const sharedCtx = getOrCreateSharedAudioContext();
+              if (sharedCtx) {
+                getOrCreateOutputDestination(sharedCtx);
+                if (sharedCtx.state === 'suspended') {
+                  sharedCtx.resume().catch(() => undefined);
+                }
+              }
             }
           }}
         />
@@ -1663,6 +2298,7 @@ export const IptvCanvasPlayer = forwardRef<
                       className="canvas-hud-btn canvas-hud-btn--active"
                       onClick={() => {
                         activateWebAudioKeepAlive();
+                        syncOutputAudioPlayback(true);
                         void startChannelSession(false);
                       }}
                     >
@@ -1685,6 +2321,35 @@ export const IptvCanvasPlayer = forwardRef<
             )}
           </div>
         )}
+
+        {/* Hidden HTML5 <audio> fed by MediaStreamAudioDestinationNode for Tesla Miniplayer & MediaSession */}
+        <audio
+          ref={outputAudioRef}
+          playsInline
+          style={{ display: 'none' }}
+          onPause={() => {
+            if (
+              internalAudioPauseRef.current ||
+              !isPlayingRef.current ||
+              !channelRef.current
+            ) {
+              return;
+            }
+            pauseSynchronized();
+          }}
+          onPlay={() => {
+            const audioEl = outputAudioRef.current;
+            if (
+              !audioEl ||
+              audioEl.paused ||
+              isPlayingRef.current ||
+              !channelRef.current
+            ) {
+              return;
+            }
+            playSynchronized();
+          }}
+        />
       </div>
     );
   }

@@ -88,3 +88,18 @@ export function activateWebAudioKeepAlive(): void {
     // Ignore WebAudio restrictions
   }
 }
+
+/**
+ * Suspends the inaudible WebAudio keep-alive context when media is paused or inactive
+ * so Tesla's audio focus / Miniplayer does not treat a paused tab as actively outputting audio.
+ */
+export function suspendWebAudioKeepAlive(): void {
+  try {
+    if (audioCtx && audioCtx.state === 'running') {
+      audioCtx.suspend().catch(() => undefined);
+    }
+  } catch {
+    // Ignore WebAudio restrictions
+  }
+}
+

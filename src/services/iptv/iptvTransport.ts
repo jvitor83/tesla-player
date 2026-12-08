@@ -12,6 +12,7 @@ export interface IptvFetchOptions {
   filterLive?: boolean;
   userAgent?: string;
   referrer?: string;
+  range?: string;
 }
 
 export interface IptvFetchResult {
@@ -195,6 +196,9 @@ export async function iptvFetch(
     if (options.referrer) {
       headers['X-IPTV-Referer'] = options.referrer;
     }
+    if (options.range) {
+      headers.Range = options.range;
+    }
     if (allowGzip) {
       headers['X-IPTV-Accept-Gzip'] = '1';
     }
@@ -272,9 +276,17 @@ export async function iptvFetch(
 
   // Try direct CORS fetch first for HTTPS streams
   try {
+    const directHeaders: Record<string, string> = {};
+    if (options.range) {
+      directHeaders.Range = options.range;
+    }
     const directRes = await fetchWithAbortAndTimeout(
       cleanedUrl,
-      { method: 'GET', mode: 'cors' },
+      {
+        method: 'GET',
+        mode: 'cors',
+        ...(options.range ? { headers: directHeaders } : {}),
+      },
       options.signal,
       options.timeoutMs
     );

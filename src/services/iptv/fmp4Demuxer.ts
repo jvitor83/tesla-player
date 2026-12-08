@@ -8,6 +8,7 @@ import type {
 export interface Fmp4DemuxerCallbacks {
   onVideoFrame: (frame: DemuxedVideoFrame) => void;
   onAudioFrame: (frame: DemuxedAudioFrame) => void;
+  onReady?: (info: { durationSec: number; isSeekable: boolean }) => void;
   onUnsupportedAudio?: (codec: DemuxedAudioCodec, label: string) => void;
 }
 
@@ -145,6 +146,8 @@ export class Fmp4StreamDemuxer {
   private audioEditOffsetSec = 0;
   private audioChannels = 2;
   private audioAsc: Uint8Array = buildAudioSpecificConfig(48000, 2, 2);
+  private durationSec = 0;
+  private isSeekable = false;
 
   constructor(callbacks: Fmp4DemuxerCallbacks) {
     this.callbacks = callbacks;
@@ -161,6 +164,8 @@ export class Fmp4StreamDemuxer {
     this.videoDescription = undefined;
     this.audioTimescale = 48000;
     this.audioEditOffsetSec = 0;
+    this.durationSec = 0;
+    this.isSeekable = false;
     this.spsAnnexB = [];
     this.ppsAnnexB = [];
     this.setupHandlers();
@@ -173,6 +178,70 @@ export class Fmp4StreamDemuxer {
     const mp4Buf = MP4BoxBuffer.fromArrayBuffer(copy.buffer, this.fileOffset);
     this.fileOffset += copy.byteLength;
     this.mp4boxfile.appendBuffer(mp4Buf);
+  }
+
+  public pushAtOffset(bytes: Uint8Array, offset: number): void {
+    if (!bytes || bytes.byteLength === 0) return;
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const mp4Buf = MP4BoxBuffer.fromArrayBuffer(copy.buffer, offset);
+    this.fileOffset = offset + copy.byteLength;
+    this.mp4boxfile.appendBuffer(mp4Buf);
+  }
+
+  public seek(targetSec: number): { offset: number; timeSec: number } | null {
+    if (!this.isSeekable || this.durationSec <= 0) return null;
+    const clampedTarget = Math.max(
+      0,
+      Math.min(targetSec, Math.max(0, this.durationSec - 0.5))
+    );
+
+    const resetTrackReadState = () => {
+      for (const tid of [this.videoTrackId, this.audioTrackId]) {
+        if (tid === null) continue;
+        const trak = this.mp4boxfile.getTrackById(tid) as unknown as {
+          lastValidSample?: number;
+          samples?: unknown[];
+        } | null;
+        if (trak && Array.isArray(trak.samples)) {
+          trak.lastValidSample = 0;
+          try {
+            this.mp4boxfile.releaseUsedSamples(tid, trak.samples.length);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    };
+
+    try {
+      resetTrackReadState();
+      const firstSeek = this.mp4boxfile.seek(clampedTarget, true);
+      let finalSeek = firstSeek;
+
+      // Re-align audio and video to the exact video keyframe timestamp so A/V resumes locked on frame 1
+      if (
+        Number.isFinite(firstSeek.time) &&
+        firstSeek.time >= 0 &&
+        Math.abs(firstSeek.time - clampedTarget) > 0.05
+      ) {
+        resetTrackReadState();
+        finalSeek = this.mp4boxfile.seek(firstSeek.time, true);
+      }
+
+      if (!Number.isFinite(finalSeek.offset) || finalSeek.offset < 0) {
+        return null;
+      }
+
+      this.fileOffset = finalSeek.offset;
+      this.mp4boxfile.start();
+      return {
+        offset: finalSeek.offset,
+        timeSec: Math.max(0, finalSeek.time + this.videoEditOffsetSec),
+      };
+    } catch {
+      return null;
+    }
   }
 
   public flush(): void {
@@ -350,6 +419,35 @@ export class Fmp4StreamDemuxer {
           });
         }
       }
+
+      let durationSec = 0;
+      if (info.duration && info.timescale) {
+        durationSec = info.duration / info.timescale;
+      } else if (vTrack?.duration && vTrack?.timescale) {
+        durationSec = vTrack.duration / vTrack.timescale;
+      } else if (aTrack?.duration && aTrack?.timescale) {
+        durationSec = aTrack.duration / aTrack.timescale;
+      }
+      this.durationSec =
+        Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 0;
+
+      const primaryTrackId = this.videoTrackId ?? this.audioTrackId;
+      const primaryTrak =
+        primaryTrackId !== null
+          ? (this.mp4boxfile.getTrackById(primaryTrackId) as unknown as {
+              samples?: unknown[];
+            } | null)
+          : null;
+      const hasSampleTable = Boolean(
+        primaryTrak &&
+          Array.isArray(primaryTrak.samples) &&
+          primaryTrak.samples.length > 0
+      );
+      this.isSeekable = this.durationSec > 1 && hasSampleTable;
+      this.callbacks.onReady?.({
+        durationSec: this.durationSec,
+        isSeekable: this.isSeekable,
+      });
 
       this.mp4boxfile.start();
     };

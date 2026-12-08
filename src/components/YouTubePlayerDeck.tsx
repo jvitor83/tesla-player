@@ -1,4 +1,10 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useCallback,
+} from 'react';
 import {
   Play,
   Pause,
@@ -38,6 +44,8 @@ import {
   buildWorkerMagicLink,
 } from '../services/corsStreamResolver';
 import { useAutoMaximizeOnPlay } from '../hooks/useAutoMaximizeOnPlay';
+import { useTeslaMediaSession } from '../hooks/useTeslaMediaSession';
+import { MediaSeekBar } from './MediaSeekBar';
 
 interface YouTubePlayerDeckProps {
   currentVideo: YouTubeVideo;
@@ -84,6 +92,7 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
   const compositorCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
+  const isPlayingRef = useRef<boolean>(isPlaying);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [showQueueDrawer, setShowQueueDrawer] = useState<boolean>(true);
   const [wakeLockActive, setWakeLockActive] = useState<boolean>(false);
@@ -103,10 +112,30 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
     current: number;
     duration: number;
   }>({ videoId: currentVideo.id, current: 0, duration: 0 });
+  const [bufferState, setBufferState] = useState<{
+    videoId: string;
+    start: number;
+    end: number;
+  }>({ videoId: currentVideo.id, start: 0, end: 0 });
+  const [seekingState, setSeekingState] = useState<{
+    videoId: string;
+    active: boolean;
+  }>({ videoId: currentVideo.id, active: false });
+
   const playbackTime =
     playbackState.videoId === currentVideo.id
       ? playbackState
       : { videoId: currentVideo.id, current: 0, duration: 0 };
+  const bufferedRange =
+    bufferState.videoId === currentVideo.id
+      ? bufferState
+      : { videoId: currentVideo.id, start: 0, end: 0 };
+  const isRangeSeeking =
+    seekingState.videoId === currentVideo.id ? seekingState.active : false;
+
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
 
   const formatPlaybackTime = (sec: number) => {
     const s = Math.max(0, Math.floor(sec));
@@ -125,6 +154,20 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
       onPlaybackProgress?.(current, duration);
     },
     [currentVideo.id, onPlaybackProgress]
+  );
+
+  const handlePlayerBufferUpdate = useCallback(
+    (start: number, end: number) => {
+      setBufferState({ videoId: currentVideo.id, start, end });
+    },
+    [currentVideo.id]
+  );
+
+  const handlePlayerSeekingChange = useCallback(
+    (active: boolean) => {
+      setSeekingState({ videoId: currentVideo.id, active });
+    },
+    [currentVideo.id]
   );
 
   // Force video decoder resync at current timestamp
@@ -148,12 +191,14 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
     return () => window.removeEventListener('hashchange', onHashChange);
   }, [forceVideoDecoderResync]);
 
-  // Install OS/Browser Drive Video Guard & WebAudio Keep-Alive
+  // Install OS/Browser Drive Video Guard & WebAudio Keep-Alive (only while playing)
   useEffect(() => {
     installDriveVideoGuard();
 
     const handleFirstInteraction = () => {
-      activateWebAudioKeepAlive();
+      if (isPlayingRef.current) {
+        activateWebAudioKeepAlive();
+      }
     };
     window.addEventListener('pointerdown', handleFirstInteraction, {
       passive: true,
@@ -212,8 +257,15 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
     };
   }, []);
 
+  const handlePlay = useCallback(() => {
+    canvasPlayerRef.current?.play();
+  }, []);
+
+  const handlePause = useCallback(() => {
+    canvasPlayerRef.current?.pause();
+  }, []);
+
   const handleTogglePlay = useCallback(() => {
-    activateWebAudioKeepAlive();
     canvasPlayerRef.current?.togglePlay();
   }, []);
 
@@ -221,9 +273,67 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
     canvasPlayerRef.current?.seekBy(deltaSeconds);
   }, []);
 
+  const handleSeekBackward = useCallback((offsetSeconds: number) => {
+    canvasPlayerRef.current?.seekBy(-Math.abs(offsetSeconds));
+  }, []);
+
+  const handleSeekForward = useCallback((offsetSeconds: number) => {
+    canvasPlayerRef.current?.seekBy(Math.abs(offsetSeconds));
+  }, []);
+
+  const handleSeekTo = useCallback((targetSeconds: number) => {
+    canvasPlayerRef.current?.seekTo(targetSeconds);
+  }, []);
+
   const handleToggleMute = useCallback(() => {
     canvasPlayerRef.current?.toggleMute();
   }, []);
+
+  const mediaMetadata = useMemo(
+    () => ({
+      title: currentVideo.title,
+      artist: currentVideo.channelTitle || 'YouTube',
+      album: activePlaylistTitle || 'Tesla Play Center',
+      artworkUrl: currentVideo.thumbnail,
+    }),
+    [
+      activePlaylistTitle,
+      currentVideo.channelTitle,
+      currentVideo.thumbnail,
+      currentVideo.title,
+    ]
+  );
+
+  const playbackCurrentSec = playbackTime.current;
+  const playbackDurationSec = playbackTime.duration;
+
+  const mediaPositionState = useMemo(
+    () =>
+      playbackDurationSec > 0
+        ? {
+            duration: playbackDurationSec,
+            position: playbackCurrentSec,
+            playbackRate: 1,
+          }
+        : null,
+    [playbackCurrentSec, playbackDurationSec]
+  );
+
+  useTeslaMediaSession({
+    enabled: Boolean(currentVideo.id),
+    isPlaying,
+    metadata: mediaMetadata,
+    positionState: mediaPositionState,
+    onPlay: handlePlay,
+    onPause: handlePause,
+    onTogglePlay: handleTogglePlay,
+    onStop: handlePause,
+    onNextTrack: queue.length > 1 ? onNextVideo : undefined,
+    onPreviousTrack: queue.length > 1 ? onPrevVideo : undefined,
+    onSeekBackward: handleSeekBackward,
+    onSeekForward: handleSeekForward,
+    onSeekTo: handleSeekTo,
+  });
 
   const handleToggleViewportMaximize = useCallback(() => {
     setShowQueueDrawer(isViewportMaximized);
@@ -314,6 +424,8 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
           onPlayStateChange={(playing) => setIsPlaying(playing)}
           onMuteStateChange={(muted) => setIsMuted(muted)}
           onTimeUpdate={handlePlayerTimeUpdate}
+          onBufferUpdate={handlePlayerBufferUpdate}
+          onSeekingStateChange={handlePlayerSeekingChange}
           onEnded={onVideoEnded}
         />
 
@@ -345,6 +457,18 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
           )}
         </button>
       </div>
+
+      {/* High-Contrast Touch Seek Bar (with buffered range, drag preview & HTTP Range Seek) */}
+      <MediaSeekBar
+        id="youtube-media-seek-bar"
+        currentTimeSec={playbackTime.current}
+        durationSec={playbackTime.duration}
+        bufferedStartSec={bufferedRange.start}
+        bufferedEndSec={bufferedRange.end}
+        isSeeking={isRangeSeeking}
+        ariaLabel="Progresso do vídeo YouTube"
+        onSeek={handleSeekTo}
+      />
 
       {/* Compact Touch Controls Bar */}
       <div className="player-deck__controls-bar">

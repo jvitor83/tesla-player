@@ -4,6 +4,8 @@ import {
   Pause,
   SkipBack,
   SkipForward,
+  RotateCcw,
+  RotateCw,
   RefreshCw,
   Volume2,
   VolumeX,
@@ -26,9 +28,22 @@ import {
   type IptvCanvasPlayerHandle,
   type IptvStreamStatusInfo,
 } from './IptvCanvasPlayer';
+import { MediaSeekBar } from './MediaSeekBar';
 import { useAutoMaximizeOnPlay } from '../hooks/useAutoMaximizeOnPlay';
+import { useTeslaMediaSession } from '../hooks/useTeslaMediaSession';
 
 const DRAWER_PAGE_SIZE = 120;
+
+const formatPlaybackTime = (sec: number): string => {
+  const s = Math.max(0, Math.floor(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  }
+  return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+};
 
 interface IptvPlayerDeckProps {
   currentChannel: IptvChannel | null;
@@ -82,6 +97,8 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
     : '';
 
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
+  const isPlayingRef = useRef<boolean>(isPlaying);
+  const currentChannelRef = useRef<IptvChannel | null>(currentChannel);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [wakeLockActive, setWakeLockActive] = useState<boolean>(false);
   const [streamState, setStreamState] = useState<{
@@ -91,12 +108,67 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
     key: channelKey,
     info: { state: 'idle' },
   });
+  const [vodPlaybackState, setVodPlaybackState] = useState<{
+    key: string;
+    current: number;
+    duration: number;
+  }>({ key: channelKey, current: 0, duration: 0 });
+  const [vodBufferState, setVodBufferState] = useState<{
+    key: string;
+    start: number;
+    end: number;
+  }>({ key: channelKey, start: 0, end: 0 });
+  const [vodSeekingState, setVodSeekingState] = useState<{
+    key: string;
+    active: boolean;
+  }>({ key: channelKey, active: false });
+
   const streamInfo: IptvStreamStatusInfo =
     streamState.key === channelKey ? streamState.info : { state: 'idle' };
+  const vodPlaybackTime =
+    vodPlaybackState.key === channelKey
+      ? vodPlaybackState
+      : { key: channelKey, current: 0, duration: 0 };
+  const vodBufferedRange =
+    vodBufferState.key === channelKey
+      ? vodBufferState
+      : { key: channelKey, start: 0, end: 0 };
+  const isVodSeeking =
+    vodSeekingState.key === channelKey ? vodSeekingState.active : false;
+
+  const vodCurrentSec = vodPlaybackTime.current;
+  const vodDurationSec = vodPlaybackTime.duration;
+  const isVodSeekable = Boolean(streamInfo.isVodSeekable && vodDurationSec > 0);
+
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+    currentChannelRef.current = currentChannel;
+  }, [currentChannel, isPlaying]);
 
   const handleStreamInfoChange = useCallback(
     (info: IptvStreamStatusInfo) => {
       setStreamState({ key: channelKey, info });
+    },
+    [channelKey]
+  );
+
+  const handleVodTimeUpdate = useCallback(
+    (current: number, duration: number) => {
+      setVodPlaybackState({ key: channelKey, current, duration });
+    },
+    [channelKey]
+  );
+
+  const handleVodBufferUpdate = useCallback(
+    (start: number, end: number) => {
+      setVodBufferState({ key: channelKey, start, end });
+    },
+    [channelKey]
+  );
+
+  const handleVodSeekingChange = useCallback(
+    (active: boolean) => {
+      setVodSeekingState({ key: channelKey, active });
     },
     [channelKey]
   );
@@ -132,12 +204,14 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
     }
   }, [reconnectNonce]);
 
-  // Install Drive Video Guard & WebAudio Keep-Alive
+  // Install Drive Video Guard & WebAudio Keep-Alive (only while actively playing a channel)
   useEffect(() => {
     installDriveVideoGuard();
 
     const handleFirstInteraction = () => {
-      activateWebAudioKeepAlive();
+      if (isPlayingRef.current && currentChannelRef.current) {
+        activateWebAudioKeepAlive();
+      }
     };
     window.addEventListener('pointerdown', handleFirstInteraction, {
       passive: true,
@@ -195,13 +269,36 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
     };
   }, []);
 
+  const handlePlay = useCallback(() => {
+    playerRef.current?.play();
+  }, []);
+
+  const handlePause = useCallback(() => {
+    playerRef.current?.pause();
+  }, []);
+
   const handleTogglePlay = useCallback(() => {
-    activateWebAudioKeepAlive();
     playerRef.current?.togglePlay();
   }, []);
 
   const handleToggleMute = useCallback(() => {
     playerRef.current?.toggleMute();
+  }, []);
+
+  const handleSeekOffset = useCallback((deltaSeconds: number) => {
+    playerRef.current?.seekBy(deltaSeconds);
+  }, []);
+
+  const handleSeekBackward = useCallback((offsetSeconds: number) => {
+    playerRef.current?.seekBy(-Math.abs(offsetSeconds));
+  }, []);
+
+  const handleSeekForward = useCallback((offsetSeconds: number) => {
+    playerRef.current?.seekBy(Math.abs(offsetSeconds));
+  }, []);
+
+  const handleSeekTo = useCallback((targetSeconds: number) => {
+    playerRef.current?.seekTo(targetSeconds);
   }, []);
 
   const handleReconnect = useCallback(() => {
@@ -212,6 +309,51 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
   const handleAutoMaximize = useCallback(() => {
     onSetViewportMaximized(true);
   }, [onSetViewportMaximized]);
+
+  const mediaMetadata = useMemo(
+    () =>
+      currentChannel
+        ? {
+            title: currentChannel.name,
+            artist: currentChannel.group || 'IPTV Ao Vivo',
+            album: selectedGroupLabel || 'Tesla Play Center · IPTV',
+            artworkUrl:
+              currentChannel.logo && !failedLogos.has(currentChannel.id)
+                ? currentChannel.logo
+                : undefined,
+          }
+        : null,
+    [currentChannel, failedLogos, selectedGroupLabel]
+  );
+
+  const mediaPositionState = useMemo(
+    () =>
+      isVodSeekable
+        ? {
+            duration: vodDurationSec,
+            position: vodCurrentSec,
+            playbackRate: 1,
+          }
+        : null,
+    [isVodSeekable, vodCurrentSec, vodDurationSec]
+  );
+
+  useTeslaMediaSession({
+    enabled: Boolean(currentChannel),
+    isPlaying,
+    metadata: mediaMetadata,
+    positionState: mediaPositionState,
+    onPlay: handlePlay,
+    onPause: handlePause,
+    onTogglePlay: handleTogglePlay,
+    onStop: handlePause,
+    onNextTrack: totalChannels > 1 ? onNextChannel : undefined,
+    onPreviousTrack: totalChannels > 1 ? onPrevChannel : undefined,
+    onSeekBackward: isVodSeekable ? handleSeekBackward : undefined,
+    onSeekForward: isVodSeekable ? handleSeekForward : undefined,
+    onSeekTo: isVodSeekable ? handleSeekTo : undefined,
+    fallbackDocumentTitle: 'IPTV | Tesla Play Center',
+  });
 
   const visibleDrawerChannels = useMemo(
     () => channelsInGroup.slice(0, visibleCount),
@@ -252,6 +394,9 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
           onPlayStateChange={setIsPlaying}
           onMuteStateChange={setIsMuted}
           onStreamInfoChange={handleStreamInfoChange}
+          onTimeUpdate={handleVodTimeUpdate}
+          onBufferUpdate={handleVodBufferUpdate}
+          onSeekingStateChange={handleVodSeekingChange}
           onOpenWorkerSettings={onOpenWorkerModal}
         />
 
@@ -284,6 +429,20 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
         </button>
       </div>
 
+      {/* High-Contrast Touch Seek Bar (shown only for seekable VOD MP4 streams) */}
+      {isVodSeekable && (
+        <MediaSeekBar
+          id="iptv-media-seek-bar"
+          currentTimeSec={vodCurrentSec}
+          durationSec={vodDurationSec}
+          bufferedStartSec={vodBufferedRange.start}
+          bufferedEndSec={vodBufferedRange.end}
+          isSeeking={isVodSeeking}
+          ariaLabel="Progresso do VOD IPTV"
+          onSeek={handleSeekTo}
+        />
+      )}
+
       {/* Compact Automotive Touch Controls Bar */}
       <div className="player-deck__controls-bar">
         <div className="player-deck__now-playing-info">
@@ -304,10 +463,16 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
                 {channelIndex + 1}/{totalChannels}
               </span>
             )}
-            {isLivePlaying && (
+            {isLivePlaying && !isVodSeekable && (
               <span className="iptv-live-badge">
                 <Radio size={11} />
                 <span>AO VIVO</span>
+              </span>
+            )}
+            {isVodSeekable && (
+              <span className="player-deck__time-badge">
+                {formatPlaybackTime(vodCurrentSec)} /{' '}
+                {formatPlaybackTime(vodDurationSec)}
               </span>
             )}
             {streamInfo.streamMode && (
@@ -340,6 +505,20 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
             <SkipBack size={16} />
           </button>
 
+          {isVodSeekable && (
+            <button
+              id="btn-iptv-rewind-15"
+              type="button"
+              className="transport-btn"
+              onClick={() => handleSeekOffset(-15)}
+              aria-label="Retroceder 15 segundos"
+              title="-15 segundos"
+            >
+              <RotateCcw size={15} />
+              <span className="transport-btn__sub">-15s</span>
+            </button>
+          )}
+
           <button
             id="btn-iptv-play-pause"
             type="button"
@@ -351,6 +530,20 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
           >
             {isPlaying ? <Pause size={18} /> : <Play size={18} />}
           </button>
+
+          {isVodSeekable && (
+            <button
+              id="btn-iptv-forward-15"
+              type="button"
+              className="transport-btn"
+              onClick={() => handleSeekOffset(15)}
+              aria-label="Avançar 15 segundos"
+              title="+15 segundos"
+            >
+              <RotateCw size={15} />
+              <span className="transport-btn__sub">+15s</span>
+            </button>
+          )}
 
           <button
             id="btn-iptv-next"

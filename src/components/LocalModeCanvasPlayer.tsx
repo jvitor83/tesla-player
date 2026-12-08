@@ -15,15 +15,24 @@ import {
   getSavedCloudflareWorkerUrl,
 } from '../services/corsStreamResolver';
 import { WebGLYuvRenderer } from '../utils/webglYuvRenderer';
-import { activateWebAudioKeepAlive } from '../utils/driveVideoGuard';
+import {
+  activateWebAudioKeepAlive,
+  suspendWebAudioKeepAlive,
+} from '../utils/driveVideoGuard';
 
 const AV_SYNC_WATCHDOG_MS = 3_000;
 const AV_MAX_DRIFT_SEC = 0.35;
 const LOAD_RETRY_DELAY_MS = 1_000;
+const BUFFER_AHEAD_PAUSE_SEC = 55;
+const MAX_RETAINED_SAMPLES = 2400;
+const KEEP_BEHIND_SEC = 25;
 
 export interface CanvasPlayerHandle {
+  play: () => void;
+  pause: () => void;
   togglePlay: () => void;
   seekBy: (deltaSeconds: number) => void;
+  seekTo: (targetSeconds: number) => void;
   toggleMute: () => void;
   resync: () => void;
 }
@@ -39,6 +48,8 @@ interface LocalModeCanvasPlayerProps {
   onPlayStateChange: (playing: boolean) => void;
   onMuteStateChange: (muted: boolean) => void;
   onTimeUpdate?: (currentTimeSec: number, durationSec: number) => void;
+  onBufferUpdate?: (bufferedStartSec: number, bufferedEndSec: number) => void;
+  onSeekingStateChange?: (isSeeking: boolean) => void;
   onEnded: () => void;
 }
 
@@ -48,6 +59,18 @@ interface ExtractedVideoSample {
   isSync: boolean;
   avccData: Uint8Array;
   nalus: Uint8Array[];
+}
+
+interface ActiveMp4Session {
+  sessionId: number;
+  mp4Url: string;
+  audioSourceUrl: string;
+  mp4boxfile: ReturnType<typeof createFile>;
+  videoTrackId: number;
+  rangeAbortController: AbortController | null;
+  rangeSeq: number;
+  decoderReady: boolean;
+  finalizeRangeSeek: () => void;
 }
 
 interface WorkerPictureReadyMessage {
@@ -79,6 +102,35 @@ function prependAnnexBStartCode(nalu: Uint8Array): Uint8Array {
   return out;
 }
 
+function parseContentRangeStart(
+  header: string | null,
+  fallbackOffset: number
+): number {
+  if (!header) return fallbackOffset;
+  const match = header.match(/bytes\s+(\d+)-/i);
+  if (!match) return fallbackOffset;
+  const parsed = Number.parseInt(match[1], 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallbackOffset;
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 export const LocalModeCanvasPlayer = forwardRef<
   CanvasPlayerHandle,
   LocalModeCanvasPlayerProps
@@ -95,6 +147,8 @@ export const LocalModeCanvasPlayer = forwardRef<
       onPlayStateChange,
       onMuteStateChange,
       onTimeUpdate,
+      onBufferUpdate,
+      onSeekingStateChange,
       onEnded,
     },
     ref
@@ -150,10 +204,16 @@ export const LocalModeCanvasPlayer = forwardRef<
     const onPlayStateChangeRef = useRef(onPlayStateChange);
     const onMuteStateChangeRef = useRef(onMuteStateChange);
     const onTimeUpdateRef = useRef(onTimeUpdate);
+    const onBufferUpdateRef = useRef(onBufferUpdate);
+    const onSeekingStateChangeRef = useRef(onSeekingStateChange);
     const onEndedRef = useRef(onEnded);
     const videoTitleRef = useRef(videoTitle);
     const initialStartSecondsRef = useRef<number>(initialStartSeconds);
     const pendingInitialSeekRef = useRef<number | null>(null);
+    const pendingRangeSeekTargetRef = useRef<number | null>(null);
+    const activeMp4SessionRef = useRef<ActiveMp4Session | null>(null);
+    const lastEmittedBufStartRef = useRef<number>(-1);
+    const lastEmittedBufEndRef = useRef<number>(-1);
     const audioAutoplayBlockedRef = useRef<boolean>(false);
     const audioPlayInFlightRef = useRef<boolean>(false);
     const lastGestureAudioUnlockAtRef = useRef<number>(0);
@@ -162,6 +222,7 @@ export const LocalModeCanvasPlayer = forwardRef<
     const activeAudioUrlRef = useRef<string>('');
     const fallbackAudioUrlRef = useRef<string>('');
     const userInitiatedPauseRef = useRef<boolean>(false);
+    const hasAudioStartedInSessionRef = useRef<boolean>(false);
 
     useEffect(() => {
       isPlayingRef.current = isPlaying;
@@ -170,6 +231,8 @@ export const LocalModeCanvasPlayer = forwardRef<
       onPlayStateChangeRef.current = onPlayStateChange;
       onMuteStateChangeRef.current = onMuteStateChange;
       onTimeUpdateRef.current = onTimeUpdate;
+      onBufferUpdateRef.current = onBufferUpdate;
+      onSeekingStateChangeRef.current = onSeekingStateChange;
       onEndedRef.current = onEnded;
       videoTitleRef.current = videoTitle;
       initialStartSecondsRef.current = initialStartSeconds;
@@ -180,6 +243,8 @@ export const LocalModeCanvasPlayer = forwardRef<
       onPlayStateChange,
       onMuteStateChange,
       onTimeUpdate,
+      onBufferUpdate,
+      onSeekingStateChange,
       onEnded,
       videoTitle,
       initialStartSeconds,
@@ -203,6 +268,62 @@ export const LocalModeCanvasPlayer = forwardRef<
       },
       []
     );
+
+    const emitBufferUpdate = useCallback(() => {
+      const samples = samplesRef.current;
+      let startSec = 0;
+      let endSec = 0;
+      if (samples.length > 0) {
+        startSec = Math.max(0, Math.floor(samples[0].ptsSec));
+        const last = samples[samples.length - 1];
+        const rawEnd = last.ptsSec + last.durationSec;
+        const clampedEnd =
+          durationSecRef.current > 0
+            ? Math.min(rawEnd, durationSecRef.current)
+            : rawEnd;
+        endSec = Math.max(startSec, Math.ceil(clampedEnd));
+      }
+      if (
+        startSec !== lastEmittedBufStartRef.current ||
+        endSec !== lastEmittedBufEndRef.current
+      ) {
+        lastEmittedBufStartRef.current = startSec;
+        lastEmittedBufEndRef.current = endSec;
+        onBufferUpdateRef.current?.(startSec, endSec);
+      }
+    }, []);
+
+    // Keep RAM bounded on long 1h-3h videos while retaining enough history behind playback for instant -15s rewinds
+    const trimOldSamplesBehindPlayback = useCallback(() => {
+      if (
+        pendingInitialSeekRef.current !== null ||
+        pendingRangeSeekTargetRef.current !== null
+      ) {
+        return;
+      }
+      const samples = samplesRef.current;
+      if (samples.length <= MAX_RETAINED_SAMPLES) return;
+      const curIdx = currentSampleIdxRef.current;
+      if (curIdx <= 30) return;
+
+      const cutoffSec = pausedMediaTimeRef.current - KEEP_BEHIND_SEC;
+      if (cutoffSec <= 0) return;
+
+      let trimIdx = 0;
+      const maxTrimIdx = Math.min(curIdx - 10, samples.length - 1);
+      for (let i = maxTrimIdx; i > 0; i--) {
+        if (samples[i].isSync && samples[i].ptsSec <= cutoffSec) {
+          trimIdx = i;
+          break;
+        }
+      }
+
+      if (trimIdx > 0) {
+        samples.splice(0, trimIdx);
+        currentSampleIdxRef.current = Math.max(0, curIdx - trimIdx);
+        emitBufferUpdate();
+      }
+    }, [emitBufferUpdate]);
 
     // Initialize WebGL YUV420 <canvas> renderer
     useEffect(() => {
@@ -355,10 +476,11 @@ export const LocalModeCanvasPlayer = forwardRef<
         const samples = samplesRef.current;
         if (samples.length === 0) return Math.max(0, targetSec);
 
+        const minPts = samples[0].ptsSec;
         const maxDur =
           samples[samples.length - 1].ptsSec +
           samples[samples.length - 1].durationSec;
-        const clamped = Math.max(0, Math.min(targetSec, maxDur));
+        const clamped = Math.max(minPts, Math.min(targetSec, maxDur));
 
         let targetIdx = 0;
         for (let i = 0; i < samples.length; i++) {
@@ -534,11 +656,338 @@ export const LocalModeCanvasPlayer = forwardRef<
     const pauseSynchronized = useCallback(() => {
       userInitiatedPauseRef.current = true;
       isPlayingRef.current = false;
+      suspendWebAudioKeepAlive();
       onPlayStateChangeRef.current(false);
       if (audioRef.current && !audioRef.current.paused) {
         audioRef.current.pause();
       }
     }, []);
+
+    // Read an MP4 stream (either initial byte-0 response or an HTTP Range response) into mp4box.js
+    // with continuous buffer-ahead backpressure so long videos never stop at a fixed byte cap or OOM.
+    const pumpMp4RangeStream = useCallback(
+      async (
+        session: ActiveMp4Session,
+        startOffset: number,
+        options?: {
+          existingResponse?: Response;
+          onChunkProcessed?: () => Promise<void>;
+        }
+      ): Promise<boolean> => {
+        if (session.sessionId !== loadSessionIdRef.current) return false;
+
+        session.rangeAbortController?.abort();
+        const rangeController = new AbortController();
+        session.rangeAbortController = rangeController;
+        const myRangeSeq = ++session.rangeSeq;
+
+        const parentSignal = fetchAbortControllerRef.current?.signal;
+        const onParentAbort = () => rangeController.abort();
+        if (parentSignal) {
+          if (parentSignal.aborted) {
+            rangeController.abort();
+          } else {
+            parentSignal.addEventListener('abort', onParentAbort, {
+              once: true,
+            });
+          }
+        }
+
+        const rangeSignal = rangeController.signal;
+
+        try {
+          let res = options?.existingResponse;
+          if (!res) {
+            const headers: Record<string, string> = {};
+            if (startOffset > 0) {
+              headers.Range = `bytes=${startOffset}-`;
+            }
+            res = await fetch(session.mp4Url, {
+              mode: 'cors',
+              headers,
+              signal: rangeSignal,
+            });
+            if (res.status === 416) {
+              if (
+                !rangeSignal.aborted &&
+                session.sessionId === loadSessionIdRef.current &&
+                myRangeSeq === session.rangeSeq
+              ) {
+                isStreamCompleteRef.current = true;
+                session.finalizeRangeSeek();
+              }
+              return true;
+            }
+            if (!res.ok) {
+              throw new Error(`HTTP ${res.status}`);
+            }
+          }
+
+          let fileOffset = 0;
+          if (startOffset > 0) {
+            fileOffset =
+              res.status === 206
+                ? parseContentRangeStart(
+                    res.headers.get('content-range'),
+                    startOffset
+                  )
+                : 0;
+          }
+
+          if (!res.body) {
+            const ab = await res.arrayBuffer();
+            if (
+              rangeSignal.aborted ||
+              session.sessionId !== loadSessionIdRef.current ||
+              myRangeSeq !== session.rangeSeq
+            ) {
+              return false;
+            }
+            const mp4Buf = MP4BoxBuffer.fromArrayBuffer(ab, fileOffset);
+            session.mp4boxfile.appendBuffer(mp4Buf);
+            session.mp4boxfile.flush();
+            isStreamCompleteRef.current = true;
+            emitBufferUpdate();
+            await options?.onChunkProcessed?.();
+            session.finalizeRangeSeek();
+            return true;
+          }
+
+          const reader = res.body.getReader();
+          try {
+            while (
+              !rangeSignal.aborted &&
+              session.sessionId === loadSessionIdRef.current &&
+              myRangeSeq === session.rangeSeq
+            ) {
+              // Gentle backpressure: once we have BUFFER_AHEAD_PAUSE_SEC buffered ahead of playback,
+              // pause reading until playback advances or user seeks.
+              while (
+                !rangeSignal.aborted &&
+                session.sessionId === loadSessionIdRef.current &&
+                myRangeSeq === session.rangeSeq &&
+                session.decoderReady &&
+                pendingInitialSeekRef.current === null &&
+                pendingRangeSeekTargetRef.current === null &&
+                samplesRef.current.length > 0 &&
+                samplesRef.current[samplesRef.current.length - 1].ptsSec -
+                  pausedMediaTimeRef.current >
+                  BUFFER_AHEAD_PAUSE_SEC
+              ) {
+                trimOldSamplesBehindPlayback();
+                await sleepAbortable(250, rangeSignal);
+              }
+
+              if (
+                rangeSignal.aborted ||
+                session.sessionId !== loadSessionIdRef.current ||
+                myRangeSeq !== session.rangeSeq
+              ) {
+                break;
+              }
+
+              const { done, value } = await reader.read();
+              if (done || !value) {
+                if (
+                  !rangeSignal.aborted &&
+                  session.sessionId === loadSessionIdRef.current &&
+                  myRangeSeq === session.rangeSeq
+                ) {
+                  isStreamCompleteRef.current = true;
+                  try {
+                    session.mp4boxfile.flush();
+                  } catch {
+                    // ignore
+                  }
+                  emitBufferUpdate();
+                  session.finalizeRangeSeek();
+                }
+                break;
+              }
+
+              const copy = new Uint8Array(value.byteLength);
+              copy.set(value);
+              const mp4Buf = MP4BoxBuffer.fromArrayBuffer(
+                copy.buffer,
+                fileOffset
+              );
+              fileOffset += copy.byteLength;
+              session.mp4boxfile.appendBuffer(mp4Buf);
+              trimOldSamplesBehindPlayback();
+
+              if (options?.onChunkProcessed) {
+                await options.onChunkProcessed();
+              }
+            }
+          } finally {
+            try {
+              await reader.cancel();
+            } catch {
+              // ignore
+            }
+          }
+
+          return true;
+        } catch (err) {
+          if (rangeSignal.aborted || session.sessionId !== loadSessionIdRef.current) {
+            return false;
+          }
+          if (myRangeSeq === session.rangeSeq && pendingRangeSeekTargetRef.current !== null) {
+            pendingRangeSeekTargetRef.current = null;
+            onSeekingStateChangeRef.current?.(false);
+          }
+          if (options?.existingResponse) {
+            throw err;
+          }
+          return false;
+        } finally {
+          if (parentSignal) {
+            parentSignal.removeEventListener('abort', onParentAbort);
+          }
+        }
+      },
+      [emitBufferUpdate, trimOldSamplesBehindPlayback]
+    );
+
+    // Seek to any point in a long MP4 via mp4box.seek(time, true) + HTTP Range request
+    const triggerHttpRangeSeek = useCallback(
+      (targetSec: number): boolean => {
+        const session = activeMp4SessionRef.current;
+        if (
+          !session ||
+          session.sessionId !== loadSessionIdRef.current ||
+          !session.decoderReady ||
+          session.videoTrackId < 0
+        ) {
+          return false;
+        }
+
+        const clampedTarget =
+          durationSecRef.current > 0
+            ? Math.max(
+                0,
+                Math.min(targetSec, Math.max(0, durationSecRef.current - 0.1))
+              )
+            : Math.max(0, targetSec);
+
+        // Cancel any in-flight reader before resetting mp4box extraction pointers
+        session.rangeAbortController?.abort();
+
+        let seekInfo: { offset: number; time: number };
+        try {
+          const trak = session.mp4boxfile.getTrackById(
+            session.videoTrackId
+          ) as unknown as {
+            lastValidSample?: number;
+            samples?: unknown[];
+          } | null;
+          if (trak && Array.isArray(trak.samples)) {
+            trak.lastValidSample = 0;
+            session.mp4boxfile.releaseUsedSamples(
+              session.videoTrackId,
+              trak.samples.length
+            );
+          }
+          seekInfo = session.mp4boxfile.seek(clampedTarget, true);
+        } catch {
+          return false;
+        }
+
+        if (
+          !Number.isFinite(seekInfo.offset) ||
+          seekInfo.offset < 0
+        ) {
+          return false;
+        }
+
+        // Clear current sample window and hold <audio> cleanly at the target timestamp while fetching keyframe
+        samplesRef.current = [];
+        currentSampleIdxRef.current = 0;
+        isStreamCompleteRef.current = false;
+        emitBufferUpdate();
+
+        pausedMediaTimeRef.current = clampedTarget;
+        clockStartRef.current = performance.now() - clampedTarget * 1000;
+        emitTimeUpdate(clampedTarget);
+
+        const audio = audioRef.current;
+        if (audio && audio.getAttribute('src')) {
+          if (!audio.paused) {
+            userInitiatedPauseRef.current = true;
+            audio.pause();
+          }
+          syncAudioCurrentTime(clampedTarget, true);
+        }
+
+        pendingRangeSeekTargetRef.current = clampedTarget;
+        onSeekingStateChangeRef.current?.(true);
+
+        try {
+          session.mp4boxfile.start();
+        } catch {
+          // ignore
+        }
+
+        // If mp4box already had those bytes in memory, finalize immediately; otherwise stream from seekInfo.offset
+        session.finalizeRangeSeek();
+        if (pendingRangeSeekTargetRef.current !== null) {
+          void pumpMp4RangeStream(session, seekInfo.offset);
+        }
+        return true;
+      },
+      [
+        emitBufferUpdate,
+        emitTimeUpdate,
+        pumpMp4RangeStream,
+        syncAudioCurrentTime,
+      ]
+    );
+
+    const performUserSeek = useCallback(
+      (targetSeconds: number) => {
+        if (pendingInitialSeekRef.current !== null) {
+          pendingInitialSeekRef.current = null;
+          setIsBufferingStream(false);
+        }
+
+        const clamped =
+          durationSecRef.current > 0
+            ? Math.max(
+                0,
+                Math.min(targetSeconds, Math.max(0, durationSecRef.current - 0.1))
+              )
+            : Math.max(0, targetSeconds);
+
+        const samples = samplesRef.current;
+        const hasInBuffer =
+          samples.length > 0 &&
+          clamped >= samples[0].ptsSec - 0.15 &&
+          clamped <=
+            samples[samples.length - 1].ptsSec +
+              samples[samples.length - 1].durationSec +
+              0.15;
+
+        if (hasInBuffer) {
+          pendingRangeSeekTargetRef.current = null;
+          onSeekingStateChangeRef.current?.(false);
+          seekToSeconds(clamped);
+          if (isPlayingRef.current) {
+            playSynchronizedFromGesture();
+          }
+          return;
+        }
+
+        if (triggerHttpRangeSeek(clamped)) {
+          return;
+        }
+
+        seekToSeconds(clamped);
+        if (isPlayingRef.current) {
+          playSynchronizedFromGesture();
+        }
+      },
+      [playSynchronizedFromGesture, seekToSeconds, triggerHttpRangeSeek]
+    );
 
     // Stream and demux an MP4 (itag=18) URL progressively with mp4box.js -> TinyH264 WASM Worker / WebCodecs -> WebGL <canvas>
     const streamAndDemuxMp4Url = useCallback(
@@ -546,8 +995,7 @@ export const LocalModeCanvasPlayer = forwardRef<
         mp4Url: string,
         audioSourceUrl: string,
         sessionId: number,
-        abortSignal?: AbortSignal,
-        maxBytes = 24 * 1024 * 1024
+        abortSignal?: AbortSignal
       ): Promise<boolean> => {
         if (sessionId !== loadSessionIdRef.current) return false;
 
@@ -570,18 +1018,64 @@ export const LocalModeCanvasPlayer = forwardRef<
         let trackWidth = 640;
         let trackHeight = 360;
         let playbackStarted = false;
-        let decoderReady = false;
         let wcReadyFlag = false;
-        let fileOffset = 0;
-        let byteLimit = maxBytes;
 
         samplesRef.current = [];
         isStreamCompleteRef.current = false;
         firstPtsOffsetRef.current = null;
+        pendingRangeSeekTargetRef.current = null;
+
+        const finalizeRangeSeek = () => {
+          const target = pendingRangeSeekTargetRef.current;
+          if (
+            target === null ||
+            !session.decoderReady ||
+            sessionId !== loadSessionIdRef.current ||
+            samplesRef.current.length === 0
+          ) {
+            return;
+          }
+
+          const last = samplesRef.current[samplesRef.current.length - 1];
+          const maxLoaded = last.ptsSec + last.durationSec;
+          if (maxLoaded < target - 0.15 && !isStreamCompleteRef.current) {
+            return;
+          }
+
+          pendingRangeSeekTargetRef.current = null;
+          setIsBufferingStream(false);
+          onSeekingStateChangeRef.current?.(false);
+
+          const appliedSec = syncVideoOnlyToSeconds(target);
+          syncAudioCurrentTime(appliedSec, true);
+
+          if (audioRef.current) {
+            if (!audioRef.current.getAttribute('src')) {
+              audioRef.current.src = audioSourceUrl;
+            }
+            audioRef.current.muted = isMutedRef.current;
+            if (isPlayingRef.current) {
+              attemptAudioPlaySynced(appliedSec, sessionId);
+            }
+          }
+        };
+
+        const session: ActiveMp4Session = {
+          sessionId,
+          mp4Url,
+          audioSourceUrl,
+          mp4boxfile,
+          videoTrackId: -1,
+          rangeAbortController: null,
+          rangeSeq: 0,
+          decoderReady: false,
+          finalizeRangeSeek,
+        };
+        activeMp4SessionRef.current = session;
 
         const completePendingInitialSeek = () => {
           if (
-            !decoderReady ||
+            !session.decoderReady ||
             pendingInitialSeekRef.current === null ||
             sessionId !== loadSessionIdRef.current ||
             samplesRef.current.length === 0
@@ -596,10 +1090,6 @@ export const LocalModeCanvasPlayer = forwardRef<
           }
 
           pendingInitialSeekRef.current = null;
-          byteLimit = Math.max(
-            byteLimit,
-            Math.min(fileOffset + maxBytes, 96 * 1024 * 1024)
-          );
           setIsBufferingStream(false);
           seekToSeconds(target);
 
@@ -642,6 +1132,7 @@ export const LocalModeCanvasPlayer = forwardRef<
             return;
           }
 
+          session.videoTrackId = vTrack.id;
           codecString = vTrack.codec || 'avc1.42E01E';
           trackWidth = vTrack.video?.width || vTrack.track_width || 640;
           trackHeight = vTrack.video?.height || vTrack.track_height || 360;
@@ -651,6 +1142,28 @@ export const LocalModeCanvasPlayer = forwardRef<
             knownDuration = Math.max(1, info.duration / info.timescale);
           } else if (vTrack.duration && vTrack.timescale) {
             knownDuration = Math.max(1, vTrack.duration / vTrack.timescale);
+          }
+
+          const trak = mp4boxfile.getTrackById(vTrack.id);
+
+          // Anchor firstPtsOffsetRef from track sample 0 so immediate Range Seeks preserve exact timeline
+          if (firstPtsOffsetRef.current === null) {
+            const firstSample = (
+              trak as unknown as {
+                samples?: Array<{
+                  dts?: number;
+                  cts?: number;
+                  timescale?: number;
+                }>;
+              }
+            )?.samples?.[0];
+            if (firstSample) {
+              const ts = firstSample.timescale || vTrack.timescale || 1000;
+              const rawFirst = (firstSample.dts ?? firstSample.cts ?? 0) / ts;
+              firstPtsOffsetRef.current = rawFirst > 0.2 ? rawFirst : 0;
+            } else {
+              firstPtsOffsetRef.current = 0;
+            }
           }
 
           if (knownDuration > 0) {
@@ -675,7 +1188,6 @@ export const LocalModeCanvasPlayer = forwardRef<
             }
           }
 
-          const trak = mp4boxfile.getTrackById(vTrack.id);
           const entries = trak?.mdia?.minf?.stbl?.stsd?.entries || [];
           for (const entry of entries) {
             const avcC = (
@@ -726,7 +1238,7 @@ export const LocalModeCanvasPlayer = forwardRef<
           mp4boxfile.start();
         };
 
-        mp4boxfile.onSamples = (_id, _user, samples) => {
+        mp4boxfile.onSamples = (trackId, _user, samples) => {
           if (sessionId !== loadSessionIdRef.current) return;
 
           for (const sample of samples) {
@@ -773,16 +1285,38 @@ export const LocalModeCanvasPlayer = forwardRef<
             }
           }
 
+          // Free mp4box internal sample data immediately so long videos stay light on RAM
+          if (samples.length > 0) {
+            const lastSampleNum = samples[samples.length - 1].number;
+            if (typeof lastSampleNum === 'number') {
+              try {
+                mp4boxfile.releaseUsedSamples(trackId, lastSampleNum + 1);
+              } catch {
+                // ignore
+              }
+            }
+          }
+
+          if (samplesRef.current.length > 0) {
+            emitBufferUpdate();
+          }
+
           if (playbackStarted && samplesRef.current.length > 0) {
             const last = samplesRef.current[samplesRef.current.length - 1];
             const loadedDur = Math.max(0.5, last.ptsSec + last.durationSec);
             if (loadedDur > durationSecRef.current) {
               const displayCur =
-                pendingInitialSeekRef.current ?? pausedMediaTimeRef.current;
+                pendingRangeSeekTargetRef.current ??
+                pendingInitialSeekRef.current ??
+                pausedMediaTimeRef.current;
               emitTimeUpdate(displayCur, loadedDur);
             }
-            if (decoderReady && pendingInitialSeekRef.current !== null) {
-              completePendingInitialSeek();
+            if (session.decoderReady) {
+              if (pendingRangeSeekTargetRef.current !== null) {
+                finalizeRangeSeek();
+              } else if (pendingInitialSeekRef.current !== null) {
+                completePendingInitialSeek();
+              }
             }
           }
         };
@@ -870,24 +1404,32 @@ export const LocalModeCanvasPlayer = forwardRef<
             if (sessionId !== loadSessionIdRef.current) return;
           }
 
-          decoderReady = true;
+          session.decoderReady = true;
 
-          // If resuming from a saved timestamp, defer starting from 0:00 until target samples arrive
+          // If resuming from a saved timestamp, jump directly via HTTP Range Seek if not yet buffered
           if (pendingInitialSeekRef.current !== null) {
+            const targetResume = pendingInitialSeekRef.current;
             if (audioRef.current) {
-              desiredAudioSeekRef.current = pendingInitialSeekRef.current;
+              desiredAudioSeekRef.current = targetResume;
               audioRef.current.src = audioSourceUrl;
               audioRef.current.muted = isMutedRef.current;
             }
-            completePendingInitialSeek();
-            if (pendingInitialSeekRef.current !== null) {
-              setIsBufferingStream(true);
-              setStatusText(
-                `Retomando reprodução em ${formatResumeTime(
-                  pendingInitialSeekRef.current
-                )}...`
-              );
+            const last = samplesRef.current[samplesRef.current.length - 1];
+            if (last && last.ptsSec >= targetResume) {
+              completePendingInitialSeek();
+              return;
             }
+            pendingInitialSeekRef.current = null;
+            setStatusText(
+              `Retomando reprodução em ${formatResumeTime(targetResume)}...`
+            );
+            if (triggerHttpRangeSeek(targetResume)) {
+              setIsBufferingStream(false);
+              return;
+            }
+            // Fallback to sequential wait if Range Seek wasn't possible
+            pendingInitialSeekRef.current = targetResume;
+            setIsBufferingStream(true);
             return;
           }
 
@@ -899,6 +1441,7 @@ export const LocalModeCanvasPlayer = forwardRef<
               if (
                 sessionId === loadSessionIdRef.current &&
                 pendingInitialSeekRef.current === null &&
+                pendingRangeSeekTargetRef.current === null &&
                 decodedCountRef.current === 0 &&
                 webCodecsDecoderRef.current?.state === 'configured'
               ) {
@@ -937,85 +1480,48 @@ export const LocalModeCanvasPlayer = forwardRef<
           }
         };
 
-        if (!res.body) {
-          const ab = await res.arrayBuffer();
-          if (sessionId !== loadSessionIdRef.current) return false;
-          const mp4Buf = MP4BoxBuffer.fromArrayBuffer(ab, 0);
-          mp4boxfile.appendBuffer(mp4Buf);
-          mp4boxfile.flush();
-          isStreamCompleteRef.current = true;
-          await initializeDecoderAndStartPlayback();
-          return samplesRef.current.length > 0;
-        }
-
-        const reader = res.body.getReader();
-        try {
-          while (
-            fileOffset <
-            (pendingInitialSeekRef.current !== null
-              ? Math.max(byteLimit, 96 * 1024 * 1024)
-              : byteLimit)
-          ) {
-            if (sessionId !== loadSessionIdRef.current) {
-              await reader.cancel().catch(() => undefined);
-              return false;
-            }
-            const { done, value } = await reader.read();
-            if (done || !value) break;
-
-            const copy = new Uint8Array(value.byteLength);
-            copy.set(value);
-            const mp4Buf = MP4BoxBuffer.fromArrayBuffer(
-              copy.buffer,
-              fileOffset
-            );
-            fileOffset += copy.byteLength;
-            mp4boxfile.appendBuffer(mp4Buf);
-
+        await pumpMp4RangeStream(session, 0, {
+          existingResponse: res,
+          onChunkProcessed: async () => {
             if (!playbackStarted && samplesRef.current.length >= 25) {
               await initializeDecoderAndStartPlayback();
             }
-          }
-        } finally {
-          isStreamCompleteRef.current = true;
-          try {
-            mp4boxfile.flush();
-          } catch {
-            // ignore
-          }
-          try {
-            await reader.cancel();
-          } catch {
-            // ignore
-          }
-        }
+          },
+        });
 
         if (!playbackStarted && samplesRef.current.length > 0) {
           await initializeDecoderAndStartPlayback();
-        } else if (decoderReady && pendingInitialSeekRef.current !== null) {
+        } else if (session.decoderReady && pendingInitialSeekRef.current !== null) {
           completePendingInitialSeek();
         }
 
-        return samplesRef.current.length > 0;
+        return playbackStarted || samplesRef.current.length > 0;
       },
       [
         attemptAudioPlaySynced,
         clearRetryTimer,
         decodeSampleAtIndex,
+        emitBufferUpdate,
         emitTimeUpdate,
         ensureTinyH264Worker,
+        pumpMp4RangeStream,
         seekToSeconds,
         syncAudioCurrentTime,
         syncVideoOnlyToSeconds,
+        triggerHttpRangeSeek,
         videoId,
       ]
     );
 
     // Stop previous playback and clear <canvas> + <audio> immediately when switching videos
     const resetActivePlayback = useCallback(() => {
+      activeMp4SessionRef.current?.rangeAbortController?.abort();
+      activeMp4SessionRef.current = null;
       samplesRef.current = [];
       isStreamCompleteRef.current = false;
       pendingInitialSeekRef.current = null;
+      pendingRangeSeekTargetRef.current = null;
+      onSeekingStateChangeRef.current?.(false);
       audioAutoplayBlockedRef.current = false;
       audioPlayInFlightRef.current = false;
       lastGestureAudioUnlockAtRef.current = 0;
@@ -1024,13 +1530,17 @@ export const LocalModeCanvasPlayer = forwardRef<
       activeAudioUrlRef.current = '';
       fallbackAudioUrlRef.current = '';
       userInitiatedPauseRef.current = true;
+      hasAudioStartedInSessionRef.current = false;
       currentSampleIdxRef.current = 0;
       pausedMediaTimeRef.current = 0;
       durationSecRef.current = 0;
       lastEmittedSecRef.current = -1;
       lastEmittedDurRef.current = -1;
+      lastEmittedBufStartRef.current = -1;
+      lastEmittedBufEndRef.current = -1;
       decodedCountRef.current = 0;
       emitTimeUpdate(0, 0);
+      emitBufferUpdate();
       setStreamError(null);
       if (audioRef.current) {
         try {
@@ -1042,7 +1552,7 @@ export const LocalModeCanvasPlayer = forwardRef<
         }
       }
       webglRendererRef.current?.clearFrame();
-    }, [emitTimeUpdate]);
+    }, [emitBufferUpdate, emitTimeUpdate]);
 
     // Stream the selected YouTube video (youtube.com/watch?v=VIDEO_ID) into mp4box.js + tinyh264 Web Worker
     const startVideoSession = useCallback(
@@ -1242,6 +1752,9 @@ export const LocalModeCanvasPlayer = forwardRef<
       void startVideoSessionRef.current({ isRetry: false });
       return () => {
         clearRetryTimer();
+        activeMp4SessionRef.current?.rangeAbortController?.abort();
+        activeMp4SessionRef.current = null;
+        pendingRangeSeekTargetRef.current = null;
         fetchAbortControllerRef.current?.abort();
         fetchAbortControllerRef.current = null;
         loadSessionIdRef.current += 1;
@@ -1270,7 +1783,11 @@ export const LocalModeCanvasPlayer = forwardRef<
     useEffect(() => {
       const audio = audioRef.current;
       if (isPlaying) {
-        if (pendingInitialSeekRef.current !== null) {
+        activateWebAudioKeepAlive();
+        if (
+          pendingInitialSeekRef.current !== null ||
+          pendingRangeSeekTargetRef.current !== null
+        ) {
           return;
         }
         clockStartRef.current =
@@ -1288,6 +1805,7 @@ export const LocalModeCanvasPlayer = forwardRef<
         }
       } else {
         userInitiatedPauseRef.current = true;
+        suspendWebAudioKeepAlive();
         if (audio && !audio.paused) {
           audio.pause();
         }
@@ -1300,6 +1818,7 @@ export const LocalModeCanvasPlayer = forwardRef<
         if (
           !isPlayingRef.current ||
           pendingInitialSeekRef.current !== null ||
+          pendingRangeSeekTargetRef.current !== null ||
           samplesRef.current.length === 0 ||
           audioFailedRef.current
         ) {
@@ -1343,7 +1862,7 @@ export const LocalModeCanvasPlayer = forwardRef<
           const lastVideoPts =
             prevIdx >= 0 && prevIdx < samplesRef.current.length
               ? samplesRef.current[prevIdx].ptsSec
-              : 0;
+              : samplesRef.current[0]?.ptsSec ?? 0;
           const audioAheadOfLastSample =
             currentSampleIdxRef.current >= samplesRef.current.length &&
             audio.currentTime >= lastVideoPts;
@@ -1361,11 +1880,19 @@ export const LocalModeCanvasPlayer = forwardRef<
         AV_SYNC_WATCHDOG_MS
       );
       const handleWindowRecover = () => checkAndSyncAudioVideo(false);
-      const handleSilentGestureUnlock = () => {
+      const handleSilentGestureUnlock = (evt: Event) => {
+        if (
+          'key' in evt &&
+          typeof (evt as KeyboardEvent).key === 'string' &&
+          (evt as KeyboardEvent).key.startsWith('Media')
+        ) {
+          return;
+        }
         const audio = audioRef.current;
         if (
           isPlayingRef.current &&
           pendingInitialSeekRef.current === null &&
+          pendingRangeSeekTargetRef.current === null &&
           audio &&
           audio.getAttribute('src') &&
           audio.paused &&
@@ -1412,7 +1939,8 @@ export const LocalModeCanvasPlayer = forwardRef<
         if (
           isPlayingRef.current &&
           samples.length > 0 &&
-          pendingInitialSeekRef.current === null
+          pendingInitialSeekRef.current === null &&
+          pendingRangeSeekTargetRef.current === null
         ) {
           const audio = audioRef.current;
           const hasActiveAudio = Boolean(
@@ -1442,7 +1970,7 @@ export const LocalModeCanvasPlayer = forwardRef<
           const lastVideoPts =
             prevIdx >= 0 && prevIdx < samples.length
               ? samples[prevIdx].ptsSec
-              : 0;
+              : samples[0]?.ptsSec ?? 0;
           const drift = mediaSec - lastVideoPts;
 
           if (
@@ -1480,10 +2008,7 @@ export const LocalModeCanvasPlayer = forwardRef<
 
             if (reachedEnd) {
               if (loopCurrentVideoRef.current) {
-                seekToSeconds(0);
-                if (audioRef.current && audioRef.current.getAttribute('src')) {
-                  attemptAudioPlaySynced(0, loadSessionIdRef.current);
-                }
+                performUserSeek(0);
               } else {
                 pauseSynchronized();
                 onEndedRef.current();
@@ -1498,17 +2023,22 @@ export const LocalModeCanvasPlayer = forwardRef<
       rafId = window.requestAnimationFrame(renderLoop);
       return () => window.cancelAnimationFrame(rafId);
     }, [
-      attemptAudioPlaySynced,
       decodeSampleAtIndex,
       emitTimeUpdate,
       pauseSynchronized,
-      seekToSeconds,
+      performUserSeek,
       syncVideoOnlyToSeconds,
     ]);
 
     useImperativeHandle(
       ref,
       () => ({
+        play: () => {
+          playSynchronizedFromGesture();
+        },
+        pause: () => {
+          pauseSynchronized();
+        },
         togglePlay: () => {
           const audio = audioRef.current;
           const justUnlockedAudio =
@@ -1529,14 +2059,10 @@ export const LocalModeCanvasPlayer = forwardRef<
           }
         },
         seekBy: (deltaSeconds: number) => {
-          if (pendingInitialSeekRef.current !== null) {
-            pendingInitialSeekRef.current = null;
-            setIsBufferingStream(false);
-          }
-          seekToSeconds(pausedMediaTimeRef.current + deltaSeconds);
-          if (isPlayingRef.current) {
-            playSynchronizedFromGesture();
-          }
+          performUserSeek(pausedMediaTimeRef.current + deltaSeconds);
+        },
+        seekTo: (targetSeconds: number) => {
+          performUserSeek(targetSeconds);
         },
         toggleMute: () => {
           const next = !isMutedRef.current;
@@ -1553,6 +2079,7 @@ export const LocalModeCanvasPlayer = forwardRef<
       }),
       [
         pauseSynchronized,
+        performUserSeek,
         playSynchronizedFromGesture,
         seekToSeconds,
         startVideoSession,
@@ -1667,6 +2194,7 @@ export const LocalModeCanvasPlayer = forwardRef<
             if (
               isPlayingRef.current &&
               pendingInitialSeekRef.current === null &&
+              pendingRangeSeekTargetRef.current === null &&
               audioRef.current?.paused
             ) {
               attemptAudioPlaySynced(
@@ -1679,6 +2207,7 @@ export const LocalModeCanvasPlayer = forwardRef<
             if (
               isPlayingRef.current &&
               pendingInitialSeekRef.current === null &&
+              pendingRangeSeekTargetRef.current === null &&
               audioRef.current?.paused &&
               !audioAutoplayBlockedRef.current &&
               !audioPlayInFlightRef.current
@@ -1693,6 +2222,7 @@ export const LocalModeCanvasPlayer = forwardRef<
             if (
               isPlayingRef.current &&
               pendingInitialSeekRef.current === null &&
+              pendingRangeSeekTargetRef.current === null &&
               audioRef.current?.paused &&
               !audioAutoplayBlockedRef.current &&
               !audioPlayInFlightRef.current
@@ -1703,9 +2233,31 @@ export const LocalModeCanvasPlayer = forwardRef<
               );
             }
           }}
+          onPlay={() => {
+            const audio = audioRef.current;
+            if (
+              !audio ||
+              !audio.getAttribute('src') ||
+              audioPlayInFlightRef.current ||
+              pendingInitialSeekRef.current !== null ||
+              pendingRangeSeekTargetRef.current !== null
+            ) {
+              return;
+            }
+            if (!isPlayingRef.current && !audio.paused) {
+              userInitiatedPauseRef.current = false;
+              isPlayingRef.current = true;
+              activateWebAudioKeepAlive();
+              clockStartRef.current =
+                performance.now() -
+                (audio.currentTime || pausedMediaTimeRef.current) * 1000;
+              onPlayStateChangeRef.current(true);
+            }
+          }}
           onPlaying={() => {
             const audio = audioRef.current;
             if (!audio) return;
+            hasAudioStartedInSessionRef.current = true;
             audioAutoplayBlockedRef.current = false;
             if (desiredAudioSeekRef.current !== null) {
               syncAudioCurrentTime(pausedMediaTimeRef.current, true);
@@ -1715,13 +2267,14 @@ export const LocalModeCanvasPlayer = forwardRef<
               performance.now() - audio.currentTime * 1000;
             if (
               samplesRef.current.length > 0 &&
-              pendingInitialSeekRef.current === null
+              pendingInitialSeekRef.current === null &&
+              pendingRangeSeekTargetRef.current === null
             ) {
               const prevIdx = currentSampleIdxRef.current - 1;
               const lastVideoPts =
                 prevIdx >= 0 && prevIdx < samplesRef.current.length
                   ? samplesRef.current[prevIdx].ptsSec
-                  : 0;
+                  : samplesRef.current[0]?.ptsSec ?? 0;
               if (Math.abs(audio.currentTime - lastVideoPts) > AV_MAX_DRIFT_SEC) {
                 syncVideoOnlyToSeconds(audio.currentTime);
               }
@@ -1729,14 +2282,35 @@ export const LocalModeCanvasPlayer = forwardRef<
           }}
           onPause={() => {
             const audio = audioRef.current;
+            const atTrackEnd =
+              Boolean(audio?.ended) ||
+              Boolean(
+                audio &&
+                  Number.isFinite(audio.duration) &&
+                  audio.duration > 0 &&
+                  audio.currentTime >= audio.duration - 0.25
+              );
             if (
               !audio ||
               !audio.getAttribute('src') ||
-              audio.ended ||
+              atTrackEnd ||
               userInitiatedPauseRef.current ||
               !isPlayingRef.current ||
-              pendingInitialSeekRef.current !== null
+              pendingInitialSeekRef.current !== null ||
+              pendingRangeSeekTargetRef.current !== null
             ) {
+              return;
+            }
+            // When <audio> was already actively playing and not seeking/buffering,
+            // treat an external pause as an intentional Tesla Miniplayer / Steering Wheel / OS pause
+            // instead of fighting the car by forcing play back.
+            if (
+              hasAudioStartedInSessionRef.current &&
+              !audio.seeking &&
+              audio.readyState >= 2 &&
+              desiredAudioSeekRef.current === null
+            ) {
+              pauseSynchronized();
               return;
             }
             const sessionId = loadSessionIdRef.current;
@@ -1745,6 +2319,7 @@ export const LocalModeCanvasPlayer = forwardRef<
                 sessionId === loadSessionIdRef.current &&
                 isPlayingRef.current &&
                 !userInitiatedPauseRef.current &&
+                pendingRangeSeekTargetRef.current === null &&
                 audioRef.current?.paused
               ) {
                 attemptAudioPlaySynced(pausedMediaTimeRef.current, sessionId);
