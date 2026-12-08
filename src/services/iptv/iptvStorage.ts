@@ -182,9 +182,25 @@ export function loadLastIptvChannel(): IptvChannel | null {
             ? parsed.streamKind
             : 'unknown',
         contentType:
-          parsed.contentType === 'live' || parsed.contentType === 'vod'
+          parsed.contentType === 'live' ||
+          parsed.contentType === 'movie' ||
+          parsed.contentType === 'series'
             ? parsed.contentType
+            : parsed.contentType === 'vod'
+            ? 'movie'
             : undefined,
+        seriesId:
+          typeof parsed.seriesId === 'string' ? parsed.seriesId : undefined,
+        seasonNumber:
+          typeof parsed.seasonNumber === 'number'
+            ? parsed.seasonNumber
+            : undefined,
+        episodeNumber:
+          typeof parsed.episodeNumber === 'number'
+            ? parsed.episodeNumber
+            : undefined,
+        seriesName:
+          typeof parsed.seriesName === 'string' ? parsed.seriesName : undefined,
       };
     }
   } catch {
@@ -230,7 +246,9 @@ export function saveLastIptvGroup(group: string): void {
 export function loadLastIptvContentTab(): IptvContentType | '' {
   try {
     const val = localStorage.getItem(LAST_CONTENT_TAB_KEY);
-    return val === 'live' || val === 'vod' ? val : '';
+    if (val === 'live' || val === 'movie' || val === 'series') return val;
+    if (val === 'vod') return 'movie';
+    return '';
   } catch {
     return '';
   }

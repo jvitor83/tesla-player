@@ -7,6 +7,7 @@ import {
   Trash2,
   Tv,
   Film,
+  Clapperboard,
   Radio,
   X,
   FolderPlus,
@@ -21,18 +22,22 @@ import type {
   IptvContentType,
   IptvPlaylistMeta,
 } from '../types/tesla';
+import { isXtreamSeriesCatalogItem } from '../services/iptv/m3uParser';
 
 interface IptvChannelPanelProps {
   playlistMeta: IptvPlaylistMeta | null;
   totalChannelCount: number;
   liveCount: number;
-  vodCount: number;
+  movieCount: number;
+  seriesCount: number;
   liveMatchCount: number;
-  vodMatchCount: number;
+  movieMatchCount: number;
+  seriesMatchCount: number;
   isGlobalSearchActive: boolean;
   globalSearchQuery: string;
   searchResults: IptvChannel[];
   currentChannelId?: string;
+  selectedSeriesId?: string;
   contentTab: IptvContentType;
   groups: Array<{ name: string; count: number }>;
   selectedGroup: string;
@@ -58,17 +63,74 @@ interface IptvChannelPanelProps {
 const GROUPS_PAGE_SIZE = 150;
 const RESULTS_PAGE_SIZE = 150;
 
+const TAB_COPY: Record<
+  IptvContentType,
+  {
+    headerTitle: string;
+    tabLabel: string;
+    allLabel: string;
+    singular: string;
+    plural: string;
+    emptyTitle: string;
+    emptyDesc: string;
+    searchEmptyTitle: string;
+  }
+> = {
+  live: {
+    headerTitle: 'IPTV · Canais',
+    tabLabel: 'Canais',
+    allLabel: 'Todos os Canais',
+    singular: 'canal',
+    plural: 'canais',
+    emptyTitle: 'Nenhum canal ao vivo nesta lista',
+    emptyDesc:
+      'Esta lista não contém canais ao vivo. Alterne para Filmes ou Séries acima.',
+    searchEmptyTitle: 'Nenhum canal encontrado',
+  },
+  movie: {
+    headerTitle: 'IPTV · Filmes',
+    tabLabel: 'Filmes',
+    allLabel: 'Todos os Filmes',
+    singular: 'filme',
+    plural: 'filmes',
+    emptyTitle: 'Nenhum filme nesta lista',
+    emptyDesc:
+      'Esta lista não contém filmes VOD. Alterne para Canais ou Séries acima.',
+    searchEmptyTitle: 'Nenhum filme encontrado',
+  },
+  series: {
+    headerTitle: 'IPTV · Séries',
+    tabLabel: 'Séries',
+    allLabel: 'Todas as Séries',
+    singular: 'série',
+    plural: 'séries',
+    emptyTitle: 'Nenhuma série nesta lista',
+    emptyDesc:
+      'Esta lista ainda não contém séries carregadas. Se for um servidor Xtream, toque no botão de atualizar no topo para baixar o catálogo de Séries.',
+    searchEmptyTitle: 'Nenhuma série encontrada',
+  },
+};
+
+function renderTabIcon(tab: IptvContentType, size: number, className?: string) {
+  if (tab === 'series') return <Clapperboard size={size} className={className} />;
+  if (tab === 'movie') return <Film size={size} className={className} />;
+  return <Tv size={size} className={className} />;
+}
+
 export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
   playlistMeta,
   totalChannelCount,
   liveCount,
-  vodCount,
+  movieCount,
+  seriesCount,
   liveMatchCount,
-  vodMatchCount,
+  movieMatchCount,
+  seriesMatchCount,
   isGlobalSearchActive,
   globalSearchQuery,
   searchResults,
   currentChannelId,
+  selectedSeriesId,
   contentTab,
   groups,
   selectedGroup,
@@ -96,7 +158,9 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
   const [showLoaderBox, setShowLoaderBox] = useState<boolean>(false);
   const [failedLogos, setFailedLogos] = useState<Set<string>>(() => new Set());
 
-  const paginationKey = `${contentTab}\0${isGlobalSearchActive ? globalSearchQuery : ''}`;
+  const paginationKey = `${contentTab}\0${
+    isGlobalSearchActive ? globalSearchQuery : ''
+  }`;
   const [groupPagination, setGroupPagination] = useState<{
     key: string;
     count: number;
@@ -115,15 +179,49 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
       ? resultsPagination.count
       : RESULTS_PAGE_SIZE;
 
-  const isVodTab = contentTab === 'vod';
-  const activeTabItemCount = isVodTab ? vodCount : liveCount;
-  const displayedLiveBadgeCount = isGlobalSearchActive
-    ? liveMatchCount
-    : liveCount;
-  const displayedVodBadgeCount = isGlobalSearchActive
-    ? vodMatchCount
-    : vodCount;
-  const otherTabMatchCount = isVodTab ? liveMatchCount : vodMatchCount;
+  const tabMeta = TAB_COPY[contentTab];
+  const activeTabItemCount =
+    contentTab === 'series'
+      ? seriesCount
+      : contentTab === 'movie'
+      ? movieCount
+      : liveCount;
+
+  const totalMatches = liveMatchCount + movieMatchCount + seriesMatchCount;
+
+  const tabsConfig: Array<{
+    id: IptvContentType;
+    domId: string;
+    label: string;
+    total: number;
+    matched: number;
+  }> = [
+    {
+      id: 'live',
+      domId: 'btn-iptv-tab-live',
+      label: 'Canais',
+      total: liveCount,
+      matched: liveMatchCount,
+    },
+    {
+      id: 'movie',
+      domId: 'btn-iptv-tab-movie',
+      label: 'Filmes',
+      total: movieCount,
+      matched: movieMatchCount,
+    },
+    {
+      id: 'series',
+      domId: 'btn-iptv-tab-series',
+      label: 'Séries',
+      total: seriesCount,
+      matched: seriesMatchCount,
+    },
+  ];
+
+  const otherTabsWithMatches = tabsConfig.filter(
+    (t) => t.id !== contentTab && t.matched > 0
+  );
 
   const isLoaderVisible =
     showLoaderBox || (totalChannelCount === 0 && !isRestoringPlaylist);
@@ -175,32 +273,22 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
       <header className="iptv-panel__header">
         <div className="iptv-panel__heading">
           <div className="iptv-panel__title-row">
-            {isVodTab ? (
-              <Film size={18} className="iptv-panel__title-icon" />
-            ) : (
-              <Tv size={18} className="iptv-panel__title-icon" />
-            )}
-            <h1>{isVodTab ? 'IPTV · VOD' : 'IPTV · Canais'}</h1>
+            {renderTabIcon(contentTab, 18, 'iptv-panel__title-icon')}
+            <h1>{tabMeta.headerTitle}</h1>
             {playlistMeta && (
               <span className="iptv-panel__count-badge">
                 {isGlobalSearchActive ? (
                   <>
-                    {(liveMatchCount + vodMatchCount).toLocaleString('pt-BR')}{' '}
-                    {liveMatchCount + vodMatchCount === 1
-                      ? 'resultado'
-                      : 'resultados'}
+                    {totalMatches.toLocaleString('pt-BR')}{' '}
+                    {totalMatches === 1 ? 'resultado' : 'resultados'}
                   </>
                 ) : (
                   <>
                     {groups.length.toLocaleString('pt-BR')} grupos ·{' '}
                     {activeTabItemCount.toLocaleString('pt-BR')}{' '}
-                    {isVodTab
-                      ? activeTabItemCount === 1
-                        ? 'VOD'
-                        : 'VODs'
-                      : activeTabItemCount === 1
-                      ? 'canal'
-                      : 'canais'}
+                    {activeTabItemCount === 1
+                      ? tabMeta.singular
+                      : tabMeta.plural}
                   </>
                 )}
               </span>
@@ -360,15 +448,23 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
         </div>
       )}
 
+      {/* Background progress notice when silently upgrading cached Xtream list */}
+      {isLoadingList && loadProgressText && !isLoaderVisible && (
+        <div className="iptv-notice-banner">
+          <RefreshCw size={14} className="spin-icon" />
+          <span>{loadProgressText}</span>
+        </div>
+      )}
+
       {/* Optional info banner */}
-      {listNotice && totalChannelCount > 0 && (
+      {listNotice && totalChannelCount > 0 && !isLoadingList && (
         <div className="iptv-notice-banner">
           <CheckCircle2 size={14} />
           <span>{listNotice}</span>
         </div>
       )}
 
-      {/* Global Search Bar (above Canais & VOD tabs, searches both globally) */}
+      {/* Global Search Bar (above Canais | Filmes | Séries tabs, searches all 3 globally) */}
       {totalChannelCount > 0 && (
         <div className="iptv-filters">
           <div className="iptv-search-bar">
@@ -379,8 +475,8 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
               type="text"
               value={globalSearchQuery}
               onChange={(e) => onGlobalSearchChange(e.target.value)}
-              placeholder="Buscar globalmente em Canais e VOD (nome ou categoria)..."
-              aria-label="Busca global em Canais e VOD"
+              placeholder="Buscar globalmente em Canais, Filmes e Séries..."
+              aria-label="Busca global em Canais, Filmes e Séries"
               className="iptv-search-bar__input"
             />
             {globalSearchQuery && (
@@ -399,73 +495,52 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
         </div>
       )}
 
-      {/* Primary Canais / VOD Segmented Tabs (shows total or live search match hint) */}
+      {/* 3 Primary Tabs: Canais | Filmes | Séries (shows total or live search match hint) */}
       {totalChannelCount > 0 && (
         <div
           id="iptv-content-tabs"
           className="iptv-content-tabs"
           role="tablist"
-          aria-label="Separar Canais ao Vivo e VOD"
+          aria-label="Separar Canais, Filmes e Séries"
         >
-          <button
-            id="btn-iptv-tab-live"
-            type="button"
-            role="tab"
-            aria-selected={!isVodTab}
-            className={`iptv-content-tab ${
-              !isVodTab ? 'iptv-content-tab--active' : ''
-            }`}
-            onClick={() => onSelectContentTab('live')}
-          >
-            <Tv size={15} />
-            <span>Canais</span>
-            <span
-              className={`iptv-content-tab__count ${
-                isGlobalSearchActive
-                  ? displayedLiveBadgeCount > 0
-                    ? 'iptv-content-tab__count--matched'
-                    : 'iptv-content-tab__count--zero'
-                  : ''
-              }`}
-              title={
-                isGlobalSearchActive
-                  ? `${displayedLiveBadgeCount.toLocaleString('pt-BR')} resultados em Canais`
-                  : `${liveCount.toLocaleString('pt-BR')} canais no total`
-              }
-            >
-              {displayedLiveBadgeCount.toLocaleString('pt-BR')}
-            </span>
-          </button>
-
-          <button
-            id="btn-iptv-tab-vod"
-            type="button"
-            role="tab"
-            aria-selected={isVodTab}
-            className={`iptv-content-tab ${
-              isVodTab ? 'iptv-content-tab--active' : ''
-            }`}
-            onClick={() => onSelectContentTab('vod')}
-          >
-            <Film size={15} />
-            <span>VOD</span>
-            <span
-              className={`iptv-content-tab__count ${
-                isGlobalSearchActive
-                  ? displayedVodBadgeCount > 0
-                    ? 'iptv-content-tab__count--matched'
-                    : 'iptv-content-tab__count--zero'
-                  : ''
-              }`}
-              title={
-                isGlobalSearchActive
-                  ? `${displayedVodBadgeCount.toLocaleString('pt-BR')} resultados em VOD`
-                  : `${vodCount.toLocaleString('pt-BR')} VODs no total`
-              }
-            >
-              {displayedVodBadgeCount.toLocaleString('pt-BR')}
-            </span>
-          </button>
+          {tabsConfig.map((tab) => {
+            const isActive = contentTab === tab.id;
+            const displayedCount = isGlobalSearchActive
+              ? tab.matched
+              : tab.total;
+            return (
+              <button
+                key={tab.id}
+                id={tab.domId}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                className={`iptv-content-tab ${
+                  isActive ? 'iptv-content-tab--active' : ''
+                }`}
+                onClick={() => onSelectContentTab(tab.id)}
+              >
+                {renderTabIcon(tab.id, 15)}
+                <span>{tab.label}</span>
+                <span
+                  className={`iptv-content-tab__count ${
+                    isGlobalSearchActive
+                      ? displayedCount > 0
+                        ? 'iptv-content-tab__count--matched'
+                        : 'iptv-content-tab__count--zero'
+                      : ''
+                  }`}
+                  title={
+                    isGlobalSearchActive
+                      ? `${displayedCount.toLocaleString('pt-BR')} resultados em ${tab.label}`
+                      : `${tab.total.toLocaleString('pt-BR')} em ${tab.label}`
+                  }
+                >
+                  {displayedCount.toLocaleString('pt-BR')}
+                </span>
+              </button>
+            );
+          })}
         </div>
       )}
 
@@ -475,12 +550,8 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
         role={isGlobalSearchActive ? 'region' : 'tablist'}
         aria-label={
           isGlobalSearchActive
-            ? isVodTab
-              ? 'Resultados da busca em VOD'
-              : 'Resultados da busca em Canais'
-            : isVodTab
-            ? 'Categorias de VOD'
-            : 'Agrupamentos de Canais'
+            ? `Resultados da busca em ${tabMeta.tabLabel}`
+            : `Categorias de ${tabMeta.tabLabel}`
         }
       >
         {totalChannelCount === 0 && isRestoringPlaylist ? (
@@ -498,42 +569,36 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
             <h3>Carregue sua lista IPTV</h3>
             <p>
               Cole a URL da sua lista <code>.m3u</code> / <code>get.php</code>{' '}
-              ou envie um arquivo acima. Os agrupamentos aparecem separados em{' '}
-              <strong>Canais</strong> e <strong>VOD</strong> aqui, e os itens do
-              grupo selecionado aparecem abaixo do player à esquerda.
+              ou envie um arquivo acima. O conteúdo aparece separado em{' '}
+              <strong>Canais</strong>, <strong>Filmes</strong> e{' '}
+              <strong>Séries</strong> aqui, e os itens do grupo selecionado
+              aparecem abaixo do player à esquerda.
             </p>
           </div>
         ) : isGlobalSearchActive ? (
           searchResults.length === 0 ? (
             <div className="iptv-empty-state">
               <Search size={28} />
-              <h3>
-                {isVodTab
-                  ? 'Nenhum VOD encontrado'
-                  : 'Nenhum canal encontrado'}
-              </h3>
+              <h3>{tabMeta.searchEmptyTitle}</h3>
               <p>
-                Nenhum resultado em{' '}
-                <strong>{isVodTab ? 'VOD' : 'Canais'}</strong> para{' '}
+                Nenhum resultado em <strong>{tabMeta.tabLabel}</strong> para{' '}
                 <code>{globalSearchQuery.trim()}</code>.
               </p>
               <div className="iptv-empty-state__actions">
-                {otherTabMatchCount > 0 && (
+                {otherTabsWithMatches.map((other) => (
                   <button
+                    key={other.id}
                     type="button"
                     className="touch-pill-btn touch-pill-btn--primary"
-                    onClick={() =>
-                      onSelectContentTab(isVodTab ? 'live' : 'vod')
-                    }
+                    onClick={() => onSelectContentTab(other.id)}
                   >
-                    {isVodTab ? <Tv size={14} /> : <Film size={14} />}
+                    {renderTabIcon(other.id, 14)}
                     <span>
-                      Ver {otherTabMatchCount.toLocaleString('pt-BR')}{' '}
-                      {otherTabMatchCount === 1 ? 'resultado' : 'resultados'} em{' '}
-                      {isVodTab ? 'Canais' : 'VOD'}
+                      Ver {other.matched.toLocaleString('pt-BR')} em{' '}
+                      {other.label}
                     </span>
                   </button>
-                )}
+                ))}
                 <button
                   type="button"
                   className="touch-pill-btn"
@@ -552,7 +617,10 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                 role="list"
               >
                 {visibleSearchResults.map((ch, idx) => {
-                  const isActive = currentChannelId === ch.id;
+                  const isSeriesCatalog = isXtreamSeriesCatalogItem(ch);
+                  const isActive = isSeriesCatalog
+                    ? Boolean(ch.seriesId && selectedSeriesId === ch.seriesId)
+                    : currentChannelId === ch.id;
                   const showLogo = Boolean(ch.logo && !failedLogos.has(ch.id));
 
                   return (
@@ -581,32 +649,43 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                               });
                             }}
                           />
-                        ) : isVodTab ? (
-                          <Film
-                            size={15}
-                            className="iptv-channel-row__logo-fallback"
-                          />
                         ) : (
-                          <Tv
-                            size={15}
-                            className="iptv-channel-row__logo-fallback"
-                          />
+                          renderTabIcon(
+                            contentTab,
+                            15,
+                            'iptv-channel-row__logo-fallback'
+                          )
                         )}
                       </div>
                       <div className="iptv-drawer-row__info">
                         <strong>{ch.name}</strong>
                         <small>
                           {ch.group}
-                          {ch.streamKind !== 'unknown'
+                          {isSeriesCatalog
+                            ? ch.rating
+                              ? ` · ★ ${ch.rating}`
+                              : ' · Série'
+                            : ch.streamKind !== 'unknown'
                             ? ` · ${ch.streamKind.toUpperCase()}`
                             : ''}
                         </small>
                       </div>
-                      {isActive && (
-                        <span className="iptv-channel-row__live-pill">
-                          {isVodTab ? <Film size={11} /> : <Radio size={11} />}
-                          <span>Tocando</span>
+                      {isSeriesCatalog ? (
+                        <span className="iptv-series-catalog-badge">
+                          <span>Episódios</span>
+                          <ChevronRight size={12} />
                         </span>
+                      ) : (
+                        isActive && (
+                          <span className="iptv-channel-row__live-pill">
+                            {contentTab === 'live' ? (
+                              <Radio size={11} />
+                            ) : (
+                              renderTabIcon(contentTab, 11)
+                            )}
+                            <span>Tocando</span>
+                          </span>
+                        )
                       )}
                     </button>
                   );
@@ -635,17 +714,27 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
           )
         ) : activeTabItemCount === 0 ? (
           <div className="iptv-empty-state">
-            {isVodTab ? <Film size={32} /> : <Tv size={32} />}
-            <h3>
-              {isVodTab
-                ? 'Nenhum VOD nesta lista'
-                : 'Nenhum canal ao vivo nesta lista'}
-            </h3>
-            <p>
-              {isVodTab
-                ? 'Esta lista contém apenas canais ao vivo. Alterne para a aba Canais acima para assisti-los.'
-                : 'Esta lista contém apenas itens VOD (filmes/séries). Alterne para a aba VOD acima para acessá-los.'}
-            </p>
+            {renderTabIcon(contentTab, 32)}
+            <h3>{tabMeta.emptyTitle}</h3>
+            <p>{tabMeta.emptyDesc}</p>
+            {contentTab === 'series' &&
+              playlistMeta?.sourceType === 'url' &&
+              playlistMeta.sourceUrl && (
+                <div className="iptv-empty-state__actions">
+                  <button
+                    type="button"
+                    className="touch-pill-btn touch-pill-btn--primary"
+                    disabled={isLoadingList}
+                    onClick={() => void onRefreshUrlPlaylist()}
+                  >
+                    <RefreshCw
+                      size={14}
+                      className={isLoadingList ? 'spin-icon' : ''}
+                    />
+                    <span>Atualizar lista</span>
+                  </button>
+                </div>
+              )}
           </div>
         ) : (
           <>
@@ -664,17 +753,13 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                 </div>
                 <div className="iptv-group-card__info">
                   <strong className="iptv-group-card__name">
-                    {isVodTab ? 'Todos os VODs' : 'Todos os Canais'}
+                    {tabMeta.allLabel}
                   </strong>
                   <span className="iptv-group-card__count">
                     {activeTabItemCount.toLocaleString('pt-BR')}{' '}
-                    {isVodTab
-                      ? activeTabItemCount === 1
-                        ? 'VOD'
-                        : 'VODs'
-                      : activeTabItemCount === 1
-                      ? 'canal'
-                      : 'canais'}
+                    {activeTabItemCount === 1
+                      ? tabMeta.singular
+                      : tabMeta.plural}
                   </span>
                 </div>
                 <ChevronRight size={16} className="iptv-group-card__chevron" />
@@ -695,7 +780,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                     title={grp.name}
                   >
                     <div className="iptv-group-card__icon">
-                      {isVodTab ? <Film size={17} /> : <Tv size={17} />}
+                      {renderTabIcon(contentTab, 17)}
                     </div>
                     <div className="iptv-group-card__info">
                       <strong className="iptv-group-card__name">
@@ -703,13 +788,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                       </strong>
                       <span className="iptv-group-card__count">
                         {grp.count.toLocaleString('pt-BR')}{' '}
-                        {isVodTab
-                          ? grp.count === 1
-                            ? 'VOD'
-                            : 'VODs'
-                          : grp.count === 1
-                          ? 'canal'
-                          : 'canais'}
+                        {grp.count === 1 ? tabMeta.singular : tabMeta.plural}
                       </span>
                     </div>
                     <ChevronRight

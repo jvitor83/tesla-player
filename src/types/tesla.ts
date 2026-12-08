@@ -64,7 +64,7 @@ export interface ReservedModuleSpec {
 }
 
 export type IptvStreamKind = 'hls' | 'ts' | 'mp4' | 'unknown';
-export type IptvContentType = 'live' | 'vod';
+export type IptvContentType = 'live' | 'movie' | 'series';
 
 export interface IptvChannel {
   id: string;
@@ -77,7 +77,21 @@ export interface IptvChannel {
   userAgent?: string;
   referrer?: string;
   streamKind: IptvStreamKind;
-  contentType?: IptvContentType;
+  contentType?: IptvContentType | 'vod';
+  /** Present on Xtream Series catalog items whose episodes load on demand via get_series_info */
+  seriesId?: string;
+  seasonNumber?: number;
+  episodeNumber?: number;
+  seriesName?: string;
+  plot?: string;
+  rating?: string;
+  releaseDate?: string;
+}
+
+export interface IptvSeriesSeason {
+  seasonNumber: number;
+  name: string;
+  episodes: IptvChannel[];
 }
 
 export interface IptvPlaylistMeta {
@@ -86,6 +100,7 @@ export interface IptvPlaylistMeta {
   sourceUrl?: string;
   channelCount: number;
   updatedAt: number;
+  includesSeries?: boolean;
 }
 
 export interface IptvStoredPlaylist {

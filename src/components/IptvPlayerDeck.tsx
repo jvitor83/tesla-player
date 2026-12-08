@@ -17,9 +17,17 @@ import {
   Search,
   Tv,
   Film,
+  Clapperboard,
+  ChevronLeft,
+  ChevronRight,
   X,
 } from 'lucide-react';
-import type { IptvChannel, IptvContentType } from '../types/tesla';
+import type {
+  IptvChannel,
+  IptvContentType,
+  IptvSeriesSeason,
+} from '../types/tesla';
+import { isXtreamSeriesCatalogItem } from '../services/iptv/m3uParser';
 import {
   installDriveVideoGuard,
   activateWebAudioKeepAlive,
@@ -59,6 +67,14 @@ interface IptvPlayerDeckProps {
   isWorkerModalOpen: boolean;
   cfWorkerActive: boolean;
   reconnectNonce: number;
+  selectedSeries: IptvChannel | null;
+  seriesSeasons: IptvSeriesSeason[];
+  selectedSeasonNumber: number;
+  isLoadingSeries: boolean;
+  seriesError: string | null;
+  onSelectSeason: (seasonNumber: number) => void;
+  onCloseSeries: () => void;
+  onRetrySeries: () => void;
   onChannelSearchChange: (q: string) => void;
   onSelectChannel: (channel: IptvChannel) => void;
   onToggleChannelDrawer: () => void;
@@ -82,6 +98,14 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
   isWorkerModalOpen,
   cfWorkerActive,
   reconnectNonce,
+  selectedSeries,
+  seriesSeasons,
+  selectedSeasonNumber,
+  isLoadingSeries,
+  seriesError,
+  onSelectSeason,
+  onCloseSeries,
+  onRetrySeries,
   onChannelSearchChange,
   onSelectChannel,
   onToggleChannelDrawer,
@@ -94,7 +118,6 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
   const playerRef = useRef<IptvCanvasPlayerHandle | null>(null);
   const compositorCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawerScrollRef = useRef<HTMLDivElement | null>(null);
-  const isVodTab = contentTab === 'vod';
 
   const channelKey = currentChannel
     ? `${currentChannel.id}\0${currentChannel.url}`
@@ -177,7 +200,7 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
     [channelKey]
   );
 
-  const filterKey = `${contentTab}\0${selectedGroupLabel}\0${channelSearchQuery}`;
+  const filterKey = `${contentTab}\0${selectedSeries?.id || ''}\0${selectedSeasonNumber}\0${selectedGroupLabel}\0${channelSearchQuery}`;
   const [pagination, setPagination] = useState<{ key: string; count: number }>({
     key: filterKey,
     count: DRAWER_PAGE_SIZE,
@@ -619,24 +642,50 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
         </div>
       </div>
 
-      {/* Left Channel Drawer (same slot & behavior as YouTube Queue Drawer) */}
+      {/* Left Channel / Movie / Series Episodes Drawer */}
       {drawerVisible && (
         <div
           id="iptv-left-channel-drawer"
           className="player-deck__queue-drawer iptv-channel-drawer"
         >
           <div className="iptv-channel-drawer__header">
+            {selectedSeries && (
+              <button
+                id="btn-iptv-series-back"
+                type="button"
+                className="iptv-drawer-back-btn"
+                onClick={onCloseSeries}
+                title="Voltar para a lista de séries"
+              >
+                <ChevronLeft size={14} />
+                <span>Voltar</span>
+              </button>
+            )}
+
             <div className="iptv-channel-drawer__heading">
               <strong title={selectedGroupLabel}>{selectedGroupLabel}</strong>
               <span>
-                {channelsInGroup.length.toLocaleString('pt-BR')}{' '}
-                {isVodTab
-                  ? channelsInGroup.length === 1
-                    ? 'VOD'
-                    : 'VODs'
-                  : channelsInGroup.length === 1
-                  ? 'canal'
-                  : 'canais'}
+                {selectedSeries
+                  ? isLoadingSeries
+                    ? 'Carregando episódios...'
+                    : `${channelsInGroup.length.toLocaleString('pt-BR')} ${
+                        channelsInGroup.length === 1
+                          ? 'episódio'
+                          : 'episódios'
+                      }`
+                  : `${channelsInGroup.length.toLocaleString('pt-BR')} ${
+                      contentTab === 'series'
+                        ? channelsInGroup.length === 1
+                          ? 'série'
+                          : 'séries'
+                        : contentTab === 'movie'
+                        ? channelsInGroup.length === 1
+                          ? 'filme'
+                          : 'filmes'
+                        : channelsInGroup.length === 1
+                        ? 'canal'
+                        : 'canais'
+                    }`}
               </span>
             </div>
 
@@ -649,7 +698,13 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
                   value={channelSearchQuery}
                   onChange={(e) => onChannelSearchChange(e.target.value)}
                   placeholder={
-                    isVodTab ? 'Filtrar filme ou série...' : 'Filtrar canal...'
+                    selectedSeries
+                      ? 'Filtrar episódio...'
+                      : contentTab === 'series'
+                      ? 'Filtrar série...'
+                      : contentTab === 'movie'
+                      ? 'Filtrar filme...'
+                      : 'Filtrar canal...'
                   }
                   className="iptv-drawer-search__input"
                 />
@@ -658,9 +713,7 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
                     type="button"
                     className="iptv-drawer-search__clear"
                     onClick={() => onChannelSearchChange('')}
-                    aria-label={
-                      isVodTab ? 'Limpar busca de VOD' : 'Limpar busca de canal'
-                    }
+                    aria-label="Limpar filtro"
                   >
                     <X size={12} />
                   </button>
@@ -678,28 +731,87 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
             </div>
           </div>
 
+          {/* Season Selector Pills when viewing an Xtream Series */}
+          {selectedSeries && seriesSeasons.length > 0 && (
+            <div
+              id="iptv-series-seasons-bar"
+              className="iptv-series-seasons-bar"
+              role="tablist"
+              aria-label="Temporadas da série"
+            >
+              {seriesSeasons.map((season) => {
+                const active = season.seasonNumber === selectedSeasonNumber;
+                return (
+                  <button
+                    key={season.seasonNumber}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    className={`iptv-series-season-pill ${
+                      active ? 'iptv-series-season-pill--active' : ''
+                    }`}
+                    onClick={() => onSelectSeason(season.seasonNumber)}
+                  >
+                    {season.name} ({season.episodes.length})
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           <div
             ref={drawerScrollRef}
             className="iptv-channel-drawer__list"
             role="list"
           >
-            {channelsInGroup.length === 0 ? (
+            {selectedSeries && isLoadingSeries ? (
               <div className="iptv-drawer-empty">
-                {isVodTab ? <Film size={22} /> : <Tv size={22} />}
+                <RefreshCw size={22} className="spin-icon" />
+                <span>Carregando temporadas e episódios de {selectedSeries.name}...</span>
+              </div>
+            ) : selectedSeries && seriesError ? (
+              <div className="iptv-drawer-empty">
+                <Clapperboard size={22} />
+                <span>{seriesError}</span>
+                <button
+                  type="button"
+                  className="touch-pill-btn touch-pill-btn--primary"
+                  onClick={onRetrySeries}
+                >
+                  <RefreshCw size={13} />
+                  <span>Tentar novamente</span>
+                </button>
+              </div>
+            ) : channelsInGroup.length === 0 ? (
+              <div className="iptv-drawer-empty">
+                {contentTab === 'series' || selectedSeries ? (
+                  <Clapperboard size={22} />
+                ) : contentTab === 'movie' ? (
+                  <Film size={22} />
+                ) : (
+                  <Tv size={22} />
+                )}
                 <span>
                   {channelSearchQuery
-                    ? isVodTab
-                      ? 'Nenhum VOD encontrado nesta categoria.'
+                    ? selectedSeries
+                      ? 'Nenhum episódio encontrado nesta temporada.'
+                      : contentTab === 'series'
+                      ? 'Nenhuma série encontrada nesta categoria.'
+                      : contentTab === 'movie'
+                      ? 'Nenhum filme encontrado nesta categoria.'
                       : 'Nenhum canal encontrado neste agrupamento.'
-                    : isVodTab
-                    ? 'Nenhum VOD disponível nesta seleção.'
+                    : contentTab === 'series'
+                    ? 'Nenhuma série disponível nesta seleção.'
+                    : contentTab === 'movie'
+                    ? 'Nenhum filme disponível nesta seleção.'
                     : 'Carregue uma lista e selecione um agrupamento à direita.'}
                 </span>
               </div>
             ) : (
               <>
                 {visibleDrawerChannels.map((ch, idx) => {
-                  const isActive = currentChannel?.id === ch.id;
+                  const isSeriesCatalog = isXtreamSeriesCatalogItem(ch);
+                  const isActive = !isSeriesCatalog && currentChannel?.id === ch.id;
                   const showLogo = Boolean(ch.logo && !failedLogos.has(ch.id));
 
                   return (
@@ -712,7 +824,11 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
                       }`}
                       onClick={() => onSelectChannel(ch)}
                     >
-                      <span className="iptv-drawer-row__index">{idx + 1}</span>
+                      <span className="iptv-drawer-row__index">
+                        {ch.episodeNumber
+                          ? `E${String(ch.episodeNumber).padStart(2, '0')}`
+                          : idx + 1}
+                      </span>
                       <div className="iptv-drawer-row__logo-box">
                         {showLogo ? (
                           <img
@@ -728,7 +844,12 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
                               });
                             }}
                           />
-                        ) : isVodTab ? (
+                        ) : contentTab === 'series' || selectedSeries ? (
+                          <Clapperboard
+                            size={15}
+                            className="iptv-channel-row__logo-fallback"
+                          />
+                        ) : contentTab === 'movie' ? (
                           <Film
                             size={15}
                             className="iptv-channel-row__logo-fallback"
@@ -743,17 +864,41 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
                       <div className="iptv-drawer-row__info">
                         <strong>{ch.name}</strong>
                         <small>
-                          {ch.group}
-                          {ch.streamKind !== 'unknown'
-                            ? ` · ${ch.streamKind.toUpperCase()}`
-                            : ''}
+                          {selectedSeries && ch.seasonNumber
+                            ? `Temporada ${ch.seasonNumber}${
+                                ch.streamKind !== 'unknown'
+                                  ? ` · ${ch.streamKind.toUpperCase()}`
+                                  : ''
+                              }`
+                            : `${ch.group}${
+                                isSeriesCatalog
+                                  ? ch.rating
+                                    ? ` · ★ ${ch.rating}`
+                                    : ' · Série'
+                                  : ch.streamKind !== 'unknown'
+                                  ? ` · ${ch.streamKind.toUpperCase()}`
+                                  : ''
+                              }`}
                         </small>
                       </div>
-                      {isActive && (
-                        <span className="iptv-channel-row__live-pill">
-                          {isVodTab ? <Film size={11} /> : <Radio size={11} />}
-                          <span>Tocando</span>
+                      {isSeriesCatalog ? (
+                        <span className="iptv-series-catalog-badge">
+                          <span>Episódios</span>
+                          <ChevronRight size={12} />
                         </span>
+                      ) : (
+                        isActive && (
+                          <span className="iptv-channel-row__live-pill">
+                            {selectedSeries || contentTab === 'series' ? (
+                              <Clapperboard size={11} />
+                            ) : contentTab === 'movie' ? (
+                              <Film size={11} />
+                            ) : (
+                              <Radio size={11} />
+                            )}
+                            <span>Tocando</span>
+                          </span>
+                        )
                       )}
                     </button>
                   );
@@ -771,8 +916,14 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
                         })
                       }
                     >
-                      {isVodTab ? 'Mostrar mais VODs' : 'Mostrar mais canais'} (
-                      {visibleCount.toLocaleString('pt-BR')} de{' '}
+                      {selectedSeries
+                        ? 'Mostrar mais episódios'
+                        : contentTab === 'series'
+                        ? 'Mostrar mais séries'
+                        : contentTab === 'movie'
+                        ? 'Mostrar mais filmes'
+                        : 'Mostrar mais canais'}{' '}
+                      ({visibleCount.toLocaleString('pt-BR')} de{' '}
                       {channelsInGroup.length.toLocaleString('pt-BR')})
                     </button>
                   </div>

@@ -11,14 +11,17 @@ import type {
   IptvChannel,
   IptvContentType,
   IptvPlaylistMeta,
+  IptvSeriesSeason,
 } from '../types/tesla';
 import {
+  isXtreamSeriesCatalogItem,
   parseM3uPlaylist,
   parseM3uStream,
   resolveIptvContentType,
 } from '../services/iptv/m3uParser';
 import {
   fetchXtreamChannels,
+  fetchXtreamSeriesSeasons,
   parseXtreamGetUrl,
 } from '../services/iptv/xtreamLoader';
 import {
@@ -88,7 +91,7 @@ function findMatchingChannel(
   targetUrl?: string
 ): IptvChannel | null {
   if (targetId) {
-    const byId = list.find((c) => c.id === targetId);
+    const byId = list.find((c) => c.id === targetId && Boolean(c.url));
     if (byId) return byId;
   }
   if (targetUrl) {
@@ -107,9 +110,10 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
     null
   );
   const [channels, setChannels] = useState<IptvChannel[]>([]);
-  const [currentChannel, setCurrentChannel] = useState<IptvChannel | null>(() =>
-    loadLastIptvChannel()
-  );
+  const [currentChannel, setCurrentChannel] = useState<IptvChannel | null>(() => {
+    const saved = loadLastIptvChannel();
+    return saved && saved.url ? saved : null;
+  });
   const [contentTab, setContentTab] = useState<IptvContentType>(() => {
     const savedTab = loadLastIptvContentTab();
     if (savedTab) return savedTab;
@@ -118,7 +122,8 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
   });
   const [selectedGroupByTab, setSelectedGroupByTab] = useState<{
     live: string;
-    vod: string;
+    movie: string;
+    series: string;
   }>(() => {
     const savedTab = loadLastIptvContentTab();
     const lastCh = loadLastIptvChannel();
@@ -127,7 +132,8 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
     const initialGroup = loadLastIptvGroup() || lastCh?.group || 'ALL';
     return {
       live: initialTab === 'live' ? initialGroup : 'ALL',
-      vod: initialTab === 'vod' ? initialGroup : 'ALL',
+      movie: initialTab === 'movie' ? initialGroup : 'ALL',
+      series: initialTab === 'series' ? initialGroup : 'ALL',
     };
   });
   const selectedGroup = selectedGroupByTab[contentTab];
@@ -136,6 +142,17 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
   const [channelSearchQuery, setChannelSearchQuery] = useState<string>('');
   const deferredChannelSearch = useDeferredValue(channelSearchQuery);
   const [showChannelDrawer, setShowChannelDrawer] = useState<boolean>(true);
+
+  // On-demand Xtream Series drill-down state (Seasons & Episodes)
+  const [selectedSeries, setSelectedSeries] = useState<IptvChannel | null>(
+    null
+  );
+  const [seriesSeasons, setSeriesSeasons] = useState<IptvSeriesSeason[]>([]);
+  const [selectedSeasonNumber, setSelectedSeasonNumber] = useState<number>(1);
+  const [isLoadingSeries, setIsLoadingSeries] = useState<boolean>(false);
+  const [seriesError, setSeriesError] = useState<string | null>(null);
+  const seriesCacheRef = useRef<Map<string, IptvSeriesSeason[]>>(new Map());
+  const seriesAbortRef = useRef<AbortController | null>(null);
 
   const [isRestoringPlaylist, setIsRestoringPlaylist] = useState<boolean>(true);
   const [isLoadingList, setIsLoadingList] = useState<boolean>(false);
@@ -177,10 +194,11 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
   const [copiedMagicLink, setCopiedMagicLink] = useState<boolean>(false);
   const [reconnectNonce, setReconnectNonce] = useState<number>(0);
 
-  // Cancel any in-flight playlist download on unmount
+  // Cancel any in-flight playlist/series download on unmount
   useEffect(() => {
     return () => {
       loadAbortRef.current?.abort();
+      seriesAbortRef.current?.abort();
     };
   }, []);
 
@@ -212,16 +230,39 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  const { liveChannels, vodChannels, indexedLive, indexedVod } = useMemo(() => {
+  const playlistSourceType = playlistMeta?.sourceType;
+  const playlistSourceUrl = playlistMeta?.sourceUrl;
+  const activeXtreamCreds = useMemo(() => {
+    if (playlistSourceType === 'url' && playlistSourceUrl) {
+      return parseXtreamGetUrl(playlistSourceUrl);
+    }
+    return null;
+  }, [playlistSourceType, playlistSourceUrl]);
+
+  const {
+    liveChannels,
+    movieChannels,
+    seriesChannels,
+    indexedLive,
+    indexedMovie,
+    indexedSeries,
+  } = useMemo(() => {
     const live: IptvChannel[] = [];
-    const vod: IptvChannel[] = [];
+    const movies: IptvChannel[] = [];
+    const series: IptvChannel[] = [];
     const idxLive: Array<{ channel: IptvChannel; searchKey: string }> = [];
-    const idxVod: Array<{ channel: IptvChannel; searchKey: string }> = [];
+    const idxMovie: Array<{ channel: IptvChannel; searchKey: string }> = [];
+    const idxSeries: Array<{ channel: IptvChannel; searchKey: string }> = [];
+
     for (const ch of channels) {
       const searchKey = normalizeSearchText(`${ch.name} ${ch.group}`);
-      if (resolveIptvContentType(ch) === 'vod') {
-        vod.push(ch);
-        idxVod.push({ channel: ch, searchKey });
+      const kind = resolveIptvContentType(ch);
+      if (kind === 'series') {
+        series.push(ch);
+        idxSeries.push({ channel: ch, searchKey });
+      } else if (kind === 'movie') {
+        movies.push(ch);
+        idxMovie.push({ channel: ch, searchKey });
       } else {
         live.push(ch);
         idxLive.push({ channel: ch, searchKey });
@@ -229,9 +270,11 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
     }
     return {
       liveChannels: live,
-      vodChannels: vod,
+      movieChannels: movies,
+      seriesChannels: series,
       indexedLive: idxLive,
-      indexedVod: idxVod,
+      indexedMovie: idxMovie,
+      indexedSeries: idxSeries,
     };
   }, [channels]);
 
@@ -253,22 +296,48 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
     return matches;
   }, [indexedLive, isGlobalSearchActive, liveChannels, normalizedGlobalQuery]);
 
-  const vodSearchResults = useMemo(() => {
-    if (!isGlobalSearchActive) return vodChannels;
+  const movieSearchResults = useMemo(() => {
+    if (!isGlobalSearchActive) return movieChannels;
     const tokens = normalizedGlobalQuery.split(/\s+/).filter(Boolean);
     const matches: IptvChannel[] = [];
-    for (const item of indexedVod) {
+    for (const item of indexedMovie) {
       if (tokens.every((token) => item.searchKey.includes(token))) {
         matches.push(item.channel);
       }
     }
     return matches;
-  }, [indexedVod, isGlobalSearchActive, normalizedGlobalQuery, vodChannels]);
+  }, [indexedMovie, isGlobalSearchActive, movieChannels, normalizedGlobalQuery]);
+
+  const seriesSearchResults = useMemo(() => {
+    if (!isGlobalSearchActive) return seriesChannels;
+    const tokens = normalizedGlobalQuery.split(/\s+/).filter(Boolean);
+    const matches: IptvChannel[] = [];
+    for (const item of indexedSeries) {
+      if (tokens.every((token) => item.searchKey.includes(token))) {
+        matches.push(item.channel);
+      }
+    }
+    return matches;
+  }, [
+    indexedSeries,
+    isGlobalSearchActive,
+    normalizedGlobalQuery,
+    seriesChannels,
+  ]);
 
   const channelsInActiveTab =
-    contentTab === 'vod' ? vodChannels : liveChannels;
+    contentTab === 'series'
+      ? seriesChannels
+      : contentTab === 'movie'
+      ? movieChannels
+      : liveChannels;
+
   const activeSearchResults =
-    contentTab === 'vod' ? vodSearchResults : liveSearchResults;
+    contentTab === 'series'
+      ? seriesSearchResults
+      : contentTab === 'movie'
+      ? movieSearchResults
+      : liveSearchResults;
 
   const groups = useMemo(() => {
     const counts = new Map<string, number>();
@@ -280,8 +349,18 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
       .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
   }, [channelsInActiveTab]);
 
+  const activeSeasonEpisodes = useMemo(() => {
+    if (!selectedSeries || seriesSeasons.length === 0) return [];
+    const activeSeason =
+      seriesSeasons.find((s) => s.seasonNumber === selectedSeasonNumber) ||
+      seriesSeasons[0];
+    return activeSeason ? activeSeason.episodes : [];
+  }, [selectedSeasonNumber, selectedSeries, seriesSeasons]);
+
   const channelsInSelectedGroup = useMemo(() => {
-    const baseList = isGlobalSearchActive
+    const baseList = selectedSeries
+      ? activeSeasonEpisodes
+      : isGlobalSearchActive
       ? activeSearchResults
       : selectedGroup === 'ALL'
       ? channelsInActiveTab
@@ -294,10 +373,12 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
     );
   }, [
     activeSearchResults,
+    activeSeasonEpisodes,
     channelsInActiveTab,
     deferredChannelSearch,
     isGlobalSearchActive,
     selectedGroup,
+    selectedSeries,
   ]);
 
   const activeChannelIndex = useMemo(() => {
@@ -305,55 +386,166 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
     return channelsInSelectedGroup.findIndex((c) => c.id === currentChannel.id);
   }, [currentChannel, channelsInSelectedGroup]);
 
-  const selectedGroupLabel = isGlobalSearchActive
+  const selectedGroupLabel = selectedSeries
+    ? selectedSeries.name
+    : isGlobalSearchActive
     ? `Busca: "${deferredGlobalSearch.trim()}"`
     : selectedGroup === 'ALL'
-    ? contentTab === 'vod'
-      ? 'Todos os VODs'
+    ? contentTab === 'series'
+      ? 'Todas as Séries'
+      : contentTab === 'movie'
+      ? 'Todos os Filmes'
       : 'Todos os Canais'
     : selectedGroup;
 
-  const handleSelectContentTab = useCallback((nextTab: IptvContentType) => {
-    setContentTab(nextTab);
-    saveLastIptvContentTab(nextTab);
-    saveLastIptvGroup(selectedGroupByTabRef.current[nextTab] || 'ALL');
-    setChannelSearchQuery('');
-    setShowChannelDrawer(true);
+  const closeSelectedSeries = useCallback(() => {
+    seriesAbortRef.current?.abort();
+    seriesAbortRef.current = null;
+    setSelectedSeries(null);
+    setSeriesSeasons([]);
+    setSeriesError(null);
+    setIsLoadingSeries(false);
   }, []);
 
-  const handleSelectGroup = useCallback((group: string) => {
-    const activeTab = contentTabRef.current;
-    setSelectedGroupByTab((prev) => ({ ...prev, [activeTab]: group }));
-    saveLastIptvGroup(group);
-    setChannelSearchQuery('');
-    setShowChannelDrawer(true);
-  }, []);
+  const openSeriesEpisodes = useCallback(
+    async (series: IptvChannel, forceReload = false) => {
+      seriesAbortRef.current?.abort();
+      setSelectedSeries(series);
+      setSeriesError(null);
+      setChannelSearchQuery('');
+      setShowChannelDrawer(true);
 
-  const handleSelectChannel = useCallback((channel: IptvChannel) => {
-    setCurrentChannel(channel);
-    saveLastIptvChannel(channel);
-  }, []);
+      const seriesId = series.seriesId;
+      if (!seriesId) {
+        setSeriesSeasons([]);
+        setIsLoadingSeries(false);
+        return;
+      }
+
+      if (!forceReload) {
+        const cached = seriesCacheRef.current.get(seriesId);
+        if (cached && cached.length > 0) {
+          setSeriesSeasons(cached);
+          setSelectedSeasonNumber(cached[0].seasonNumber);
+          setIsLoadingSeries(false);
+          return;
+        }
+      }
+
+      if (!activeXtreamCreds) {
+        setSeriesSeasons([]);
+        setIsLoadingSeries(false);
+        setSeriesError(
+          'Credenciais Xtream indisponíveis para carregar episódios desta série.'
+        );
+        return;
+      }
+
+      const controller = new AbortController();
+      seriesAbortRef.current = controller;
+      setSeriesSeasons([]);
+      setIsLoadingSeries(true);
+
+      try {
+        const seasons = await fetchXtreamSeriesSeasons(
+          activeXtreamCreds,
+          series,
+          controller.signal
+        );
+        if (controller.signal.aborted) return;
+        if (seasons.length === 0) {
+          setSeriesSeasons([]);
+          setSeriesError(
+            'Nenhum episódio disponível para esta série no servidor.'
+          );
+        } else {
+          seriesCacheRef.current.set(seriesId, seasons);
+          setSeriesSeasons(seasons);
+          setSelectedSeasonNumber(seasons[0].seasonNumber);
+        }
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        setSeriesError(
+          err instanceof Error
+            ? err.message
+            : 'Falha ao carregar temporadas e episódios desta série.'
+        );
+      } finally {
+        if (seriesAbortRef.current === controller) {
+          seriesAbortRef.current = null;
+        }
+        if (!controller.signal.aborted) {
+          setIsLoadingSeries(false);
+        }
+      }
+    },
+    [activeXtreamCreds]
+  );
+
+  const handleSelectContentTab = useCallback(
+    (nextTab: IptvContentType) => {
+      closeSelectedSeries();
+      setContentTab(nextTab);
+      saveLastIptvContentTab(nextTab);
+      saveLastIptvGroup(selectedGroupByTabRef.current[nextTab] || 'ALL');
+      setChannelSearchQuery('');
+      setShowChannelDrawer(true);
+    },
+    [closeSelectedSeries]
+  );
+
+  const handleSelectGroup = useCallback(
+    (group: string) => {
+      closeSelectedSeries();
+      const activeTab = contentTabRef.current;
+      setSelectedGroupByTab((prev) => ({ ...prev, [activeTab]: group }));
+      saveLastIptvGroup(group);
+      setChannelSearchQuery('');
+      setShowChannelDrawer(true);
+    },
+    [closeSelectedSeries]
+  );
+
+  const handleSelectChannel = useCallback(
+    (channel: IptvChannel) => {
+      if (isXtreamSeriesCatalogItem(channel)) {
+        void openSeriesEpisodes(channel);
+        return;
+      }
+      setCurrentChannel(channel);
+      saveLastIptvChannel(channel);
+    },
+    [openSeriesEpisodes]
+  );
+
+  const playableDrawerItems = useMemo(
+    () => channelsInSelectedGroup.filter((c) => !isXtreamSeriesCatalogItem(c)),
+    [channelsInSelectedGroup]
+  );
 
   const handleNextChannel = useCallback(() => {
-    if (channelsInSelectedGroup.length === 0) return;
+    if (playableDrawerItems.length === 0) return;
+    const curIdx = currentChannel
+      ? playableDrawerItems.findIndex((c) => c.id === currentChannel.id)
+      : -1;
     const nextIdx =
-      activeChannelIndex >= 0
-        ? (activeChannelIndex + 1) % channelsInSelectedGroup.length
-        : 0;
-    const nextCh = channelsInSelectedGroup[nextIdx];
+      curIdx >= 0 ? (curIdx + 1) % playableDrawerItems.length : 0;
+    const nextCh = playableDrawerItems[nextIdx];
     if (nextCh) handleSelectChannel(nextCh);
-  }, [activeChannelIndex, channelsInSelectedGroup, handleSelectChannel]);
+  }, [currentChannel, handleSelectChannel, playableDrawerItems]);
 
   const handlePrevChannel = useCallback(() => {
-    if (channelsInSelectedGroup.length === 0) return;
+    if (playableDrawerItems.length === 0) return;
+    const curIdx = currentChannel
+      ? playableDrawerItems.findIndex((c) => c.id === currentChannel.id)
+      : -1;
     const prevIdx =
-      activeChannelIndex >= 0
-        ? (activeChannelIndex - 1 + channelsInSelectedGroup.length) %
-          channelsInSelectedGroup.length
-        : channelsInSelectedGroup.length - 1;
-    const prevCh = channelsInSelectedGroup[prevIdx];
+      curIdx >= 0
+        ? (curIdx - 1 + playableDrawerItems.length) % playableDrawerItems.length
+        : playableDrawerItems.length - 1;
+    const prevCh = playableDrawerItems[prevIdx];
     if (prevCh) handleSelectChannel(prevCh);
-  }, [activeChannelIndex, channelsInSelectedGroup, handleSelectChannel]);
+  }, [currentChannel, handleSelectChannel, playableDrawerItems]);
 
   const handleToggleViewportMaximize = useCallback(() => {
     setShowChannelDrawer(isViewportMaximized);
@@ -389,10 +581,14 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
       const shouldPreserve = Boolean(options?.preserveSelection) || sameSourceUrl;
 
       const parsedLive: IptvChannel[] = [];
-      const parsedVod: IptvChannel[] = [];
+      const parsedMovies: IptvChannel[] = [];
+      const parsedSeries: IptvChannel[] = [];
       for (const ch of parsedChannels) {
-        if (resolveIptvContentType(ch) === 'vod') {
-          parsedVod.push(ch);
+        const kind = resolveIptvContentType(ch);
+        if (kind === 'series') {
+          parsedSeries.push(ch);
+        } else if (kind === 'movie') {
+          parsedMovies.push(ch);
         } else {
           parsedLive.push(ch);
         }
@@ -406,21 +602,48 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
             existingChannel?.url
           )
         : null;
-      const chosenChannel = matched || parsedLive[0] || parsedChannels[0];
-      const chosenChannelTab = resolveIptvContentType(chosenChannel);
+      const firstPlayable =
+        parsedLive[0] ||
+        parsedMovies[0] ||
+        parsedSeries.find((c) => !isXtreamSeriesCatalogItem(c)) ||
+        null;
+      const chosenChannel =
+        matched ||
+        (shouldPreserve && existingChannel?.url ? existingChannel : firstPlayable);
+      const chosenChannelTab: IptvContentType = chosenChannel
+        ? resolveIptvContentType(chosenChannel)
+        : parsedLive.length > 0
+        ? 'live'
+        : parsedMovies.length > 0
+        ? 'movie'
+        : 'series';
+
+      const countForTab = (t: IptvContentType) =>
+        t === 'live'
+          ? parsedLive.length
+          : t === 'movie'
+          ? parsedMovies.length
+          : parsedSeries.length;
 
       let chosenTab: IptvContentType;
-      if (parsedLive.length === 0 && parsedVod.length > 0) {
-        chosenTab = 'vod';
-      } else if (parsedVod.length === 0 && parsedLive.length > 0) {
-        chosenTab = 'live';
-      } else if (shouldPreserve) {
+      if (shouldPreserve && countForTab(contentTabRef.current) > 0) {
         chosenTab = contentTabRef.current;
-      } else {
+      } else if (countForTab(chosenChannelTab) > 0) {
         chosenTab = chosenChannelTab;
+      } else if (parsedLive.length > 0) {
+        chosenTab = 'live';
+      } else if (parsedMovies.length > 0) {
+        chosenTab = 'movie';
+      } else {
+        chosenTab = 'series';
       }
 
-      const tabItems = chosenTab === 'vod' ? parsedVod : parsedLive;
+      const tabItems =
+        chosenTab === 'series'
+          ? parsedSeries
+          : chosenTab === 'movie'
+          ? parsedMovies
+          : parsedLive;
       const desiredGroup = shouldPreserve
         ? selectedGroupByTabRef.current[chosenTab] || loadLastIptvGroup()
         : '';
@@ -430,9 +653,15 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
           tabItems.some((c) => c.group === desiredGroup));
       const chosenGroup = hasDesiredGroup
         ? desiredGroup
-        : chosenChannelTab === chosenTab && chosenChannel.group
+        : chosenChannel &&
+          chosenChannelTab === chosenTab &&
+          chosenChannel.group &&
+          tabItems.some((c) => c.group === chosenChannel.group)
         ? chosenChannel.group
         : 'ALL';
+
+      seriesCacheRef.current.clear();
+      closeSelectedSeries();
 
       setChannels(parsedChannels);
       setPlaylistMeta(meta);
@@ -440,7 +669,8 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
       saveLastIptvContentTab(chosenTab);
       setSelectedGroupByTab({
         live: chosenTab === 'live' ? chosenGroup : 'ALL',
-        vod: chosenTab === 'vod' ? chosenGroup : 'ALL',
+        movie: chosenTab === 'movie' ? chosenGroup : 'ALL',
+        series: chosenTab === 'series' ? chosenGroup : 'ALL',
       });
       saveLastIptvGroup(chosenGroup);
       setGlobalSearchQuery('');
@@ -450,20 +680,22 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
       setListErrorNeedsWorker(false);
       setListNotice(notice || null);
 
-      const alreadyPlayingSame =
-        currentChannelRef.current &&
-        currentChannelRef.current.id === chosenChannel.id &&
-        currentChannelRef.current.url === chosenChannel.url;
-      if (!alreadyPlayingSame) {
-        setCurrentChannel(chosenChannel);
+      if (chosenChannel) {
+        const alreadyPlayingSame =
+          currentChannelRef.current &&
+          currentChannelRef.current.id === chosenChannel.id &&
+          currentChannelRef.current.url === chosenChannel.url;
+        if (!alreadyPlayingSame) {
+          setCurrentChannel(chosenChannel);
+        }
+        saveLastIptvChannel(chosenChannel);
       }
-      saveLastIptvChannel(chosenChannel);
 
       setLoadProgressText('Salvando canais localmente (IndexedDB)...');
       await saveStoredIptvPlaylist({ meta, channels: parsedChannels });
       return true;
     },
-    []
+    [closeSelectedSeries]
   );
 
   const handleLoadFromUrl = useCallback(
@@ -497,30 +729,39 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
           try {
             const xtreamResult = await fetchXtreamChannels(xtreamCreds, {
               includeVod: true,
+              includeSeries: true,
               signal: controller.signal,
               onStatus: (msg) => setLoadProgressText(msg),
             });
             if (controller.signal.aborted) return false;
             if (xtreamResult && xtreamResult.channels.length > 0) {
-              const hasVod = xtreamResult.vodCount > 0;
+              const parts: string[] = [];
+              if (xtreamResult.liveCount > 0) {
+                parts.push(
+                  `${xtreamResult.liveCount.toLocaleString('pt-BR')} canais`
+                );
+              }
+              if (xtreamResult.vodCount > 0) {
+                parts.push(
+                  `${xtreamResult.vodCount.toLocaleString('pt-BR')} filmes`
+                );
+              }
+              if (xtreamResult.seriesCount > 0) {
+                parts.push(
+                  `${xtreamResult.seriesCount.toLocaleString('pt-BR')} séries`
+                );
+              }
               const meta: IptvPlaylistMeta = {
-                name: hasVod
-                  ? `${xtreamCreds.hostLabel} (TV + Filmes VOD)`
-                  : `${xtreamCreds.hostLabel} (TV ao Vivo)`,
+                name: `${xtreamCreds.hostLabel} (Canais · Filmes · Séries)`,
                 sourceType: 'url',
                 sourceUrl: cleaned,
                 channelCount: xtreamResult.channels.length,
                 updatedAt: Date.now(),
+                includesSeries: true,
               };
-              const notice = hasVod
-                ? `Modo rápido Xtream: ${xtreamResult.liveCount.toLocaleString(
-                    'pt-BR'
-                  )} canais ao vivo + ${xtreamResult.vodCount.toLocaleString(
-                    'pt-BR'
-                  )} filmes VOD carregados via player_api.php.`
-                : `Modo rápido Xtream: ${xtreamResult.liveCount.toLocaleString(
-                    'pt-BR'
-                  )} canais ao vivo carregados via player_api.php.`;
+              const notice = `Modo rápido Xtream: ${parts.join(
+                ' + '
+              )} carregados via player_api.php.`;
               return await applyParsedPlaylist(
                 xtreamResult.channels,
                 meta,
@@ -539,7 +780,7 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
           }
         }
 
-        // 2. Streaming M3U fetch (always loading full list including VODs)
+        // 2. Streaming M3U fetch (always loading full list including movies & series)
         setLoadProgressText('Baixando lista M3U completa (modo streaming)...');
 
         const res = await iptvFetch(cleaned, {
@@ -583,6 +824,7 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
           sourceUrl: cleaned,
           channelCount: parsed.channels.length,
           updatedAt: Date.now(),
+          includesSeries: true,
         };
         return await applyParsedPlaylist(
           parsed.channels,
@@ -616,7 +858,7 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
     handleLoadFromUrlRef.current = handleLoadFromUrl;
   }, [handleLoadFromUrl]);
 
-  // Restore saved playlist, active tab, group & last channel from IndexedDB on mount (with auto URL fallback if IDB evicted)
+  // Restore saved playlist, active tab, group & last channel from IndexedDB on mount (with auto URL fallback / Xtream series upgrade)
   useEffect(() => {
     let cancelled = false;
 
@@ -630,10 +872,14 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
           setChannels(stored.channels);
 
           const storedLive: IptvChannel[] = [];
-          const storedVod: IptvChannel[] = [];
+          const storedMovies: IptvChannel[] = [];
+          const storedSeries: IptvChannel[] = [];
           for (const ch of stored.channels) {
-            if (resolveIptvContentType(ch) === 'vod') {
-              storedVod.push(ch);
+            const kind = resolveIptvContentType(ch);
+            if (kind === 'series') {
+              storedSeries.push(ch);
+            } else if (kind === 'movie') {
+              storedMovies.push(ch);
             } else {
               storedLive.push(ch);
             }
@@ -641,11 +887,14 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
 
           const savedSnapshot = loadLastIptvChannel();
           const lastId = savedSnapshot?.id || loadLastIptvChannelId();
+          const firstPlayable =
+            storedLive[0] ||
+            storedMovies[0] ||
+            storedSeries.find((c) => !isXtreamSeriesCatalogItem(c)) ||
+            null;
           const match =
             findMatchingChannel(stored.channels, lastId, savedSnapshot?.url) ||
-            storedLive[0] ||
-            stored.channels[0] ||
-            null;
+            (savedSnapshot?.url ? savedSnapshot : firstPlayable);
 
           if (match) {
             const alreadyActive =
@@ -658,20 +907,36 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
             saveLastIptvChannel(match);
           }
 
+          const countForTab = (t: IptvContentType) =>
+            t === 'live'
+              ? storedLive.length
+              : t === 'movie'
+              ? storedMovies.length
+              : storedSeries.length;
+
           const savedTab = loadLastIptvContentTab();
           const matchTab: IptvContentType = match
             ? resolveIptvContentType(match)
             : 'live';
           let resolvedTab: IptvContentType;
-          if (storedLive.length === 0 && storedVod.length > 0) {
-            resolvedTab = 'vod';
-          } else if (storedVod.length === 0 && storedLive.length > 0) {
+          if (savedTab && countForTab(savedTab) > 0) {
+            resolvedTab = savedTab;
+          } else if (countForTab(matchTab) > 0) {
+            resolvedTab = matchTab;
+          } else if (storedLive.length > 0) {
             resolvedTab = 'live';
+          } else if (storedMovies.length > 0) {
+            resolvedTab = 'movie';
           } else {
-            resolvedTab = savedTab || matchTab;
+            resolvedTab = 'series';
           }
 
-          const tabItems = resolvedTab === 'vod' ? storedVod : storedLive;
+          const tabItems =
+            resolvedTab === 'series'
+              ? storedSeries
+              : resolvedTab === 'movie'
+              ? storedMovies
+              : storedLive;
           const savedGroup = loadLastIptvGroup();
           const savedGroupExists =
             savedGroup === 'ALL' ||
@@ -679,7 +944,10 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
               tabItems.some((c) => c.group === savedGroup));
           const resolvedGroup = savedGroupExists
             ? savedGroup
-            : match && matchTab === resolvedTab && match.group
+            : match &&
+              matchTab === resolvedTab &&
+              match.group &&
+              tabItems.some((c) => c.group === match.group)
             ? match.group
             : 'ALL';
 
@@ -687,9 +955,22 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
           saveLastIptvContentTab(resolvedTab);
           setSelectedGroupByTab({
             live: resolvedTab === 'live' ? resolvedGroup : 'ALL',
-            vod: resolvedTab === 'vod' ? resolvedGroup : 'ALL',
+            movie: resolvedTab === 'movie' ? resolvedGroup : 'ALL',
+            series: resolvedTab === 'series' ? resolvedGroup : 'ALL',
           });
           saveLastIptvGroup(resolvedGroup);
+
+          // Silently upgrade legacy cached Xtream playlists once so Séries appear automatically
+          if (
+            stored.meta.sourceType === 'url' &&
+            stored.meta.sourceUrl &&
+            parseXtreamGetUrl(stored.meta.sourceUrl) &&
+            !stored.meta.includesSeries
+          ) {
+            void handleLoadFromUrlRef.current(stored.meta.sourceUrl, {
+              preserveSelection: true,
+            });
+          }
           return;
         }
 
@@ -756,6 +1037,7 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
           sourceType: 'file',
           channelCount: parsed.channels.length,
           updatedAt: Date.now(),
+          includesSeries: true,
         };
         return await applyParsedPlaylist(parsed.channels, meta, notice);
       } catch (err) {
@@ -787,18 +1069,20 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
 
   const handleClearPlaylist = useCallback(async () => {
     loadAbortRef.current?.abort();
+    seriesCacheRef.current.clear();
+    closeSelectedSeries();
     await clearStoredIptvPlaylist();
     setPlaylistMeta(null);
     setChannels([]);
     setCurrentChannel(null);
     setContentTab('live');
-    setSelectedGroupByTab({ live: 'ALL', vod: 'ALL' });
+    setSelectedGroupByTab({ live: 'ALL', movie: 'ALL', series: 'ALL' });
     setGlobalSearchQuery('');
     setChannelSearchQuery('');
     setListNotice(null);
     setListError(null);
     setListErrorNeedsWorker(false);
-  }, []);
+  }, [closeSelectedSeries]);
 
   return (
     <div className="youtube-cockpit-grid">
@@ -808,13 +1092,25 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         channelsInGroup={channelsInSelectedGroup}
         selectedGroupLabel={selectedGroupLabel}
         channelIndex={activeChannelIndex}
-        totalChannels={channelsInSelectedGroup.length}
+        totalChannels={playableDrawerItems.length}
         channelSearchQuery={channelSearchQuery}
         showChannelDrawer={showChannelDrawer}
         isViewportMaximized={isViewportMaximized}
         isWorkerModalOpen={showWorkerModal}
         cfWorkerActive={workerActive}
         reconnectNonce={reconnectNonce}
+        selectedSeries={selectedSeries}
+        seriesSeasons={seriesSeasons}
+        selectedSeasonNumber={selectedSeasonNumber}
+        isLoadingSeries={isLoadingSeries}
+        seriesError={seriesError}
+        onSelectSeason={setSelectedSeasonNumber}
+        onCloseSeries={closeSelectedSeries}
+        onRetrySeries={() => {
+          if (selectedSeries) {
+            void openSeriesEpisodes(selectedSeries, true);
+          }
+        }}
         onChannelSearchChange={setChannelSearchQuery}
         onSelectChannel={handleSelectChannel}
         onToggleChannelDrawer={() => setShowChannelDrawer((v) => !v)}
@@ -829,13 +1125,16 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         playlistMeta={playlistMeta}
         totalChannelCount={channels.length}
         liveCount={liveChannels.length}
-        vodCount={vodChannels.length}
+        movieCount={movieChannels.length}
+        seriesCount={seriesChannels.length}
         liveMatchCount={liveSearchResults.length}
-        vodMatchCount={vodSearchResults.length}
+        movieMatchCount={movieSearchResults.length}
+        seriesMatchCount={seriesSearchResults.length}
         isGlobalSearchActive={isGlobalSearchActive}
         globalSearchQuery={globalSearchQuery}
         searchResults={activeSearchResults}
         currentChannelId={currentChannel?.id}
+        selectedSeriesId={selectedSeries?.seriesId}
         contentTab={contentTab}
         groups={groups}
         selectedGroup={selectedGroup}

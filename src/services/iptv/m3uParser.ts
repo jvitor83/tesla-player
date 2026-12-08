@@ -31,9 +31,13 @@ export interface M3uStreamProgress {
 
 const DEFAULT_GROUP = 'Sem Categoria';
 const DEFAULT_MAX_CHANNELS = 60_000;
+const SERIES_PATH_REGEX = /\/series\//i;
+const SERIES_EPISODE_TITLE_REGEX = /\b[ST]\d{1,2}\s*E\d{1,3}\b/i;
+const MOVIE_PATH_REGEX = /\/(?:movie|movies|vod)\//i;
 const VOD_PATH_REGEX = /\/(?:movie|movies|series|vod)\//i;
 const VOD_EXT_REGEX = /\.(?:mkv|mp4|avi|mov|m4v|wmv|flv|webm)(?:$|[?|])/i;
 const VOD_GROUP_PREFIX_REGEX = /^vod(?:\s*[·|:\-/]|\s*$)/i;
+const SERIES_GROUP_PREFIX_REGEX = /^(?:s[eé]ries?|series)(?:\s*[·|:\-/]|\s*$)/i;
 
 function fnv1aHash(input: string): string {
   let hash = 0x811c9dc5;
@@ -50,20 +54,44 @@ export function isLikelyVodUrl(rawUrl: string): boolean {
   return VOD_PATH_REGEX.test(clean) || VOD_EXT_REGEX.test(clean);
 }
 
+export function isXtreamSeriesCatalogItem(
+  channel: Pick<IptvChannel, 'seriesId' | 'url'>
+): boolean {
+  return Boolean(channel.seriesId && !channel.url);
+}
+
 export function resolveIptvContentType(
   channel: Pick<
     IptvChannel,
-    'id' | 'url' | 'group' | 'streamKind' | 'contentType'
-  >
+    'id' | 'url' | 'group' | 'streamKind' | 'contentType' | 'seriesId'
+  > & { name?: string }
 ): IptvContentType {
-  if (channel.contentType === 'live' || channel.contentType === 'vod') {
-    return channel.contentType;
+  if (channel.contentType === 'live') return 'live';
+  if (channel.contentType === 'series') return 'series';
+  if (channel.contentType === 'movie' || channel.contentType === 'vod') {
+    return 'movie';
   }
-  if (channel.id.startsWith('xt-vod-')) return 'vod';
+  if (channel.seriesId || channel.id.startsWith('xt-series-')) {
+    return 'series';
+  }
+  if (channel.id.startsWith('xt-vod-')) return 'movie';
   if (channel.id.startsWith('xt-live-')) return 'live';
-  if (channel.streamKind === 'mp4') return 'vod';
-  if (isLikelyVodUrl(channel.url)) return 'vod';
-  if (VOD_GROUP_PREFIX_REGEX.test(channel.group.trim())) return 'vod';
+
+  const cleanUrl = channel.url.split('|')[0].trim();
+  const trimmedGroup = channel.group.trim();
+  if (SERIES_PATH_REGEX.test(cleanUrl)) return 'series';
+  if (
+    (channel.streamKind === 'mp4' || VOD_EXT_REGEX.test(cleanUrl)) &&
+    ((channel.name && SERIES_EPISODE_TITLE_REGEX.test(channel.name)) ||
+      SERIES_GROUP_PREFIX_REGEX.test(trimmedGroup))
+  ) {
+    return 'series';
+  }
+  if (channel.streamKind === 'mp4') return 'movie';
+  if (MOVIE_PATH_REGEX.test(cleanUrl) || VOD_EXT_REGEX.test(cleanUrl)) {
+    return 'movie';
+  }
+  if (VOD_GROUP_PREFIX_REGEX.test(trimmedGroup)) return 'movie';
   return 'live';
 }
 
@@ -384,15 +412,17 @@ export class StreamingM3uParser {
     const group = this.pendingGroup || attrs['group-title'] || DEFAULT_GROUP;
     const logo = attrs['tvg-logo'] || undefined;
     const streamKind = detectStreamKindFromUrl(resolvedUrl);
-    const contentType: IptvContentType =
-      streamKind === 'mp4' ||
-      isLikelyVodUrl(resolvedUrl) ||
-      VOD_GROUP_PREFIX_REGEX.test(group.trim())
-        ? 'vod'
-        : 'live';
+    const id = `ch-${fnv1aHash(`${resolvedUrl}#${idx}`)}`;
+    const contentType = resolveIptvContentType({
+      id,
+      name,
+      url: resolvedUrl,
+      group,
+      streamKind,
+    });
 
     this.channels.push({
-      id: `ch-${fnv1aHash(`${resolvedUrl}#${idx}`)}`,
+      id,
       name,
       url: resolvedUrl,
       group,
