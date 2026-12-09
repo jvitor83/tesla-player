@@ -22,6 +22,7 @@ import {
 import { Fmp4StreamDemuxer } from '../services/iptv/fmp4Demuxer';
 import { runHlsPlaybackLoop } from '../services/iptv/hlsStreamLoader';
 import { LiveAudioEngine } from '../services/iptv/liveAudioEngine';
+import { t, useI18n } from '../i18n';
 
 export interface IptvStreamStatusInfo {
   state: 'idle' | 'loading' | 'playing' | 'reconnecting' | 'error';
@@ -176,6 +177,7 @@ export const IptvCanvasPlayer = forwardRef<
     },
     ref
   ) => {
+    const { t: tr } = useI18n();
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const webglRendererRef = useRef<WebGLYuvRenderer | null>(null);
 
@@ -248,8 +250,8 @@ export const IptvCanvasPlayer = forwardRef<
     const onBufferUpdateRef = useRef(onBufferUpdate);
     const onSeekingStateChangeRef = useRef(onSeekingStateChange);
 
-    const [statusText, setStatusText] = useState<string>(
-      'Selecione um canal para iniciar a reprodução.'
+    const [statusText, setStatusText] = useState<string>(() =>
+      t('iptv.canvas.selectToPlay')
     );
     const [streamError, setStreamError] = useState<string | null>(null);
     const [needsWorkerCta, setNeedsWorkerCta] = useState<boolean>(false);
@@ -654,8 +656,12 @@ export const IptvCanvasPlayer = forwardRef<
             videoDecoderSawKeyRef.current = false;
             currentCodecLabelRef.current = 'H.264 WASM';
           } else {
-            throw new Error(
-              `Codec de vídeo ${frame.codec.toUpperCase()} (${frame.codecString}) não suportado por este navegador.`
+            throw new IptvTransportError(
+              t('iptv.canvas.unsupportedVideoCodec', {
+                codec: frame.codec.toUpperCase(),
+                codecString: frame.codecString,
+              }),
+              { nonRetryable: true }
             );
           }
         } catch (err) {
@@ -663,7 +669,7 @@ export const IptvCanvasPlayer = forwardRef<
             const msg =
               err instanceof Error
                 ? err.message
-                : 'Falha ao inicializar decodificador de vídeo.';
+                : t('iptv.canvas.decoderInitFailed');
             setStreamError(msg);
             setIsBuffering(false);
             emitStreamInfo('error');
@@ -1026,7 +1032,7 @@ export const IptvCanvasPlayer = forwardRef<
           setIsBuffering(false);
           setStreamError(null);
           setNeedsWorkerCta(false);
-          setStatusText('Selecione um canal na lista ao lado para reproduzir.');
+          setStatusText(t('iptv.canvas.selectFromList'));
           emitStreamInfo('idle');
           return;
         }
@@ -1058,8 +1064,12 @@ export const IptvCanvasPlayer = forwardRef<
         setIsBuffering(true);
         setStatusText(
           isAutoReconnect
-            ? `Reconectando "${activeChannel.name}" (tentativa ${reconnectAttemptsRef.current}/${MAX_AUTO_RECONNECTS})...`
-            : `Conectando "${activeChannel.name}"...`
+            ? t('iptv.canvas.reconnecting', {
+                name: activeChannel.name,
+                attempt: reconnectAttemptsRef.current,
+                max: MAX_AUTO_RECONNECTS,
+              })
+            : t('iptv.canvas.connecting', { name: activeChannel.name })
         );
         emitStreamInfo(isAutoReconnect ? 'reconnecting' : 'loading');
 
@@ -1136,9 +1146,9 @@ export const IptvCanvasPlayer = forwardRef<
             if (manifestText.trimStart().startsWith('#EXTM3U')) {
               currentStreamModeRef.current = 'HLS';
               setStatusText(
-                `Carregando segmentos HLS${
-                  initial.viaWorker ? ' via Stream Worker' : ' (direto)'
-                }...`
+                initial.viaWorker
+                  ? t('iptv.canvas.loadingHlsWorker')
+                  : t('iptv.canvas.loadingHlsDirect')
               );
               emitStreamInfo('loading');
 
@@ -1279,7 +1289,7 @@ export const IptvCanvasPlayer = forwardRef<
               return;
             }
             if (firstRead.done || !firstRead.value) {
-              throw new Error('O servidor IPTV encerrou a conexão sem enviar dados.');
+              throw new Error(t('iptv.canvas.emptyResponse'));
             }
 
             const firstChunk = firstRead.value;
@@ -1303,9 +1313,9 @@ export const IptvCanvasPlayer = forwardRef<
               const manifestText = new TextDecoder().decode(merged);
               currentStreamModeRef.current = 'HLS';
               setStatusText(
-                `Carregando segmentos HLS${
-                  initial.viaWorker ? ' via Stream Worker' : ' (direto)'
-                }...`
+                initial.viaWorker
+                  ? t('iptv.canvas.loadingHlsWorker')
+                  : t('iptv.canvas.loadingHlsDirect')
               );
               emitStreamInfo('loading');
 
@@ -1376,9 +1386,9 @@ export const IptvCanvasPlayer = forwardRef<
               activeVodMp4Ref.current = vodSession;
 
               setStatusText(
-                `Recebendo stream MP4${
-                  initial.viaWorker ? ' via Stream Worker' : ' (direto)'
-                }...`
+                initial.viaWorker
+                  ? t('iptv.canvas.receivingMp4Worker')
+                  : t('iptv.canvas.receivingMp4Direct')
               );
               emitStreamInfo('loading');
               fmp4Demuxer.push(firstChunk);
@@ -1441,9 +1451,9 @@ export const IptvCanvasPlayer = forwardRef<
               lowerFinalUrl.includes('.mkv') ||
               contentType.includes('matroska')
             ) {
-              throw new Error(
-                'Contêiner MKV não é suportado no player Canvas sem transcodificação. Escolha um filme em MP4 ou canal ao vivo TS/HLS.'
-              );
+              throw new IptvTransportError(t('iptv.canvas.mkvUnsupported'), {
+                nonRetryable: true,
+              });
             }
 
             if (!looksLikeTsBytes(firstChunk) && !contentType.includes('mp2t')) {
@@ -1451,9 +1461,7 @@ export const IptvCanvasPlayer = forwardRef<
                 firstChunk.subarray(0, 120)
               );
               if (preview.trimStart().startsWith('<')) {
-                throw new Error(
-                  'O servidor retornou HTML em vez de um stream de vídeo (link expirado ou bloqueado).'
-                );
+                throw new Error(t('iptv.canvas.htmlReturned'));
               }
             }
 
@@ -1462,9 +1470,13 @@ export const IptvCanvasPlayer = forwardRef<
             currentStreamModeRef.current = 'MPEG-TS';
             isLiveStreamRef.current = isLiveTs;
             setStatusText(
-              `Recebendo MPEG-TS${isLiveTs ? ' ao vivo' : ''}${
-                initial.viaWorker ? ' via Stream Worker' : ' (direto)'
-              }...`
+              isLiveTs
+                ? initial.viaWorker
+                  ? t('iptv.canvas.receivingTsLiveWorker')
+                  : t('iptv.canvas.receivingTsLiveDirect')
+                : initial.viaWorker
+                ? t('iptv.canvas.receivingTsWorker')
+                : t('iptv.canvas.receivingTsDirect')
             );
             emitStreamInfo('loading');
             tsDemuxer.push(firstChunk);
@@ -1495,9 +1507,9 @@ export const IptvCanvasPlayer = forwardRef<
               const delayMs = Math.min(8000, reconnectAttemptsRef.current * 2000);
               setIsBuffering(true);
               setStatusText(
-                `Stream encerrado pelo servidor. Reconectando em ${Math.round(
-                  delayMs / 1000
-                )}s...`
+                t('iptv.canvas.streamEndedReconnecting', {
+                  seconds: Math.round(delayMs / 1000),
+                })
               );
               emitStreamInfo('reconnecting');
               await sleepAbortable(delayMs, signal);
@@ -1515,21 +1527,23 @@ export const IptvCanvasPlayer = forwardRef<
           const msg =
             err instanceof Error
               ? err.message
-              : 'Falha ao conectar ao canal IPTV.';
+              : t('iptv.canvas.connectFailed');
 
-          // Auto-retry transient network failures for live channels unless Worker config is missing
+          // Auto-retry transient network failures for live channels unless Worker config is missing or error is non-retryable
           if (
-            (!isTransportErr || !err.needsWorker) &&
+            (!isTransportErr || (!err.needsWorker && !err.nonRetryable)) &&
             isPlayingRef.current &&
-            reconnectAttemptsRef.current < MAX_AUTO_RECONNECTS &&
-            !msg.includes('criptografado') &&
-            !msg.includes('não suportado')
+            reconnectAttemptsRef.current < MAX_AUTO_RECONNECTS
           ) {
             reconnectAttemptsRef.current += 1;
             const delayMs = Math.min(8000, reconnectAttemptsRef.current * 2000);
             setIsBuffering(true);
             setStatusText(
-              `${msg} Tentando reconectar (${reconnectAttemptsRef.current}/${MAX_AUTO_RECONNECTS})...`
+              t('iptv.canvas.retryingError', {
+                msg,
+                attempt: reconnectAttemptsRef.current,
+                max: MAX_AUTO_RECONNECTS,
+              })
             );
             emitStreamInfo('reconnecting');
             try {
@@ -2274,11 +2288,10 @@ export const IptvCanvasPlayer = forwardRef<
               <>
                 <Tv size={34} style={{ color: '#6e788c' }} />
                 <div className="iptv-stage-overlay__title">
-                  Nenhum canal selecionado
+                  {tr('iptv.canvas.noChannelTitle')}
                 </div>
                 <div className="iptv-stage-overlay__sub">
-                  Carregue uma lista M3U/M3U8 ao lado (por URL ou arquivo) e
-                  toque em um canal para assistir em Drive Mode.
+                  {tr('iptv.canvas.noChannelDesc')}
                 </div>
               </>
             ) : (
@@ -2303,7 +2316,7 @@ export const IptvCanvasPlayer = forwardRef<
                       }}
                     >
                       <RefreshCw size={12} />
-                      <span>Reconectar</span>
+                      <span>{tr('iptv.canvas.reconnectBtn')}</span>
                     </button>
                     {needsWorkerCta && onOpenWorkerSettings && (
                       <button
@@ -2312,7 +2325,7 @@ export const IptvCanvasPlayer = forwardRef<
                         onClick={onOpenWorkerSettings}
                       >
                         <Cloud size={12} />
-                        <span>Configurar Stream Worker</span>
+                        <span>{tr('iptv.canvas.configureWorkerBtn')}</span>
                       </button>
                     )}
                   </div>

@@ -4,6 +4,7 @@ import type {
   IptvStreamKind,
 } from '../../types/tesla';
 import { iptvFetch } from './iptvTransport';
+import { formatLocaleNumber, t } from '../../i18n';
 
 export interface XtreamCredentials {
   /** Scheme + host (+ optional base path prefix before /get.php) */
@@ -199,7 +200,7 @@ export async function fetchXtreamChannels(
   };
 
   options?.onStatus?.(
-    `Servidor Xtream detectado (${creds.hostLabel}) — carregando categorias de TV ao Vivo...`
+    t('iptv.xtream.loadingLiveCats', { host: creds.hostLabel })
   );
 
   const liveCatMap = await fetchCategoryMap(
@@ -208,7 +209,7 @@ export async function fetchXtreamChannels(
   );
 
   options?.onStatus?.(
-    `Baixando canais ao Vivo via API Xtream (${liveCatMap.size} categorias)...`
+    t('iptv.xtream.downloadingLive', { count: liveCatMap.size })
   );
 
   const liveRes = await iptvFetch(buildApiUrl('get_live_streams'), {
@@ -253,9 +254,11 @@ export async function fetchXtreamChannels(
     const group =
       (item.category_id !== undefined
         ? liveCatMap.get(String(item.category_id))
-        : undefined) || 'TV ao Vivo';
+        : undefined) || t('iptv.defaultGroupLive');
 
-    const name = (item.name || '').trim() || `Canal ${streamId}`;
+    const name =
+      (item.name || '').trim() ||
+      t('iptv.fallbackChannelName', { id: streamId });
     const logo =
       item.stream_icon && /^https?:\/\//i.test(item.stream_icon.trim())
         ? item.stream_icon.trim()
@@ -282,9 +285,9 @@ export async function fetchXtreamChannels(
   if (options?.includeVod !== false) {
     try {
       options?.onStatus?.(
-        `${liveCount.toLocaleString(
-          'pt-BR'
-        )} canais prontos — carregando categorias de Filmes...`
+        t('iptv.xtream.loadingVodCats', {
+          live: formatLocaleNumber(liveCount),
+        })
       );
       const vodCatMap = await fetchCategoryMap(
         buildApiUrl('get_vod_categories'),
@@ -292,7 +295,7 @@ export async function fetchXtreamChannels(
       );
 
       options?.onStatus?.(
-        `Baixando catálogo de Filmes via API Xtream (${vodCatMap.size} categorias)...`
+        t('iptv.xtream.downloadingVod', { count: vodCatMap.size })
       );
 
       const vodRes = await iptvFetch(buildApiUrl('get_vod_streams'), {
@@ -327,9 +330,11 @@ export async function fetchXtreamChannels(
           const group =
             (item.category_id !== undefined
               ? vodCatMap.get(String(item.category_id))
-              : undefined) || 'Filmes';
+              : undefined) || t('iptv.defaultGroupMovies');
 
-          const name = (item.name || '').trim() || `Filme ${streamId}`;
+          const name =
+            (item.name || '').trim() ||
+            t('iptv.fallbackMovieName', { id: streamId });
           const logo =
             item.stream_icon && /^https?:\/\//i.test(item.stream_icon.trim())
               ? item.stream_icon.trim()
@@ -359,9 +364,10 @@ export async function fetchXtreamChannels(
   if (options?.includeSeries !== false) {
     try {
       options?.onStatus?.(
-        `${liveCount.toLocaleString('pt-BR')} canais + ${vodCount.toLocaleString(
-          'pt-BR'
-        )} filmes prontos — carregando categorias de Séries...`
+        t('iptv.xtream.loadingSeriesCats', {
+          live: formatLocaleNumber(liveCount),
+          vod: formatLocaleNumber(vodCount),
+        })
       );
       const seriesCatMap = await fetchCategoryMap(
         buildApiUrl('get_series_categories'),
@@ -369,7 +375,7 @@ export async function fetchXtreamChannels(
       );
 
       options?.onStatus?.(
-        `Baixando catálogo de Séries via API Xtream (${seriesCatMap.size} categorias)...`
+        t('iptv.xtream.downloadingSeries', { count: seriesCatMap.size })
       );
 
       const seriesRes = await iptvFetch(buildApiUrl('get_series'), {
@@ -392,8 +398,10 @@ export async function fetchXtreamChannels(
           const group =
             (item.category_id !== undefined
               ? seriesCatMap.get(String(item.category_id))
-              : undefined) || 'Séries';
-          const name = (item.name || '').trim() || `Série ${seriesId}`;
+              : undefined) || t('iptv.defaultGroupSeries');
+          const name =
+            (item.name || '').trim() ||
+            t('iptv.fallbackSeriesName', { id: seriesId });
           const logo =
             item.cover && /^https?:\/\//i.test(item.cover.trim())
               ? item.cover.trim()
@@ -570,7 +578,9 @@ export async function fetchXtreamSeriesSeasons(
       episodes.sort((a, b) => (a.episodeNumber || 0) - (b.episodeNumber || 0));
       seasons.push({
         seasonNumber,
-        name: seasonNameMap.get(seasonNumber) || `Temporada ${seasonNumber}`,
+        name:
+          seasonNameMap.get(seasonNumber) ||
+          t('iptv.seasonName', { num: seasonNumber }),
         episodes,
       });
     }

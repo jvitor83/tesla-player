@@ -23,6 +23,7 @@ import type {
   IptvPlaylistMeta,
 } from '../types/tesla';
 import { isXtreamSeriesCatalogItem } from '../services/iptv/m3uParser';
+import { RichText, useI18n } from '../i18n';
 
 interface IptvChannelPanelProps {
   playlistMeta: IptvPlaylistMeta | null;
@@ -62,54 +63,6 @@ interface IptvChannelPanelProps {
 
 const GROUPS_PAGE_SIZE = 150;
 const RESULTS_PAGE_SIZE = 150;
-
-const TAB_COPY: Record<
-  IptvContentType,
-  {
-    headerTitle: string;
-    tabLabel: string;
-    allLabel: string;
-    singular: string;
-    plural: string;
-    emptyTitle: string;
-    emptyDesc: string;
-    searchEmptyTitle: string;
-  }
-> = {
-  live: {
-    headerTitle: 'IPTV · Canais',
-    tabLabel: 'Canais',
-    allLabel: 'Todos os Canais',
-    singular: 'canal',
-    plural: 'canais',
-    emptyTitle: 'Nenhum canal ao vivo nesta lista',
-    emptyDesc:
-      'Esta lista não contém canais ao vivo. Alterne para Filmes ou Séries acima.',
-    searchEmptyTitle: 'Nenhum canal encontrado',
-  },
-  movie: {
-    headerTitle: 'IPTV · Filmes',
-    tabLabel: 'Filmes',
-    allLabel: 'Todos os Filmes',
-    singular: 'filme',
-    plural: 'filmes',
-    emptyTitle: 'Nenhum filme nesta lista',
-    emptyDesc:
-      'Esta lista não contém filmes VOD. Alterne para Canais ou Séries acima.',
-    searchEmptyTitle: 'Nenhum filme encontrado',
-  },
-  series: {
-    headerTitle: 'IPTV · Séries',
-    tabLabel: 'Séries',
-    allLabel: 'Todas as Séries',
-    singular: 'série',
-    plural: 'séries',
-    emptyTitle: 'Nenhuma série nesta lista',
-    emptyDesc:
-      'Esta lista ainda não contém séries carregadas. Se for um servidor Xtream, toque no botão de atualizar no topo para baixar o catálogo de Séries.',
-    searchEmptyTitle: 'Nenhuma série encontrada',
-  },
-};
 
 function renderTabIcon(tab: IptvContentType, size: number, className?: string) {
   if (tab === 'series') return <Clapperboard size={size} className={className} />;
@@ -152,11 +105,57 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
   onClearPlaylist,
   onOpenWorkerModal,
 }) => {
+  const { t, formatNumber } = useI18n();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [urlInput, setUrlInput] = useState<string>(defaultUrlInput);
   const [showLoaderBox, setShowLoaderBox] = useState<boolean>(false);
   const [failedLogos, setFailedLogos] = useState<Set<string>>(() => new Set());
+
+  const tabCopy: Record<
+    IptvContentType,
+    {
+      headerTitle: string;
+      tabLabel: string;
+      allLabel: string;
+      singular: string;
+      plural: string;
+      emptyTitle: string;
+      emptyDesc: string;
+      searchEmptyTitle: string;
+    }
+  > = {
+    live: {
+      headerTitle: t('iptv.tab.live.headerTitle'),
+      tabLabel: t('iptv.tab.live.label'),
+      allLabel: t('iptv.tab.live.all'),
+      singular: t('iptv.tab.live.singular'),
+      plural: t('iptv.tab.live.plural'),
+      emptyTitle: t('iptv.tab.live.emptyTitle'),
+      emptyDesc: t('iptv.tab.live.emptyDesc'),
+      searchEmptyTitle: t('iptv.tab.live.searchEmptyTitle'),
+    },
+    movie: {
+      headerTitle: t('iptv.tab.movie.headerTitle'),
+      tabLabel: t('iptv.tab.movie.label'),
+      allLabel: t('iptv.tab.movie.all'),
+      singular: t('iptv.tab.movie.singular'),
+      plural: t('iptv.tab.movie.plural'),
+      emptyTitle: t('iptv.tab.movie.emptyTitle'),
+      emptyDesc: t('iptv.tab.movie.emptyDesc'),
+      searchEmptyTitle: t('iptv.tab.movie.searchEmptyTitle'),
+    },
+    series: {
+      headerTitle: t('iptv.tab.series.headerTitle'),
+      tabLabel: t('iptv.tab.series.label'),
+      allLabel: t('iptv.tab.series.all'),
+      singular: t('iptv.tab.series.singular'),
+      plural: t('iptv.tab.series.plural'),
+      emptyTitle: t('iptv.tab.series.emptyTitle'),
+      emptyDesc: t('iptv.tab.series.emptyDesc'),
+      searchEmptyTitle: t('iptv.tab.series.searchEmptyTitle'),
+    },
+  };
 
   const paginationKey = `${contentTab}\0${
     isGlobalSearchActive ? globalSearchQuery : ''
@@ -179,7 +178,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
       ? resultsPagination.count
       : RESULTS_PAGE_SIZE;
 
-  const tabMeta = TAB_COPY[contentTab];
+  const tabMeta = tabCopy[contentTab];
   const activeTabItemCount =
     contentTab === 'series'
       ? seriesCount
@@ -199,28 +198,28 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
     {
       id: 'live',
       domId: 'btn-iptv-tab-live',
-      label: 'Canais',
+      label: t('iptv.tab.live.label'),
       total: liveCount,
       matched: liveMatchCount,
     },
     {
       id: 'movie',
       domId: 'btn-iptv-tab-movie',
-      label: 'Filmes',
+      label: t('iptv.tab.movie.label'),
       total: movieCount,
       matched: movieMatchCount,
     },
     {
       id: 'series',
       domId: 'btn-iptv-tab-series',
-      label: 'Séries',
+      label: t('iptv.tab.series.label'),
       total: seriesCount,
       matched: seriesMatchCount,
     },
   ];
 
   const otherTabsWithMatches = tabsConfig.filter(
-    (t) => t.id !== contentTab && t.matched > 0
+    (tab) => tab.id !== contentTab && tab.matched > 0
   );
 
   const isLoaderVisible =
@@ -267,7 +266,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
     <section
       id="tesla-iptv-groups-panel"
       className="iptv-panel"
-      aria-label="Agrupamentos IPTV"
+      aria-label={t('iptv.panel.ariaLabel')}
     >
       {/* Top Header Bar */}
       <header className="iptv-panel__header">
@@ -279,17 +278,20 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
               <span className="iptv-panel__count-badge">
                 {isGlobalSearchActive ? (
                   <>
-                    {totalMatches.toLocaleString('pt-BR')}{' '}
-                    {totalMatches === 1 ? 'resultado' : 'resultados'}
+                    {formatNumber(totalMatches)}{' '}
+                    {totalMatches === 1
+                      ? t('iptv.panel.resultSingular')
+                      : t('iptv.panel.resultPlural')}
                   </>
                 ) : (
-                  <>
-                    {groups.length.toLocaleString('pt-BR')} grupos ·{' '}
-                    {activeTabItemCount.toLocaleString('pt-BR')}{' '}
-                    {activeTabItemCount === 1
-                      ? tabMeta.singular
-                      : tabMeta.plural}
-                  </>
+                  t('iptv.panel.groupsAndItems', {
+                    groups: formatNumber(groups.length),
+                    items: formatNumber(activeTabItemCount),
+                    unit:
+                      activeTabItemCount === 1
+                        ? tabMeta.singular
+                        : tabMeta.plural,
+                  })
                 )}
               </span>
             )}
@@ -314,7 +316,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
             onClick={() => setShowLoaderBox((v) => !v)}
           >
             <FolderPlus size={14} />
-            <span>Carregar Lista</span>
+            <span>{t('iptv.panel.loadListBtn')}</span>
           </button>
 
           {playlistMeta?.sourceType === 'url' && playlistMeta.sourceUrl && (
@@ -324,7 +326,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
               className="touch-pill-btn"
               disabled={isLoadingList}
               onClick={() => void onRefreshUrlPlaylist()}
-              title="Recarregar lista da URL"
+              title={t('iptv.panel.refreshTooltip')}
             >
               <RefreshCw
                 size={14}
@@ -342,7 +344,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                 void onClearPlaylist();
                 setShowLoaderBox(true);
               }}
-              title="Remover lista salva"
+              title={t('iptv.panel.clearTooltip')}
             >
               <Trash2 size={14} />
             </button>
@@ -364,7 +366,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                 type="url"
                 value={urlInput}
                 onChange={(e) => setUrlInput(e.target.value)}
-                placeholder="Cole a URL M3U/M3U8 ou link Xtream get.php"
+                placeholder={t('iptv.panel.urlPlaceholder')}
                 className="iptv-loader-card__input"
                 disabled={isLoadingList}
               />
@@ -373,7 +375,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                   type="button"
                   className="iptv-loader-card__clear-input"
                   onClick={() => setUrlInput('')}
-                  aria-label="Limpar URL"
+                  aria-label={t('iptv.panel.clearUrlAria')}
                 >
                   <X size={14} />
                 </button>
@@ -387,7 +389,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                 onClick={onCancelLoad}
               >
                 <X size={14} />
-                <span>Cancelar</span>
+                <span>{t('app.cancel')}</span>
               </button>
             ) : (
               <button
@@ -396,7 +398,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                 className="touch-pill-btn touch-pill-btn--primary iptv-loader-card__submit"
                 disabled={!urlInput.trim()}
               >
-                <span>Carregar URL</span>
+                <span>{t('iptv.panel.loadUrlBtn')}</span>
               </button>
             )}
           </form>
@@ -418,7 +420,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
               onClick={() => fileInputRef.current?.click()}
             >
               <Upload size={14} />
-              <span>Enviar arquivo .m3u / .m3u8</span>
+              <span>{t('iptv.panel.uploadFileBtn')}</span>
             </button>
           </div>
 
@@ -440,7 +442,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                   onClick={onOpenWorkerModal}
                 >
                   <Cloud size={13} />
-                  <span>Configurar Worker</span>
+                  <span>{t('iptv.panel.configureWorkerBtn')}</span>
                 </button>
               )}
             </div>
@@ -464,7 +466,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
         </div>
       )}
 
-      {/* Global Search Bar (above Canais | Filmes | Séries tabs, searches all 3 globally) */}
+      {/* Global Search Bar (above Channels | Movies | Series tabs, searches all 3 globally) */}
       {totalChannelCount > 0 && (
         <div className="iptv-filters">
           <div className="iptv-search-bar">
@@ -475,8 +477,8 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
               type="text"
               value={globalSearchQuery}
               onChange={(e) => onGlobalSearchChange(e.target.value)}
-              placeholder="Buscar globalmente em Canais, Filmes e Séries..."
-              aria-label="Busca global em Canais, Filmes e Séries"
+              placeholder={t('iptv.panel.globalSearchPlaceholder')}
+              aria-label={t('iptv.panel.globalSearchAria')}
               className="iptv-search-bar__input"
             />
             {globalSearchQuery && (
@@ -485,8 +487,8 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                 type="button"
                 className="iptv-search-bar__clear"
                 onClick={handleClearGlobalSearch}
-                aria-label="Limpar pesquisa"
-                title="Limpar pesquisa"
+                aria-label={t('iptv.panel.clearSearchAria')}
+                title={t('iptv.panel.clearSearchAria')}
               >
                 <X size={15} />
               </button>
@@ -495,13 +497,13 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
         </div>
       )}
 
-      {/* 3 Primary Tabs: Canais | Filmes | Séries (shows total or live search match hint) */}
+      {/* 3 Primary Tabs: Channels | Movies | Series (shows total or live search match hint) */}
       {totalChannelCount > 0 && (
         <div
           id="iptv-content-tabs"
           className="iptv-content-tabs"
           role="tablist"
-          aria-label="Separar Canais, Filmes e Séries"
+          aria-label={t('iptv.panel.tabsAria')}
         >
           {tabsConfig.map((tab) => {
             const isActive = contentTab === tab.id;
@@ -532,11 +534,17 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                   }`}
                   title={
                     isGlobalSearchActive
-                      ? `${displayedCount.toLocaleString('pt-BR')} resultados em ${tab.label}`
-                      : `${tab.total.toLocaleString('pt-BR')} em ${tab.label}`
+                      ? t('iptv.panel.tabMatchesTitle', {
+                          count: formatNumber(displayedCount),
+                          label: tab.label,
+                        })
+                      : t('iptv.panel.tabTotalTitle', {
+                          count: formatNumber(tab.total),
+                          label: tab.label,
+                        })
                   }
                 >
-                  {displayedCount.toLocaleString('pt-BR')}
+                  {formatNumber(displayedCount)}
                 </span>
               </button>
             );
@@ -550,29 +558,22 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
         role={isGlobalSearchActive ? 'region' : 'tablist'}
         aria-label={
           isGlobalSearchActive
-            ? `Resultados da busca em ${tabMeta.tabLabel}`
-            : `Categorias de ${tabMeta.tabLabel}`
+            ? t('iptv.panel.searchResultsAria', { label: tabMeta.tabLabel })
+            : t('iptv.panel.categoriesAria', { label: tabMeta.tabLabel })
         }
       >
         {totalChannelCount === 0 && isRestoringPlaylist ? (
           <div className="iptv-empty-state">
             <RefreshCw size={28} className="spin-icon" />
-            <h3>Restaurando última lista IPTV...</h3>
-            <p>
-              {loadProgressText ||
-                'Carregando agrupamentos e canais salvos localmente.'}
-            </p>
+            <h3>{t('iptv.panel.restoringTitle')}</h3>
+            <p>{loadProgressText || t('iptv.panel.restoringDesc')}</p>
           </div>
         ) : totalChannelCount === 0 ? (
           <div className="iptv-empty-state">
             <Tv size={36} />
-            <h3>Carregue sua lista IPTV</h3>
+            <h3>{t('iptv.panel.emptyTitle')}</h3>
             <p>
-              Cole a URL da sua lista <code>.m3u</code> / <code>get.php</code>{' '}
-              ou envie um arquivo acima. O conteúdo aparece separado em{' '}
-              <strong>Canais</strong>, <strong>Filmes</strong> e{' '}
-              <strong>Séries</strong> aqui, e os itens do grupo selecionado
-              aparecem abaixo do player à esquerda.
+              <RichText text={t('iptv.panel.emptyDesc')} />
             </p>
           </div>
         ) : isGlobalSearchActive ? (
@@ -581,8 +582,12 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
               <Search size={28} />
               <h3>{tabMeta.searchEmptyTitle}</h3>
               <p>
-                Nenhum resultado em <strong>{tabMeta.tabLabel}</strong> para{' '}
-                <code>{globalSearchQuery.trim()}</code>.
+                <RichText
+                  text={t('iptv.panel.noSearchResults', {
+                    tab: tabMeta.tabLabel,
+                    query: globalSearchQuery.trim(),
+                  })}
+                />
               </p>
               <div className="iptv-empty-state__actions">
                 {otherTabsWithMatches.map((other) => (
@@ -594,8 +599,10 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                   >
                     {renderTabIcon(other.id, 14)}
                     <span>
-                      Ver {other.matched.toLocaleString('pt-BR')} em{' '}
-                      {other.label}
+                      {t('iptv.panel.seeOtherMatches', {
+                        count: formatNumber(other.matched),
+                        label: other.label,
+                      })}
                     </span>
                   </button>
                 ))}
@@ -605,7 +612,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                   onClick={handleClearGlobalSearch}
                 >
                   <X size={14} />
-                  <span>Limpar pesquisa</span>
+                  <span>{t('iptv.panel.clearSearchBtn')}</span>
                 </button>
               </div>
             </div>
@@ -664,7 +671,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                           {isSeriesCatalog
                             ? ch.rating
                               ? ` · ★ ${ch.rating}`
-                              : ' · Série'
+                              : t('iptv.panel.seriesMetaFallback')
                             : ch.streamKind !== 'unknown'
                             ? ` · ${ch.streamKind.toUpperCase()}`
                             : ''}
@@ -672,7 +679,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                       </div>
                       {isSeriesCatalog ? (
                         <span className="iptv-series-catalog-badge">
-                          <span>Episódios</span>
+                          <span>{t('iptv.panel.episodesBadge')}</span>
                           <ChevronRight size={12} />
                         </span>
                       ) : (
@@ -683,7 +690,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                             ) : (
                               renderTabIcon(contentTab, 11)
                             )}
-                            <span>Tocando</span>
+                            <span>{t('iptv.panel.playingBadge')}</span>
                           </span>
                         )
                       )}
@@ -704,9 +711,10 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                       })
                     }
                   >
-                    Mostrar mais resultados (
-                    {visibleResultsCount.toLocaleString('pt-BR')} de{' '}
-                    {searchResults.length.toLocaleString('pt-BR')})
+                    {t('iptv.panel.showMoreResults', {
+                      visible: formatNumber(visibleResultsCount),
+                      total: formatNumber(searchResults.length),
+                    })}
                   </button>
                 </div>
               )}
@@ -731,7 +739,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                       size={14}
                       className={isLoadingList ? 'spin-icon' : ''}
                     />
-                    <span>Atualizar lista</span>
+                    <span>{t('iptv.panel.refreshListBtn')}</span>
                   </button>
                 </div>
               )}
@@ -756,7 +764,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                     {tabMeta.allLabel}
                   </strong>
                   <span className="iptv-group-card__count">
-                    {activeTabItemCount.toLocaleString('pt-BR')}{' '}
+                    {formatNumber(activeTabItemCount)}{' '}
                     {activeTabItemCount === 1
                       ? tabMeta.singular
                       : tabMeta.plural}
@@ -787,7 +795,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                         {grp.name}
                       </strong>
                       <span className="iptv-group-card__count">
-                        {grp.count.toLocaleString('pt-BR')}{' '}
+                        {formatNumber(grp.count)}{' '}
                         {grp.count === 1 ? tabMeta.singular : tabMeta.plural}
                       </span>
                     </div>
@@ -812,9 +820,10 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                     })
                   }
                 >
-                  Mostrar mais agrupamentos (
-                  {visibleGroupsCount.toLocaleString('pt-BR')} de{' '}
-                  {groups.length.toLocaleString('pt-BR')})
+                  {t('iptv.panel.showMoreGroups', {
+                    visible: formatNumber(visibleGroupsCount),
+                    total: formatNumber(groups.length),
+                  })}
                 </button>
               </div>
             )}

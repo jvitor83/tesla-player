@@ -40,6 +40,7 @@ import {
 import { MediaSeekBar } from './MediaSeekBar';
 import { useAutoMaximizeOnPlay } from '../hooks/useAutoMaximizeOnPlay';
 import { useTeslaMediaSession } from '../hooks/useTeslaMediaSession';
+import { useI18n } from '../i18n';
 
 const DRAWER_PAGE_SIZE = 120;
 
@@ -115,6 +116,7 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
   onPrevChannel,
   onOpenWorkerModal,
 }) => {
+  const { t, formatNumber } = useI18n();
   const playerRef = useRef<IptvCanvasPlayerHandle | null>(null);
   const compositorCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawerScrollRef = useRef<HTMLDivElement | null>(null);
@@ -342,15 +344,15 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
       currentChannel
         ? {
             title: currentChannel.name,
-            artist: currentChannel.group || 'IPTV Ao Vivo',
-            album: selectedGroupLabel || 'Tesla Play Center · IPTV',
+            artist: currentChannel.group || t('iptv.deck.mediaArtistFallback'),
+            album: selectedGroupLabel || t('iptv.deck.mediaAlbumFallback'),
             artworkUrl:
               currentChannel.logo && !failedLogos.has(currentChannel.id)
                 ? currentChannel.logo
                 : undefined,
           }
         : null,
-    [currentChannel, failedLogos, selectedGroupLabel]
+    [currentChannel, failedLogos, selectedGroupLabel, t]
   );
 
   const mediaPositionState = useMemo(
@@ -381,7 +383,7 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
     onSeekTo: isVodSeekable ? handleSeekTo : undefined,
     onToggleMute: handleToggleMute,
     onToggleMaximize: onToggleViewportMaximize,
-    fallbackDocumentTitle: 'IPTV | Tesla Play Center',
+    fallbackDocumentTitle: t('iptv.deck.documentTitle'),
   });
 
   const visibleDrawerChannels = useMemo(
@@ -411,7 +413,7 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
           ? 'player-deck--queue-open'
           : ''
       }`}
-      aria-label="Reprodutor IPTV em Drive Mode"
+      aria-label={t('iptv.deck.ariaLabel')}
     >
       {/* Main Video Stage: Canvas + Web Audio (ZERO <video> tag) */}
       <div className="player-deck__stage player-deck__stage--drive-compositor">
@@ -447,8 +449,16 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
             e.stopPropagation();
             onToggleViewportMaximize();
           }}
-          aria-label={isViewportMaximized ? 'Reduzir vídeo' : 'Maximizar vídeo'}
-          title={isViewportMaximized ? 'Reduzir' : 'Maximizar'}
+          aria-label={
+            isViewportMaximized
+              ? t('yt.player.minimizeAria')
+              : t('yt.player.maximizeAria')
+          }
+          title={
+            isViewportMaximized
+              ? t('yt.player.minimizeTitle')
+              : t('yt.player.maximizeTitle')
+          }
         >
           {isViewportMaximized ? (
             <Minimize size={22} strokeWidth={2.2} />
@@ -467,7 +477,7 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
           bufferedStartSec={vodBufferedRange.start}
           bufferedEndSec={vodBufferedRange.end}
           isSeeking={isVodSeeking}
-          ariaLabel="Progresso do VOD IPTV"
+          ariaLabel={t('iptv.deck.seekAria')}
           onSeek={handleSeekTo}
         />
       )}
@@ -478,14 +488,14 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
           <div className="player-deck__title-row">
             <h2
               className="player-deck__video-title"
-              title={currentChannel?.name || 'IPTV Drive Player'}
+              title={currentChannel?.name || t('iptv.deck.defaultTitle')}
             >
-              {currentChannel?.name || 'IPTV Drive Player'}
+              {currentChannel?.name || t('iptv.deck.defaultTitle')}
             </h2>
           </div>
           <div className="player-deck__subtitle-row">
             <span className="player-deck__channel">
-              {currentChannel?.group || 'Nenhuma lista ativa'}
+              {currentChannel?.group || t('iptv.deck.noActiveList')}
             </span>
             {totalChannels > 0 && channelIndex >= 0 && (
               <span className="player-deck__playlist-badge">
@@ -495,7 +505,7 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
             {isLivePlaying && !isVodSeekable && (
               <span className="iptv-live-badge">
                 <Radio size={11} />
-                <span>AO VIVO</span>
+                <span>{t('iptv.deck.liveBadge')}</span>
               </span>
             )}
             {isVodSeekable && (
@@ -512,7 +522,9 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
             )}
             {streamInfo.state === 'playing' && (
               <span className="player-deck__time-badge">
-                {streamInfo.viaWorker ? 'Worker' : 'Direto'}
+                {streamInfo.viaWorker
+                  ? t('iptv.deck.viaWorker')
+                  : t('iptv.deck.direct')}
               </span>
             )}
             {wakeLockActive && (
@@ -528,8 +540,8 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
             className="transport-btn"
             onClick={onPrevChannel}
             disabled={totalChannels <= 1}
-            aria-label="Canal anterior"
-            title="Canal Anterior"
+            aria-label={t('iptv.deck.prevAria')}
+            title={t('iptv.deck.prevTitle')}
           >
             <SkipBack size={16} />
           </button>
@@ -540,8 +552,8 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
               type="button"
               className="transport-btn"
               onClick={() => handleSeekOffset(-15)}
-              aria-label="Retroceder 15 segundos"
-              title="-15 segundos"
+              aria-label={t('yt.player.rewindAria')}
+              title={t('yt.player.rewindTitle')}
             >
               <RotateCcw size={15} />
               <span className="transport-btn__sub">-15s</span>
@@ -554,8 +566,12 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
             className="transport-btn transport-btn--primary"
             onClick={handleTogglePlay}
             disabled={!currentChannel}
-            aria-label={isPlaying ? 'Pausar canal' : 'Reproduzir canal'}
-            title={isPlaying ? 'Pausar' : 'Reproduzir'}
+            aria-label={
+              isPlaying ? t('iptv.deck.pauseAria') : t('iptv.deck.playAria')
+            }
+            title={
+              isPlaying ? t('yt.player.pauseTitle') : t('yt.player.playTitle')
+            }
           >
             {isPlaying ? <Pause size={18} /> : <Play size={18} />}
           </button>
@@ -566,8 +582,8 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
               type="button"
               className="transport-btn"
               onClick={() => handleSeekOffset(15)}
-              aria-label="Avançar 15 segundos"
-              title="+15 segundos"
+              aria-label={t('yt.player.forwardAria')}
+              title={t('yt.player.forwardTitle')}
             >
               <RotateCw size={15} />
               <span className="transport-btn__sub">+15s</span>
@@ -580,8 +596,8 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
             className="transport-btn"
             onClick={onNextChannel}
             disabled={totalChannels <= 1}
-            aria-label="Próximo canal"
-            title="Próximo Canal"
+            aria-label={t('iptv.deck.nextAria')}
+            title={t('iptv.deck.nextTitle')}
           >
             <SkipForward size={16} />
           </button>
@@ -592,8 +608,8 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
             className="transport-btn"
             onClick={handleReconnect}
             disabled={!currentChannel}
-            aria-label="Reconectar canal"
-            title="Reconectar stream"
+            aria-label={t('iptv.deck.reconnectAria')}
+            title={t('iptv.deck.reconnectTitle')}
           >
             <RefreshCw size={15} />
           </button>
@@ -605,8 +621,12 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
             type="button"
             className={`transport-btn ${isMuted ? 'transport-btn--alert' : ''}`}
             onClick={handleToggleMute}
-            aria-label={isMuted ? 'Ativar som' : 'Silenciar'}
-            title={isMuted ? 'Ativar Som' : 'Silenciar'}
+            aria-label={
+              isMuted ? t('yt.player.unmuteAria') : t('yt.player.muteAria')
+            }
+            title={
+              isMuted ? t('yt.player.unmuteTitle') : t('yt.player.muteTitle')
+            }
           >
             {isMuted ? <VolumeX size={16} /> : <Volume2 size={16} />}
           </button>
@@ -618,12 +638,12 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
               drawerVisible ? 'transport-btn--active' : ''
             }`}
             onClick={onToggleChannelDrawer}
-            aria-label="Exibir canais do agrupamento"
-            title="Canais do Agrupamento"
+            aria-label={t('iptv.deck.toggleChannelsAria')}
+            title={t('iptv.deck.toggleChannelsTitle')}
           >
             <ListVideo size={16} />
             <span className="transport-btn__badge">
-              {channelsInGroup.length.toLocaleString('pt-BR')}
+              {formatNumber(channelsInGroup.length)}
             </span>
           </button>
 
@@ -634,10 +654,14 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
               cfWorkerActive ? 'touch-pill-btn--mode-local' : ''
             }`}
             onClick={onOpenWorkerModal}
-            title="Configurar Stream Worker Gateway (proxy CORS / HTTP para IPTV)"
+            title={t('iptv.deck.workerTitle')}
           >
             <Cloud size={14} />
-            <span>{cfWorkerActive ? 'Worker Ativo' : 'Stream Worker'}</span>
+            <span>
+              {cfWorkerActive
+                ? t('yt.player.workerActive')
+                : t('yt.player.workerInactive')}
+            </span>
           </button>
         </div>
       </div>
@@ -655,10 +679,10 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
                 type="button"
                 className="iptv-drawer-back-btn"
                 onClick={onCloseSeries}
-                title="Voltar para a lista de séries"
+                title={t('iptv.deck.backToSeriesTitle')}
               >
                 <ChevronLeft size={14} />
-                <span>Voltar</span>
+                <span>{t('app.back')}</span>
               </button>
             )}
 
@@ -667,24 +691,24 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
               <span>
                 {selectedSeries
                   ? isLoadingSeries
-                    ? 'Carregando episódios...'
-                    : `${channelsInGroup.length.toLocaleString('pt-BR')} ${
+                    ? t('iptv.deck.loadingEpisodes')
+                    : `${formatNumber(channelsInGroup.length)} ${
                         channelsInGroup.length === 1
-                          ? 'episódio'
-                          : 'episódios'
+                          ? t('iptv.deck.episodeSingular')
+                          : t('iptv.deck.episodePlural')
                       }`
-                  : `${channelsInGroup.length.toLocaleString('pt-BR')} ${
+                  : `${formatNumber(channelsInGroup.length)} ${
                       contentTab === 'series'
                         ? channelsInGroup.length === 1
-                          ? 'série'
-                          : 'séries'
+                          ? t('iptv.tab.series.singular')
+                          : t('iptv.tab.series.plural')
                         : contentTab === 'movie'
                         ? channelsInGroup.length === 1
-                          ? 'filme'
-                          : 'filmes'
+                          ? t('iptv.tab.movie.singular')
+                          : t('iptv.tab.movie.plural')
                         : channelsInGroup.length === 1
-                        ? 'canal'
-                        : 'canais'
+                        ? t('iptv.tab.live.singular')
+                        : t('iptv.tab.live.plural')
                     }`}
               </span>
             </div>
@@ -699,12 +723,12 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
                   onChange={(e) => onChannelSearchChange(e.target.value)}
                   placeholder={
                     selectedSeries
-                      ? 'Filtrar episódio...'
+                      ? t('iptv.deck.filterEpisode')
                       : contentTab === 'series'
-                      ? 'Filtrar série...'
+                      ? t('iptv.deck.filterSeries')
                       : contentTab === 'movie'
-                      ? 'Filtrar filme...'
-                      : 'Filtrar canal...'
+                      ? t('iptv.deck.filterMovie')
+                      : t('iptv.deck.filterChannel')
                   }
                   className="iptv-drawer-search__input"
                 />
@@ -713,7 +737,7 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
                     type="button"
                     className="iptv-drawer-search__clear"
                     onClick={() => onChannelSearchChange('')}
-                    aria-label="Limpar filtro"
+                    aria-label={t('iptv.deck.clearFilterAria')}
                   >
                     <X size={12} />
                   </button>
@@ -726,7 +750,7 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
                 className="touch-pill-btn"
                 onClick={onToggleChannelDrawer}
               >
-                Fechar
+                {t('app.close')}
               </button>
             </div>
           </div>
@@ -737,7 +761,7 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
               id="iptv-series-seasons-bar"
               className="iptv-series-seasons-bar"
               role="tablist"
-              aria-label="Temporadas da série"
+              aria-label={t('iptv.deck.seasonsAria')}
             >
               {seriesSeasons.map((season) => {
                 const active = season.seasonNumber === selectedSeasonNumber;
@@ -767,7 +791,11 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
             {selectedSeries && isLoadingSeries ? (
               <div className="iptv-drawer-empty">
                 <RefreshCw size={22} className="spin-icon" />
-                <span>Carregando temporadas e episódios de {selectedSeries.name}...</span>
+                <span>
+                  {t('iptv.deck.loadingSeriesInfo', {
+                    name: selectedSeries.name,
+                  })}
+                </span>
               </div>
             ) : selectedSeries && seriesError ? (
               <div className="iptv-drawer-empty">
@@ -779,7 +807,7 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
                   onClick={onRetrySeries}
                 >
                   <RefreshCw size={13} />
-                  <span>Tentar novamente</span>
+                  <span>{t('app.retry')}</span>
                 </button>
               </div>
             ) : channelsInGroup.length === 0 ? (
@@ -794,17 +822,17 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
                 <span>
                   {channelSearchQuery
                     ? selectedSeries
-                      ? 'Nenhum episódio encontrado nesta temporada.'
+                      ? t('iptv.deck.emptyFilteredEpisodes')
                       : contentTab === 'series'
-                      ? 'Nenhuma série encontrada nesta categoria.'
+                      ? t('iptv.deck.emptyFilteredSeries')
                       : contentTab === 'movie'
-                      ? 'Nenhum filme encontrado nesta categoria.'
-                      : 'Nenhum canal encontrado neste agrupamento.'
+                      ? t('iptv.deck.emptyFilteredMovies')
+                      : t('iptv.deck.emptyFilteredChannels')
                     : contentTab === 'series'
-                    ? 'Nenhuma série disponível nesta seleção.'
+                    ? t('iptv.deck.emptySeriesSelection')
                     : contentTab === 'movie'
-                    ? 'Nenhum filme disponível nesta seleção.'
-                    : 'Carregue uma lista e selecione um agrupamento à direita.'}
+                    ? t('iptv.deck.emptyMoviesSelection')
+                    : t('iptv.deck.emptyLiveSelection')}
                 </span>
               </div>
             ) : (
@@ -865,7 +893,7 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
                         <strong>{ch.name}</strong>
                         <small>
                           {selectedSeries && ch.seasonNumber
-                            ? `Temporada ${ch.seasonNumber}${
+                            ? `${t('iptv.seasonName', { num: ch.seasonNumber })}${
                                 ch.streamKind !== 'unknown'
                                   ? ` · ${ch.streamKind.toUpperCase()}`
                                   : ''
@@ -874,7 +902,7 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
                                 isSeriesCatalog
                                   ? ch.rating
                                     ? ` · ★ ${ch.rating}`
-                                    : ' · Série'
+                                    : t('iptv.panel.seriesMetaFallback')
                                   : ch.streamKind !== 'unknown'
                                   ? ` · ${ch.streamKind.toUpperCase()}`
                                   : ''
@@ -883,7 +911,7 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
                       </div>
                       {isSeriesCatalog ? (
                         <span className="iptv-series-catalog-badge">
-                          <span>Episódios</span>
+                          <span>{t('iptv.panel.episodesBadge')}</span>
                           <ChevronRight size={12} />
                         </span>
                       ) : (
@@ -896,7 +924,7 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
                             ) : (
                               <Radio size={11} />
                             )}
-                            <span>Tocando</span>
+                            <span>{t('iptv.panel.playingBadge')}</span>
                           </span>
                         )
                       )}
@@ -917,14 +945,16 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
                       }
                     >
                       {selectedSeries
-                        ? 'Mostrar mais episódios'
+                        ? t('iptv.deck.showMoreEpisodes')
                         : contentTab === 'series'
-                        ? 'Mostrar mais séries'
+                        ? t('iptv.deck.showMoreSeries')
                         : contentTab === 'movie'
-                        ? 'Mostrar mais filmes'
-                        : 'Mostrar mais canais'}{' '}
-                      ({visibleCount.toLocaleString('pt-BR')} de{' '}
-                      {channelsInGroup.length.toLocaleString('pt-BR')})
+                        ? t('iptv.deck.showMoreMovies')
+                        : t('iptv.deck.showMoreChannels')}{' '}
+                      {t('iptv.deck.countOf', {
+                        visible: formatNumber(visibleCount),
+                        total: formatNumber(channelsInGroup.length),
+                      })}
                     </button>
                   </div>
                 )}

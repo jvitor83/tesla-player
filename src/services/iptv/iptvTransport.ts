@@ -2,6 +2,7 @@ import {
   getSavedCloudflareWorkerUrl,
   getSavedCloudflareWorkerToken,
 } from '../corsStreamResolver';
+import { t } from '../../i18n';
 
 export interface IptvFetchOptions {
   signal?: AbortSignal;
@@ -24,15 +25,21 @@ export interface IptvFetchResult {
 export class IptvTransportError extends Error {
   public readonly needsWorker: boolean;
   public readonly statusCode?: number;
+  public readonly nonRetryable: boolean;
 
   constructor(
     message: string,
-    options?: { needsWorker?: boolean; statusCode?: number }
+    options?: {
+      needsWorker?: boolean;
+      statusCode?: number;
+      nonRetryable?: boolean;
+    }
   ) {
     super(message);
     this.name = 'IptvTransportError';
     this.needsWorker = Boolean(options?.needsWorker);
     this.statusCode = options?.statusCode;
+    this.nonRetryable = Boolean(options?.nonRetryable);
   }
 }
 
@@ -129,7 +136,11 @@ async function fetchWithAbortAndTimeout(
     return await fetch(url, { ...init, signal: controller.signal });
   } catch (err) {
     if (timedOut) {
-      throw new Error(`Tempo esgotado após ${Math.round(timeoutMs / 1000)}s`);
+      throw new Error(
+        t('iptv.transport.timeout', {
+          seconds: Math.round(timeoutMs / 1000),
+        })
+      );
     }
     throw err;
   } finally {
@@ -166,20 +177,18 @@ export async function iptvFetch(
 
   // If page is HTTPS and stream is HTTP without Worker, fail immediately with actionable message
   if (httpMixedContent && !workerUrl) {
-    throw new IptvTransportError(
-      'Este link usa HTTP (não seguro) e é bloqueado pelo navegador HTTPS da Tesla. Configure o Stream Worker (botão Worker) para fazer proxy seguro.',
-      { needsWorker: true }
-    );
+    throw new IptvTransportError(t('iptv.transport.mixedContent'), {
+      needsWorker: true,
+    });
   }
 
   const runWorkerFetch = async (
     allowGzip = Boolean(options.acceptGzip)
   ): Promise<IptvFetchResult> => {
     if (!workerUrl) {
-      throw new IptvTransportError(
-        'O servidor IPTV bloqueou o acesso direto (CORS). Configure o Stream Worker para reproduzir este canal.',
-        { needsWorker: true }
-      );
+      throw new IptvTransportError(t('iptv.transport.corsBlocked'), {
+        needsWorker: true,
+      });
     }
 
     const proxyUrl = buildWorkerIptvProxyUrl(workerUrl, cleanedUrl, {
@@ -215,23 +224,23 @@ export async function iptvFetch(
       if (options.signal?.aborted) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       throw new IptvTransportError(
-        `Falha ao contatar o Stream Worker (${msg}). Verifique se o Worker está atualizado e acessível.`,
+        t('iptv.transport.workerUnreachable', { msg }),
         { needsWorker: false }
       );
     }
 
     if (res.status === 401) {
-      throw new IptvTransportError(
-        'Token do Stream Worker inválido ou ausente (HTTP 401). Verifique a configuração do Worker.',
-        { needsWorker: true, statusCode: 401 }
-      );
+      throw new IptvTransportError(t('iptv.transport.workerUnauthorized'), {
+        needsWorker: true,
+        statusCode: 401,
+      });
     }
 
     if (res.status === 404) {
-      throw new IptvTransportError(
-        'O Stream Worker respondeu HTTP 404 em /iptv/proxy. Atualize o worker/server.py no seu roteador para ativar o suporte a IPTV.',
-        { needsWorker: true, statusCode: 404 }
-      );
+      throw new IptvTransportError(t('iptv.transport.workerNotFound'), {
+        needsWorker: true,
+        statusCode: 404,
+      });
     }
 
     // Some IPTV PHP panels fail with HTTP 500/406 when Accept-Encoding: gzip is sent on huge files
@@ -256,8 +265,8 @@ export async function iptvFetch(
       }
       throw new IptvTransportError(
         workerDetails
-          ? `Erro no proxy IPTV (${workerDetails}).`
-          : `O servidor IPTV retornou HTTP ${res.status} (o painel pode ter falhado ao gerar uma lista muito grande).`,
+          ? t('iptv.transport.proxyError', { details: workerDetails })
+          : t('iptv.transport.upstreamHttp', { status: res.status }),
         { statusCode: res.status }
       );
     }
@@ -306,7 +315,7 @@ export async function iptvFetch(
     }
 
     throw new IptvTransportError(
-      `Servidor IPTV retornou HTTP ${directRes.status}.`,
+      t('iptv.transport.directHttp', { status: directRes.status }),
       { statusCode: directRes.status }
     );
   } catch (err) {
@@ -319,9 +328,8 @@ export async function iptvFetch(
       return runWorkerFetch();
     }
 
-    throw new IptvTransportError(
-      'Acesso direto bloqueado por CORS ou rede indisponível. Configure o Stream Worker (com /iptv/proxy) para carregar esta origem.',
-      { needsWorker: true }
-    );
+    throw new IptvTransportError(t('iptv.transport.directBlocked'), {
+      needsWorker: true,
+    });
   }
 }

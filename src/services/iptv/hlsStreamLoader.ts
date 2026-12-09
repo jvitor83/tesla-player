@@ -1,4 +1,5 @@
-import { iptvFetch } from './iptvTransport';
+import { iptvFetch, IptvTransportError } from './iptvTransport';
+import { t } from '../../i18n';
 
 export interface HlsVariant {
   url: string;
@@ -255,10 +256,10 @@ export async function runHlsPlaybackLoop(
   if (currentManifest.type === 'master') {
     const chosen = selectBestHlsVariant(currentManifest.variants);
     if (!chosen) {
-      throw new Error('Playlist HLS master não contém variantes reproduzíveis.');
+      throw new Error(t('iptv.hls.noVariants'));
     }
     const resLabel = chosen.height ? `${chosen.height}p` : 'auto';
-    callbacks.onStatus?.(`Selecionando variante HLS (${resLabel})...`);
+    callbacks.onStatus?.(t('iptv.hls.selectingVariant', { res: resLabel }));
     const variantFetch = await iptvFetch(chosen.url, {
       signal,
       timeoutMs: 12000,
@@ -272,7 +273,7 @@ export async function runHlsPlaybackLoop(
     mediaPlaylistUrl = variantFetch.finalUrl || chosen.url;
     currentManifest = parseHlsManifest(variantText, mediaPlaylistUrl);
     if (currentManifest.type !== 'media') {
-      throw new Error('Manifest HLS secundário inválido.');
+      throw new Error(t('iptv.hls.invalidMediaManifest'));
     }
   }
 
@@ -299,8 +300,11 @@ export async function runHlsPlaybackLoop(
 
   while (!signal.aborted) {
     if (currentManifest.encryptionMethod) {
-      throw new Error(
-        `Stream HLS criptografado (${currentManifest.encryptionMethod}) não é suportado neste player sem DRM.`
+      throw new IptvTransportError(
+        t('iptv.hls.encryptedUnsupported', {
+          method: currentManifest.encryptionMethod,
+        }),
+        { nonRetryable: true }
       );
     }
 
@@ -371,7 +375,7 @@ export async function runHlsPlaybackLoop(
     } else {
       consecutiveEmptyPolls += 1;
       if (consecutiveEmptyPolls >= 8) {
-        throw new Error('Playlist HLS ao vivo parou de receber novos segmentos.');
+        throw new Error(t('iptv.hls.liveStalled'));
       }
     }
 

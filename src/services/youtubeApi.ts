@@ -4,6 +4,12 @@ import type {
   YouTubeSubscription,
   GoogleUserProfile,
 } from '../types/tesla';
+import {
+  formatLocaleNumber,
+  getCurrentLanguage,
+  getCurrentRegionCode,
+  t,
+} from '../i18n';
 
 const YOUTUBE_API_BASE = 'https://www.googleapis.com/youtube/v3';
 export const YOUTUBE_READONLY_SCOPE =
@@ -67,7 +73,7 @@ export function extractYouTubeVideoId(input: string): string | null {
 
 export function parseIsoDuration(iso?: string): string {
   if (!iso) return '';
-  if (iso === 'P0D' || iso === 'PT0S') return 'AO VIVO';
+  if (iso === 'P0D' || iso === 'PT0S') return t('yt.video.live');
   const match = iso.match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/);
   if (!match) return '';
   const hours = parseInt(match[1] || '0', 10);
@@ -84,7 +90,7 @@ export function formatShortDate(isoDate?: string): string {
   try {
     const d = new Date(isoDate);
     if (Number.isNaN(d.getTime())) return isoDate;
-    return d.toLocaleDateString('pt-BR', {
+    return d.toLocaleDateString(getCurrentLanguage(), {
       month: 'short',
       year: 'numeric',
     });
@@ -98,14 +104,35 @@ export function formatRelativeDate(isoDate?: string): string {
   const ts = Date.parse(isoDate);
   if (Number.isNaN(ts)) return isoDate;
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return 'agora';
+  if (diffSec < 60) return t('yt.api.now');
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `há ${diffMin} min`;
+  if (diffMin < 60) return t('yt.api.minutesAgo', { count: diffMin });
   const diffHours = Math.floor(diffMin / 60);
-  if (diffHours < 24) return `há ${diffHours}h`;
+  if (diffHours < 24) return t('yt.api.hoursAgo', { count: diffHours });
   const diffDays = Math.floor(diffHours / 24);
-  if (diffDays < 30) return `há ${diffDays}d`;
+  if (diffDays < 30) return t('yt.api.daysAgo', { count: diffDays });
   return formatShortDate(isoDate);
+}
+
+async function fetchYouTubeChannelLanguageFallback(
+  accessToken: string
+): Promise<string | undefined> {
+  try {
+    const url = new URL(`${YOUTUBE_API_BASE}/channels`);
+    url.searchParams.set('part', 'snippet');
+    url.searchParams.set('mine', 'true');
+    const res = await fetch(url.toString(), {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!res.ok) return undefined;
+    const data = (await res.json()) as {
+      items?: Array<{ snippet?: { defaultLanguage?: string } }>;
+    };
+    const defaultLang = data.items?.[0]?.snippet?.defaultLanguage?.trim();
+    return defaultLang || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function fetchGoogleUserProfile(
@@ -120,7 +147,7 @@ export async function fetchGoogleUserProfile(
 
   if (!res.ok) {
     return {
-      name: 'Motorista Tesla (Conta Google)',
+      name: t('yt.api.fallbackDriverName'),
       picture: '',
       accessToken,
       expiresAt: Date.now() + expiresInSeconds * 1000,
@@ -133,13 +160,20 @@ export async function fetchGoogleUserProfile(
     given_name?: string;
     email?: string;
     picture?: string;
+    locale?: string;
   };
+
+  let locale = data.locale?.trim() || undefined;
+  if (!locale) {
+    locale = await fetchYouTubeChannelLanguageFallback(accessToken);
+  }
 
   return {
     sub: data.sub,
-    name: data.name || data.given_name || 'Usuário YouTube',
+    name: data.name || data.given_name || t('yt.api.fallbackUserName'),
     email: data.email,
     picture: data.picture || '',
+    locale,
     accessToken,
     expiresAt: Date.now() + expiresInSeconds * 1000,
   };
@@ -179,7 +213,9 @@ export async function fetchUserPlaylists(accessToken: string): Promise<YouTubePl
 
   if (!res.ok) {
     const errBody = await res.text();
-    throw new Error(`Erro em playlists.list (${res.status}): ${errBody}`);
+    throw new Error(
+      t('yt.api.errPlaylists', { status: res.status, body: errBody })
+    );
   }
 
   const data = (await res.json()) as {
@@ -204,13 +240,12 @@ export async function fetchUserPlaylists(accessToken: string): Promise<YouTubePl
       : NaN;
     return {
       id: item.id,
-      title: item.snippet?.title || 'Playlist sem título',
+      title: item.snippet?.title || t('yt.api.untitledPlaylist'),
       description:
-        item.snippet?.description ||
-        'Playlist sincronizada via YouTube Data API v3',
+        item.snippet?.description || t('yt.api.syncedPlaylistDesc'),
       thumbnail: pickBestThumbnail(item.snippet?.thumbnails),
       itemCount: item.contentDetails?.itemCount ?? 0,
-      channelTitle: item.snippet?.channelTitle || 'Minha Biblioteca',
+      channelTitle: item.snippet?.channelTitle || t('yt.api.myLibrary'),
       publishedAt: item.snippet?.publishedAt,
       lastModifiedAt: Number.isNaN(publishedMs) ? 0 : publishedMs,
     };
@@ -241,7 +276,9 @@ export async function fetchPlaylistItems(
   const res = await fetch(url.toString(), { headers });
   if (!res.ok) {
     const errBody = await res.text();
-    throw new Error(`Erro em playlistItems.list (${res.status}): ${errBody}`);
+    throw new Error(
+      t('yt.api.errPlaylistItems', { status: res.status, body: errBody })
+    );
   }
 
   const data = (await res.json()) as {
@@ -404,7 +441,7 @@ export async function fetchLikedVideos(accessToken: string): Promise<YouTubeVide
 
   if (!res.ok) {
     const errBody = await res.text();
-    throw new Error(`Erro ao carregar vídeos com Gostei (${res.status}): ${errBody}`);
+    throw new Error(t('yt.api.errLiked', { status: res.status, body: errBody }));
   }
 
   const data = (await res.json()) as {
@@ -429,14 +466,16 @@ export async function fetchLikedVideos(accessToken: string): Promise<YouTubeVide
 
   return (data.items || []).map((item) => ({
     id: item.id,
-    title: item.snippet?.title || 'Vídeo sem título',
+    title: item.snippet?.title || t('yt.api.untitledVideo'),
     channelTitle: item.snippet?.channelTitle || 'YouTube',
     channelId: item.snippet?.channelId,
     thumbnail: pickBestThumbnail(item.snippet?.thumbnails, item.id),
     publishedAt: formatShortDate(item.snippet?.publishedAt),
     duration: parseIsoDuration(item.contentDetails?.duration),
     viewCount: item.statistics?.viewCount
-      ? `${Number(item.statistics.viewCount).toLocaleString('pt-BR')} visualizações`
+      ? t('yt.api.views', {
+          count: formatLocaleNumber(Number(item.statistics.viewCount)),
+        })
       : undefined,
     description: item.snippet?.description,
   }));
@@ -462,7 +501,9 @@ export async function fetchUserSubscriptions(
 
   if (!res.ok) {
     const errBody = await res.text();
-    throw new Error(`Erro em subscriptions.list (${res.status}): ${errBody}`);
+    throw new Error(
+      t('yt.api.errSubscriptions', { status: res.status, body: errBody })
+    );
   }
 
   const data = (await res.json()) as {
@@ -482,7 +523,7 @@ export async function fetchUserSubscriptions(
   return (data.items || []).map((item) => ({
     id: item.id,
     channelId: item.snippet?.resourceId?.channelId || '',
-    title: item.snippet?.title || 'Canal Inscrito',
+    title: item.snippet?.title || t('yt.api.subscribedChannel'),
     description: item.snippet?.description || '',
     thumbnail: pickBestThumbnail(item.snippet?.thumbnails),
   }));
@@ -542,7 +583,9 @@ async function fetchVideoMetadataBatch(
       map.set(item.id, {
         duration: parseIsoDuration(item.contentDetails?.duration),
         viewCount: item.statistics?.viewCount
-          ? `${Number(item.statistics.viewCount).toLocaleString('pt-BR')} visualizações`
+          ? t('yt.api.views', {
+              count: formatLocaleNumber(Number(item.statistics.viewCount)),
+            })
           : undefined,
       });
     }
@@ -715,7 +758,7 @@ export async function fetchSubscriptionFeed(
 export async function fetchTrendingVideos(
   accessToken?: string,
   apiKey?: string,
-  regionCode = 'BR',
+  regionCode = getCurrentRegionCode(),
   maxResults = 24
 ): Promise<YouTubeVideo[]> {
   const url = new URL(`${YOUTUBE_API_BASE}/videos`);
@@ -735,7 +778,9 @@ export async function fetchTrendingVideos(
   const res = await fetch(url.toString(), { headers });
   if (!res.ok) {
     const errBody = await res.text();
-    throw new Error(`Erro ao carregar vídeos Em Alta (${res.status}): ${errBody}`);
+    throw new Error(
+      t('yt.api.errTrending', { status: res.status, body: errBody })
+    );
   }
 
   const data = (await res.json()) as {
@@ -760,14 +805,16 @@ export async function fetchTrendingVideos(
 
   return (data.items || []).map((item) => ({
     id: item.id,
-    title: item.snippet?.title || 'Vídeo em Alta',
+    title: item.snippet?.title || t('yt.api.trendingVideo'),
     channelTitle: item.snippet?.channelTitle || 'YouTube',
     channelId: item.snippet?.channelId,
     thumbnail: pickBestThumbnail(item.snippet?.thumbnails, item.id),
     publishedAt: formatRelativeDate(item.snippet?.publishedAt),
     duration: parseIsoDuration(item.contentDetails?.duration),
     viewCount: item.statistics?.viewCount
-      ? `${Number(item.statistics.viewCount).toLocaleString('pt-BR')} visualizações`
+      ? t('yt.api.views', {
+          count: formatLocaleNumber(Number(item.statistics.viewCount)),
+        })
       : undefined,
     description: item.snippet?.description,
   }));
@@ -806,7 +853,9 @@ export async function searchYouTubeVideos(
   const res = await fetch(url.toString(), { headers });
   if (!res.ok) {
     const errBody = await res.text();
-    throw new Error(`Erro na busca YouTube Data API v3 (${res.status}): ${errBody}`);
+    throw new Error(
+      t('yt.api.errSearch', { status: res.status, body: errBody })
+    );
   }
 
   const data = (await res.json()) as {
@@ -829,7 +878,7 @@ export async function searchYouTubeVideos(
       if (!videoId) return null;
       return {
         id: videoId,
-        title: item.snippet?.title || 'Vídeo do YouTube',
+        title: item.snippet?.title || t('yt.api.youtubeVideo'),
         channelTitle: item.snippet?.channelTitle || 'YouTube',
         channelId: item.snippet?.channelId,
         thumbnail: pickBestThumbnail(item.snippet?.thumbnails, videoId),

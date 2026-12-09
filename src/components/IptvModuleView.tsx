@@ -53,6 +53,13 @@ import {
 } from '../services/corsStreamResolver';
 import { IptvPlayerDeck } from './IptvPlayerDeck';
 import { IptvChannelPanel } from './IptvChannelPanel';
+import {
+  RichText,
+  formatLocaleDecimal,
+  formatLocaleNumber,
+  t as trGlobal,
+  useI18n,
+} from '../i18n';
 
 interface IptvModuleViewProps {
   isViewportMaximized: boolean;
@@ -70,12 +77,12 @@ function derivePlaylistNameFromUrl(rawUrl: string): string {
     }
     return parsed.hostname;
   } catch {
-    return 'Lista IPTV (URL)';
+    return trGlobal('iptv.fallbackPlaylistUrl');
   }
 }
 
 function formatMb(bytes: number): string {
-  return (bytes / (1024 * 1024)).toFixed(1).replace('.', ',');
+  return formatLocaleDecimal(bytes / (1024 * 1024), 1);
 }
 
 function normalizeSearchText(raw: string): string {
@@ -106,6 +113,7 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
   onToggleViewportMaximize,
   onSetViewportMaximized,
 }) => {
+  const { language, t } = useI18n();
   const [playlistMeta, setPlaylistMeta] = useState<IptvPlaylistMeta | null>(
     null
   );
@@ -346,8 +354,8 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
     }
     return Array.from(counts.entries())
       .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
-  }, [channelsInActiveTab]);
+      .sort((a, b) => a.name.localeCompare(b.name, language));
+  }, [channelsInActiveTab, language]);
 
   const activeSeasonEpisodes = useMemo(() => {
     if (!selectedSeries || seriesSeasons.length === 0) return [];
@@ -389,13 +397,13 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
   const selectedGroupLabel = selectedSeries
     ? selectedSeries.name
     : isGlobalSearchActive
-    ? `Busca: "${deferredGlobalSearch.trim()}"`
+    ? t('iptv.status.searchGroupLabel', { query: deferredGlobalSearch.trim() })
     : selectedGroup === 'ALL'
     ? contentTab === 'series'
-      ? 'Todas as Séries'
+      ? t('iptv.tab.series.all')
       : contentTab === 'movie'
-      ? 'Todos os Filmes'
-      : 'Todos os Canais'
+      ? t('iptv.tab.movie.all')
+      : t('iptv.tab.live.all')
     : selectedGroup;
 
   const closeSelectedSeries = useCallback(() => {
@@ -435,9 +443,7 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
       if (!activeXtreamCreds) {
         setSeriesSeasons([]);
         setIsLoadingSeries(false);
-        setSeriesError(
-          'Credenciais Xtream indisponíveis para carregar episódios desta série.'
-        );
+        setSeriesError(t('iptv.status.xtreamNoCreds'));
         return;
       }
 
@@ -455,9 +461,7 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         if (controller.signal.aborted) return;
         if (seasons.length === 0) {
           setSeriesSeasons([]);
-          setSeriesError(
-            'Nenhum episódio disponível para esta série no servidor.'
-          );
+          setSeriesError(t('iptv.status.seriesNoEpisodes'));
         } else {
           seriesCacheRef.current.set(seriesId, seasons);
           setSeriesSeasons(seasons);
@@ -466,9 +470,7 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
       } catch (err) {
         if (controller.signal.aborted) return;
         setSeriesError(
-          err instanceof Error
-            ? err.message
-            : 'Falha ao carregar temporadas e episódios desta série.'
+          err instanceof Error ? err.message : t('iptv.status.seriesLoadFailed')
         );
       } finally {
         if (seriesAbortRef.current === controller) {
@@ -479,7 +481,7 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         }
       }
     },
-    [activeXtreamCreds]
+    [activeXtreamCreds, t]
   );
 
   const handleSelectContentTab = useCallback(
@@ -567,9 +569,7 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
       options?: { preserveSelection?: boolean }
     ): Promise<boolean> => {
       if (parsedChannels.length === 0) {
-        setListError(
-          'Nenhum canal válido (#EXTINF + URL http/https) foi encontrado nesta lista.'
-        );
+        setListError(t('iptv.status.noValidChannels'));
         setListErrorNeedsWorker(false);
         return false;
       }
@@ -618,10 +618,10 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         ? 'movie'
         : 'series';
 
-      const countForTab = (t: IptvContentType) =>
-        t === 'live'
+      const countForTab = (tab: IptvContentType) =>
+        tab === 'live'
           ? parsedLive.length
-          : t === 'movie'
+          : tab === 'movie'
           ? parsedMovies.length
           : parsedSeries.length;
 
@@ -691,11 +691,11 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         saveLastIptvChannel(chosenChannel);
       }
 
-      setLoadProgressText('Salvando canais localmente (IndexedDB)...');
+      setLoadProgressText(t('iptv.status.savingLocal'));
       await saveStoredIptvPlaylist({ meta, channels: parsedChannels });
       return true;
     },
-    [closeSelectedSeries]
+    [closeSelectedSeries, t]
   );
 
   const handleLoadFromUrl = useCallback(
@@ -705,9 +705,7 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
     ): Promise<boolean> => {
       const cleaned = rawUrl.trim();
       if (!/^https?:\/\//i.test(cleaned)) {
-        setListError(
-          'Informe uma URL válida começando com http:// ou https://.'
-        );
+        setListError(t('iptv.status.invalidUrl'));
         setListErrorNeedsWorker(false);
         return false;
       }
@@ -717,7 +715,7 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
       loadAbortRef.current = controller;
 
       setIsLoadingList(true);
-      setLoadProgressText('Conectando ao servidor IPTV...');
+      setLoadProgressText(t('iptv.status.connectingServer'));
       setListNotice(null);
       setListError(null);
       setListErrorNeedsWorker(false);
@@ -738,30 +736,44 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
               const parts: string[] = [];
               if (xtreamResult.liveCount > 0) {
                 parts.push(
-                  `${xtreamResult.liveCount.toLocaleString('pt-BR')} canais`
+                  `${formatLocaleNumber(xtreamResult.liveCount)} ${
+                    xtreamResult.liveCount === 1
+                      ? t('iptv.tab.live.singular')
+                      : t('iptv.tab.live.plural')
+                  }`
                 );
               }
               if (xtreamResult.vodCount > 0) {
                 parts.push(
-                  `${xtreamResult.vodCount.toLocaleString('pt-BR')} filmes`
+                  `${formatLocaleNumber(xtreamResult.vodCount)} ${
+                    xtreamResult.vodCount === 1
+                      ? t('iptv.tab.movie.singular')
+                      : t('iptv.tab.movie.plural')
+                  }`
                 );
               }
               if (xtreamResult.seriesCount > 0) {
                 parts.push(
-                  `${xtreamResult.seriesCount.toLocaleString('pt-BR')} séries`
+                  `${formatLocaleNumber(xtreamResult.seriesCount)} ${
+                    xtreamResult.seriesCount === 1
+                      ? t('iptv.tab.series.singular')
+                      : t('iptv.tab.series.plural')
+                  }`
                 );
               }
               const meta: IptvPlaylistMeta = {
-                name: `${xtreamCreds.hostLabel} (Canais · Filmes · Séries)`,
+                name: t('iptv.status.xtreamMetaName', {
+                  host: xtreamCreds.hostLabel,
+                }),
                 sourceType: 'url',
                 sourceUrl: cleaned,
                 channelCount: xtreamResult.channels.length,
                 updatedAt: Date.now(),
                 includesSeries: true,
               };
-              const notice = `Modo rápido Xtream: ${parts.join(
-                ' + '
-              )} carregados via player_api.php.`;
+              const notice = t('iptv.status.xtreamFastNotice', {
+                parts: parts.join(' + '),
+              });
               return await applyParsedPlaylist(
                 xtreamResult.channels,
                 meta,
@@ -774,14 +786,12 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
             if (xtErr instanceof IptvTransportError && xtErr.needsWorker) {
               throw xtErr;
             }
-            setLoadProgressText(
-              'API Xtream indisponível — baixando lista M3U em modo streaming...'
-            );
+            setLoadProgressText(t('iptv.status.xtreamFallbackM3u'));
           }
         }
 
         // 2. Streaming M3U fetch (always loading full list including movies & series)
-        setLoadProgressText('Baixando lista M3U completa (modo streaming)...');
+        setLoadProgressText(t('iptv.status.downloadingM3u'));
 
         const res = await iptvFetch(cleaned, {
           signal: controller.signal,
@@ -799,9 +809,10 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
               signal: controller.signal,
               onProgress: (p) => {
                 setLoadProgressText(
-                  `Recebido ${formatMb(p.bytesRead)} MB · ${p.channelsFound.toLocaleString(
-                    'pt-BR'
-                  )} itens...`
+                  t('iptv.status.receivedProgress', {
+                    mb: formatMb(p.bytesRead),
+                    count: formatLocaleNumber(p.channelsFound),
+                  })
                 );
               },
             })
@@ -813,12 +824,14 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         if (controller.signal.aborted) return false;
 
         const notice = parsed.truncated
-          ? `limitado a ${parsed.channels.length.toLocaleString('pt-BR')} itens para proteger a memória do navegador`
+          ? t('iptv.status.memoryCapNotice', {
+              count: formatLocaleNumber(parsed.channels.length),
+            })
           : null;
 
         const meta: IptvPlaylistMeta = {
           name: parsed.isDirectHlsStream
-            ? parsed.channels[0]?.name || 'Stream Direto HLS'
+            ? parsed.channels[0]?.name || t('iptv.fallbackDirectHls')
             : derivePlaylistNameFromUrl(cleaned),
           sourceType: 'url',
           sourceUrl: cleaned,
@@ -836,9 +849,7 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         if (controller.signal.aborted) return false;
         const isTransport = err instanceof IptvTransportError;
         setListError(
-          err instanceof Error
-            ? err.message
-            : 'Não foi possível carregar a lista M3U da URL informada.'
+          err instanceof Error ? err.message : t('iptv.status.loadUrlFailed')
         );
         setListErrorNeedsWorker(isTransport && err.needsWorker);
         return false;
@@ -850,7 +861,7 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         setLoadProgressText(null);
       }
     },
-    [applyParsedPlaylist]
+    [applyParsedPlaylist, t]
   );
 
   const handleLoadFromUrlRef = useRef(handleLoadFromUrl);
@@ -1003,7 +1014,12 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
       loadAbortRef.current = controller;
 
       setIsLoadingList(true);
-      setLoadProgressText(`Lendo ${file.name} (${formatMb(file.size)} MB)...`);
+      setLoadProgressText(
+        t('iptv.status.readingFile', {
+          name: file.name,
+          mb: formatMb(file.size),
+        })
+      );
       setListNotice(null);
       setListError(null);
       setListErrorNeedsWorker(false);
@@ -1016,9 +1032,11 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
                 signal: controller.signal,
                 onProgress: (p) => {
                   setLoadProgressText(
-                    `Processado ${formatMb(p.bytesRead)} / ${formatMb(
-                      file.size
-                    )} MB · ${p.channelsFound.toLocaleString('pt-BR')} itens...`
+                    t('iptv.status.processedFile', {
+                      readMb: formatMb(p.bytesRead),
+                      totalMb: formatMb(file.size),
+                      count: formatLocaleNumber(p.channelsFound),
+                    })
                   );
                 },
               })
@@ -1029,11 +1047,13 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         if (controller.signal.aborted) return false;
 
         const notice = parsed.truncated
-          ? `limitado a ${parsed.channels.length.toLocaleString('pt-BR')} itens para proteger a memória`
+          ? t('iptv.status.memoryCapNotice', {
+              count: formatLocaleNumber(parsed.channels.length),
+            })
           : null;
 
         const meta: IptvPlaylistMeta = {
-          name: file.name || 'Arquivo M3U Local',
+          name: file.name || t('iptv.fallbackLocalFile'),
           sourceType: 'file',
           channelCount: parsed.channels.length,
           updatedAt: Date.now(),
@@ -1043,9 +1063,7 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
       } catch (err) {
         if (controller.signal.aborted) return false;
         setListError(
-          err instanceof Error
-            ? err.message
-            : 'Falha ao ler o arquivo M3U selecionado.'
+          err instanceof Error ? err.message : t('iptv.status.readFileFailed')
         );
         return false;
       } finally {
@@ -1056,7 +1074,7 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         setLoadProgressText(null);
       }
     },
-    [applyParsedPlaylist]
+    [applyParsedPlaylist, t]
   );
 
   const handleRefreshUrlPlaylist = useCallback(async () => {
@@ -1169,29 +1187,30 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
             <div className="cf-modal-header">
               <div className="cf-modal-title">
                 <Cloud size={20} className="cf-modal-icon" />
-                <h3>Stream Worker Gateway (IPTV &amp; YouTube)</h3>
+                <h3>{t('iptv.workerModal.title')}</h3>
               </div>
               <button
                 type="button"
                 className="cf-modal-close-btn"
                 onClick={() => setShowWorkerModal(false)}
+                aria-label={t('app.close')}
               >
                 ✕
               </button>
             </div>
 
             <p className="cf-modal-desc">
-              Use o mesmo Worker Python (<code>worker/server.py</code>) para
-              contornar bloqueios de CORS e canais <code>http://</code> no
-              navegador HTTPS da Tesla via <code>/iptv/proxy</code>.
+              <RichText text={t('iptv.workerModal.desc')} />
             </p>
 
             <div className="cf-modal-form-group">
-              <label htmlFor="iptv-worker-url-input">URL do Worker:</label>
+              <label htmlFor="iptv-worker-url-input">
+                {t('yt.workerModal.urlLabel')}
+              </label>
               <input
                 id="iptv-worker-url-input"
                 type="url"
-                placeholder="https://seu-roteador.ts.net"
+                placeholder={t('yt.workerModal.urlPlaceholder')}
                 value={workerUrlInput}
                 onChange={(e) => setWorkerUrlInput(e.target.value)}
                 className="cf-modal-input"
@@ -1204,12 +1223,12 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
                   size={12}
                   style={{ verticalAlign: 'middle', marginRight: 5 }}
                 />
-                Token de Acesso (Bearer Auth):
+                {t('yt.workerModal.tokenLabel')}
               </label>
               <input
                 id="iptv-worker-token-input"
                 type="password"
-                placeholder="Conteúdo de /opt/etc/tesla-worker/.token"
+                placeholder={t('yt.workerModal.tokenPlaceholder')}
                 value={workerTokenInput}
                 onChange={(e) => setWorkerTokenInput(e.target.value)}
                 className="cf-modal-input"
@@ -1236,7 +1255,9 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
                 >
                   {copiedMagicLink ? <Check size={13} /> : <Copy size={13} />}
                   <span>
-                    {copiedMagicLink ? 'Link Copiado!' : 'Copiar Link (#)'}
+                    {copiedMagicLink
+                      ? t('yt.workerModal.linkCopied')
+                      : t('yt.workerModal.copyLink')}
                   </span>
                 </button>
               )}
@@ -1255,7 +1276,7 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
                   setReconnectNonce((n) => n + 1);
                 }}
               >
-                Remover
+                {t('app.remove')}
               </button>
 
               <button
@@ -1272,7 +1293,7 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
                   setReconnectNonce((n) => n + 1);
                 }}
               >
-                Salvar &amp; Reconectar
+                {t('iptv.workerModal.saveAndReconnect')}
               </button>
             </div>
           </div>

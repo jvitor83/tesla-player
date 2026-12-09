@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useI18n } from '../i18n';
 
 export interface MediaSeekBarProps {
   id?: string;
@@ -31,9 +32,11 @@ export const MediaSeekBar: React.FC<MediaSeekBarProps> = ({
   bufferedEndSec = 0,
   isSeeking = false,
   disabled = false,
-  ariaLabel = 'Barra de progresso do vídeo',
+  ariaLabel,
   onSeek,
 }) => {
+  const { t } = useI18n();
+  const resolvedAriaLabel = ariaLabel || t('seekbar.defaultAriaLabel');
   const trackRef = useRef<HTMLDivElement | null>(null);
 
   const [dragState, setDragState] = useState<{
@@ -265,13 +268,14 @@ export const MediaSeekBar: React.FC<MediaSeekBarProps> = ({
         ref={trackRef}
         role="slider"
         tabIndex={isInteractive ? 0 : -1}
-        aria-label={ariaLabel}
+        aria-label={resolvedAriaLabel}
         aria-valuemin={0}
         aria-valuemax={Math.floor(safeDuration)}
         aria-valuenow={Math.floor(displayedSec)}
-        aria-valuetext={`${formatSeekTime(displayedSec)} de ${formatSeekTime(
-          safeDuration
-        )}`}
+        aria-valuetext={t('seekbar.valueText', {
+          current: formatSeekTime(displayedSec),
+          duration: formatSeekTime(safeDuration),
+        })}
         aria-disabled={!isInteractive}
         className="media-seek-bar__hit-area"
         onPointerDown={handlePointerDown}
@@ -322,7 +326,7 @@ export const MediaSeekBar: React.FC<MediaSeekBarProps> = ({
       </div>
 
       <span className="media-seek-bar__time media-seek-bar__time--duration">
-        {isSeeking ? 'Buscando...' : formatSeekTime(safeDuration)}
+        {isSeeking ? t('seekbar.seeking') : formatSeekTime(safeDuration)}
       </span>
     </div>
   );

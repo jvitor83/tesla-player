@@ -29,6 +29,7 @@ import type {
   YouTubeSubscription,
   GoogleUserProfile,
 } from '../types/tesla';
+import { isLiveDurationLabel, useI18n } from '../i18n';
 
 export type HomeFeedMode = 'feed' | 'trending' | 'search';
 
@@ -108,6 +109,7 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
   onOpenCloudConfig,
   onClearHistory,
 }) => {
+  const { t } = useI18n();
   const [searchText, setSearchText] = useState('');
   const [customPlaylistInput, setCustomPlaylistInput] = useState('');
   const [librarySubView, setLibrarySubView] = useState<'liked' | 'history'>('liked');
@@ -135,7 +137,7 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
     <section
       id="youtube-catalog-panel"
       className="yt-panel"
-      aria-label="Navegador YouTube Data API v3"
+      aria-label={t('yt.panel.ariaLabel')}
     >
       {/* Search Bar & Google OAuth 2.0 Profile Header */}
       <header className="yt-panel__header">
@@ -147,9 +149,9 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
               type="search"
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
-              placeholder="Buscar vídeo ou colar link..."
+              placeholder={t('yt.search.placeholder')}
               className="yt-search-form__input"
-              aria-label="Buscar vídeos ou colar URL do YouTube"
+              aria-label={t('yt.search.ariaLabel')}
             />
           </div>
           <button
@@ -159,7 +161,7 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
             disabled={isLoadingApi}
           >
             {isLoadingApi ? <RefreshCw size={15} className="spin-icon" /> : <Search size={15} />}
-            <span>Buscar</span>
+            <span>{t('yt.search.button')}</span>
           </button>
         </form>
 
@@ -172,7 +174,7 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                 type="button"
                 className="auth-profile-pill__switch-trigger"
                 onClick={openAccountsModal}
-                title="Trocar ou adicionar conta do YouTube"
+                title={t('yt.account.switchTooltip')}
               >
                 {userProfile.picture ? (
                   <img
@@ -190,10 +192,10 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                   <span>
                     <CheckCircle2 size={11} />{' '}
                     {!userProfile.accessToken
-                      ? 'Renovando...'
+                      ? t('yt.account.renewing')
                       : savedAccounts.length > 1
-                      ? `${savedAccounts.length} contas`
-                      : 'Trocar conta'}
+                      ? t('yt.account.count', { count: savedAccounts.length })
+                      : t('yt.account.switchLabel')}
                   </span>
                 </div>
                 <ChevronDown size={14} className="auth-profile-pill__chevron" />
@@ -203,7 +205,7 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                 type="button"
                 className="transport-btn"
                 onClick={onSyncUserData}
-                title="Atualizar feed, playlists e Biblioteca via YouTube Data API v3"
+                title={t('yt.account.syncTooltip')}
               >
                 <RefreshCw size={15} className={isLoadingApi ? 'spin-icon' : ''} />
               </button>
@@ -214,10 +216,10 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
               type="button"
               className="tesla-btn tesla-btn--oauth"
               onClick={openAccountsModal}
-              title="Selecionar uma conta salva do YouTube ou adicionar outra"
+              title={t('yt.account.selectTooltip')}
             >
               <Users size={15} />
-              <span>Contas ({savedAccounts.length})</span>
+              <span>{t('yt.account.accountsBtn', { count: savedAccounts.length })}</span>
             </button>
           ) : (
             <button
@@ -225,10 +227,10 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
               type="button"
               className="tesla-btn tesla-btn--oauth"
               onClick={onTriggerGoogleLogin}
-              title="Autenticar via Google Identity Services"
+              title={t('yt.account.loginTooltip')}
             >
               <LogIn size={15} />
-              <span>Login</span>
+              <span>{t('yt.account.loginBtn')}</span>
             </button>
           )}
 
@@ -237,8 +239,8 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
             type="button"
             className="transport-btn"
             onClick={onOpenCloudConfig}
-            title="Configurar Client ID OAuth 2.0 e Chave da YouTube Data API v3"
-            aria-label="Configurações da Nuvem"
+            title={t('yt.cloud.configTooltip')}
+            aria-label={t('yt.cloud.configAriaLabel')}
           >
             <Settings size={16} />
           </button>
@@ -246,7 +248,7 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
       </header>
 
       {/* Primary Module Tabs */}
-      <div className="yt-tabs" role="tablist" aria-label="Abas do Módulo YouTube">
+      <div className="yt-tabs" role="tablist" aria-label={t('yt.tabs.ariaLabel')}>
         <button
           id="tab-yt-home"
           type="button"
@@ -256,7 +258,7 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
           onClick={() => onSelectTab('home')}
         >
           <Compass size={16} />
-          <span>Início</span>
+          <span>{t('yt.tabs.home')}</span>
         </button>
 
         <button
@@ -268,7 +270,7 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
           onClick={() => onSelectTab('playlists')}
         >
           <ListVideo size={16} />
-          <span>Playlists ({playlists.length})</span>
+          <span>{t('yt.tabs.playlists', { count: playlists.length })}</span>
         </button>
 
         <button
@@ -280,7 +282,7 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
           onClick={() => onSelectTab('library')}
         >
           <Library size={16} />
-          <span>Biblioteca</span>
+          <span>{t('yt.tabs.library')}</span>
         </button>
 
         <button
@@ -292,7 +294,7 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
           onClick={() => onSelectTab('subscriptions')}
         >
           <Users size={16} />
-          <span>Inscrições</span>
+          <span>{t('yt.tabs.subscriptions')}</span>
         </button>
       </div>
 
@@ -320,7 +322,7 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                   onClick={onSelectHomeFeed}
                 >
                   <Compass size={16} />
-                  <span>Feed de Inscrições</span>
+                  <span>{t('yt.home.subscriptionFeed')}</span>
                 </button>
                 <button
                   id="btn-home-trending"
@@ -332,7 +334,7 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                   disabled={isLoadingApi}
                 >
                   <Flame size={16} />
-                  <span>Em Alta</span>
+                  <span>{t('yt.home.trending')}</span>
                 </button>
               </div>
             </div>
@@ -342,10 +344,11 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                 const isPlayingNow = video.id === currentVideo.id;
                 const queueTitle =
                   homeFeedMode === 'trending'
-                    ? 'Em Alta'
+                    ? t('yt.home.trending')
                     : homeFeedMode === 'search'
-                    ? 'Resultados da Busca'
-                    : 'Feed de Inscrições';
+                    ? t('yt.home.searchResults')
+                    : t('yt.home.subscriptionFeed');
+                const isLive = isLiveDurationLabel(video.duration);
                 return (
                   <article
                     key={video.id}
@@ -369,18 +372,16 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                         {video.duration && (
                           <span
                             className={`yt-video-card__duration ${
-                              video.duration === 'AO VIVO'
-                                ? 'yt-video-card__duration--live'
-                                : ''
+                              isLive ? 'yt-video-card__duration--live' : ''
                             }`}
                           >
-                            {video.duration}
+                            {isLive ? t('yt.video.live') : video.duration}
                           </span>
                         )}
                         <div className="yt-video-card__play-overlay">
                           <Play size={24} fill="currentColor" />
                           <span>
-                            {isPlayingNow ? 'Reproduzindo' : 'Reproduzir'}
+                            {isPlayingNow ? t('yt.video.playing') : t('yt.video.play')}
                           </span>
                         </div>
                       </div>
@@ -420,7 +421,7 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                   type="text"
                   value={customPlaylistInput}
                   onChange={(e) => setCustomPlaylistInput(e.target.value)}
-                  placeholder="Importar Playlist por ID (ex: PL...) via playlistItems.list"
+                  placeholder={t('yt.playlists.importPlaceholder')}
                 />
               </div>
               <button
@@ -429,7 +430,7 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                 className="touch-pill-btn touch-pill-btn--primary"
               >
                 <ListPlus size={17} />
-                <span>Carregar Playlist</span>
+                <span>{t('yt.playlists.loadBtn')}</span>
               </button>
             </form>
 
@@ -454,14 +455,15 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                         className="yt-playlist-card__thumb"
                       />
                       <span className="yt-playlist-card__count">
-                        {pl.itemCount} vídeos
+                        {t('yt.playlists.videoCount', { count: pl.itemCount })}
                       </span>
                     </div>
                     <div className="yt-playlist-card__info">
                       <h3>{pl.title}</h3>
                       <p>{pl.description}</p>
                       <span className="yt-playlist-card__cta">
-                        <Play size={15} fill="currentColor" /> Tocar Sequência Contínua
+                        <Play size={15} fill="currentColor" />{' '}
+                        {t('yt.playlists.playContinuous')}
                       </span>
                     </div>
                   </button>
@@ -474,9 +476,13 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                 <div className="selected-playlist-items__header">
                   <div>
                     <span className="section-eyebrow">
-                      ENDPOINT: playlistItems.list
+                      {t('yt.playlists.itemsEyebrow')}
                     </span>
-                    <h3>Itens de &quot;{selectedPlaylist.title}&quot;</h3>
+                    <h3>
+                      {t('yt.playlists.itemsHeading', {
+                        title: selectedPlaylist.title,
+                      })}
+                    </h3>
                   </div>
                   <button
                     id="btn-play-all-playlist"
@@ -494,7 +500,7 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                     }}
                   >
                     <Play size={18} fill="currentColor" />
-                    <span>Reproduzir Tudo</span>
+                    <span>{t('yt.playlists.playAll')}</span>
                   </button>
                 </div>
 
@@ -556,7 +562,9 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                   onClick={() => setLibrarySubView('liked')}
                 >
                   <Heart size={17} />
-                  <span>Marcados com &quot;Gostei&quot; ({likedVideos.length})</span>
+                  <span>
+                    {t('yt.library.likedBtn', { count: likedVideos.length })}
+                  </span>
                 </button>
                 <button
                   id="btn-lib-history"
@@ -567,7 +575,9 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                   onClick={() => setLibrarySubView('history')}
                 >
                   <Clock size={17} />
-                  <span>Histórico no Veículo ({watchHistory.length})</span>
+                  <span>
+                    {t('yt.library.historyBtn', { count: watchHistory.length })}
+                  </span>
                 </button>
               </div>
 
@@ -578,7 +588,7 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                   className="touch-pill-btn"
                   onClick={onClearHistory}
                 >
-                  Limpar Histórico
+                  {t('yt.library.clearHistory')}
                 </button>
               )}
             </div>
@@ -591,8 +601,8 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                     librarySubView === 'liked' ? likedVideos : watchHistory;
                   const sourceTitle =
                     librarySubView === 'liked'
-                      ? 'Vídeos com Gostei'
-                      : 'Histórico Recente';
+                      ? t('yt.library.likedTitle')
+                      : t('yt.library.historyTitle');
                   return (
                     <article
                       key={`${video.id}-${idx}`}
@@ -616,7 +626,9 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                           />
                           {video.duration && (
                             <span className="yt-video-card__duration">
-                              {video.duration}
+                              {isLiveDurationLabel(video.duration)
+                                ? t('yt.video.live')
+                                : video.duration}
                             </span>
                           )}
                         </div>
@@ -658,7 +670,7 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                   <h3>{sub.title}</h3>
                   <p>{sub.description}</p>
                   <span className="yt-sub-card__action">
-                    Ver vídeos do canal →
+                    {t('yt.subscriptions.viewChannelVideos')}
                   </span>
                 </div>
               </button>
@@ -679,28 +691,24 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
             <div className="cf-modal-header">
               <div className="cf-modal-title">
                 <Users size={20} className="cf-modal-icon" />
-                <h3>Contas do YouTube</h3>
+                <h3>{t('yt.accountsModal.title')}</h3>
               </div>
               <button
                 type="button"
                 className="cf-modal-close-btn"
                 onClick={() => setShowAccountsModal(false)}
-                aria-label="Fechar seletor de contas"
+                aria-label={t('yt.accountsModal.closeAria')}
               >
                 ✕
               </button>
             </div>
 
-            <p className="cf-modal-desc">
-              Selecione uma conta salva para alternar instantaneamente (ou
-              reautenticar com 1 toque se a sessão tiver expirado).
-            </p>
+            <p className="cf-modal-desc">{t('yt.accountsModal.desc')}</p>
 
             <div className="account-switcher-list">
               {savedAccounts.length === 0 ? (
                 <div className="account-switcher-empty">
-                  Nenhuma conta salva ainda. Adicione sua primeira conta Google
-                  abaixo.
+                  {t('yt.accountsModal.empty')}
                 </div>
               ) : (
                 savedAccounts.map((acc, idx) => {
@@ -749,12 +757,12 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                             }`}
                           >
                             {isActive && isTokenValid
-                              ? 'Ativa agora • renovação automática'
+                              ? t('yt.accountsModal.activeAutoRenew')
                               : isActive
-                              ? 'Selecionada • toque para renovar agora'
+                              ? t('yt.accountsModal.selectedTapRenew')
                               : isTokenValid
-                              ? 'Sessão válida • troca instantânea'
-                              : 'Sessão expirada • toque para autenticar'}
+                              ? t('yt.accountsModal.validInstant')
+                              : t('yt.accountsModal.expiredTapAuth')}
                           </span>
                         </div>
                       </button>
@@ -763,8 +771,12 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                         type="button"
                         className="account-switcher-row__remove"
                         onClick={() => onRemoveAccount(acc)}
-                        title={`Remover ${acc.name} deste veículo`}
-                        aria-label={`Remover ${acc.name}`}
+                        title={t('yt.accountsModal.removeTitle', {
+                          name: acc.name,
+                        })}
+                        aria-label={t('yt.accountsModal.removeAria', {
+                          name: acc.name,
+                        })}
                       >
                         <Trash2 size={15} />
                       </button>
@@ -785,7 +797,7 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                   }}
                 >
                   <LogOut size={14} />
-                  <span>Sair da Sessão</span>
+                  <span>{t('yt.accountsModal.signOut')}</span>
                 </button>
               )}
 
@@ -799,7 +811,7 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                 }}
               >
                 <UserPlus size={14} />
-                <span>Adicionar Conta</span>
+                <span>{t('yt.accountsModal.addAccount')}</span>
               </button>
             </div>
           </div>

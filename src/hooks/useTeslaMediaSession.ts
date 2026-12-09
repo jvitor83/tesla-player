@@ -3,9 +3,10 @@ import {
   activateWebAudioKeepAlive,
   suspendWebAudioKeepAlive,
 } from '../utils/driveVideoGuard';
+import { t } from '../i18n';
 
 export const DEFAULT_DOCUMENT_TITLE =
-  'Tesla Play Center — Central Multimídia Automotiva';
+  'Tesla Play Center — Automotive Multimedia Center';
 
 const MEDIA_EVENT_DEDUPE_WINDOW_MS = 200;
 
@@ -203,7 +204,7 @@ export function useTeslaMediaSession({
         ? `${title} — ${artist} | Tesla Play Center`
         : `${title} | Tesla Play Center`;
     } else {
-      document.title = fallbackDocumentTitle || DEFAULT_DOCUMENT_TITLE;
+      document.title = fallbackDocumentTitle || t('app.documentTitle');
     }
   }, [artist, enabled, fallbackDocumentTitle, title]);
 
@@ -664,7 +665,7 @@ export function useTeslaMediaSession({
     return () => {
       suspendWebAudioKeepAlive();
       if (typeof document !== 'undefined') {
-        document.title = DEFAULT_DOCUMENT_TITLE;
+        document.title = t('app.documentTitle');
       }
       if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
         try {

@@ -1,4 +1,5 @@
 import { LEGACY_VIDEO_ID_MAP } from '../data/mockYoutubeData';
+import { t } from '../i18n';
 
 export interface PublicStreamInstance {
   id: string;
@@ -259,7 +260,7 @@ export interface ResolvedCorsStream {
 }
 
 /**
- * Returns a user-facing (PT-BR) explanation when stream resolution failed with a known
+ * Returns a localized user-facing explanation when stream resolution failed with a known
  * error code, or null when there is no specific explanation.
  */
 export function describeStreamResolutionError(
@@ -268,15 +269,19 @@ export function describeStreamResolutionError(
   switch (resolved.errorCode) {
     case 'WORKER_UNAUTHORIZED':
     case 'HTTP_401':
-      return 'Token de acesso do Worker inválido ou ausente (HTTP 401). Configure o token nas configurações do Worker ou abra seu link de configuração (#worker=...&token=...).';
+      return t('cors.workerUnauthorized');
     case 'YOUTUBE_BOT_CHECK':
-      return 'O YouTube bloqueou o IP do Worker com a verificação anti-bot ("Sign in to confirm you\'re not a bot"). Tente outro vídeo ou verifique a configuração do Worker.';
+      return t('cors.youtubeBotCheck');
     case 'WORKER_UNREACHABLE':
-      return `Não foi possível contatar o Worker (${resolved.errorMessage || 'timeout'}). Verifique a URL configurada.`;
+      return t('cors.workerUnreachable', {
+        detail: resolved.errorMessage || 'timeout',
+      });
     case undefined:
       return null;
     default:
-      return `O Worker não conseguiu resolver o vídeo: ${resolved.errorMessage || resolved.errorCode}.`;
+      return t('cors.workerFailed', {
+        detail: resolved.errorMessage || resolved.errorCode,
+      });
   }
 }
 
@@ -550,7 +555,7 @@ async function querySingleInstance(
     const bestAudio = pickBestOriginalPipedAudio(aStreams);
 
     if (!mp4Stream?.url) {
-      logs.push(`${instance.name}: Sem streams MP4 diretos disponíveis.`);
+      logs.push(`${instance.name}: No direct MP4 streams available.`);
       throw new Error('No direct MP4 streams');
     }
 
@@ -571,7 +576,7 @@ async function querySingleInstance(
         : mp4Stream.url;
 
     logs.push(
-      `${instance.name}: Stream YouTube (${normalizedId}) ativo via CORS.`
+      `${instance.name}: YouTube stream (${normalizedId}) active via CORS.`
     );
     return {
       videoId: normalizedId,
@@ -618,7 +623,7 @@ async function querySingleInstance(
     const audioCandidate = pickBestOriginalInvidiousAudio(adaptiveFormats);
 
     if (!muxedMp4?.url) {
-      logs.push(`${instance.name}: Sem formatStreams MP4 disponíveis.`);
+      logs.push(`${instance.name}: No MP4 formatStreams available.`);
       throw new Error('No MP4 formatStreams');
     }
 
@@ -645,7 +650,7 @@ async function querySingleInstance(
     }
 
     logs.push(
-      `${instance.name}: Stream YouTube (${normalizedId}) local=true ativo.`
+      `${instance.name}: YouTube stream (${normalizedId}) local=true active.`
     );
     return {
       videoId: normalizedId,
@@ -691,7 +696,7 @@ export async function resolveCorsStreamsForVideo(
     // 1. If user configured a Stream Worker Gateway, prioritize it!
     if (cfWorkerUrl) {
       try {
-        logs.push(`Consultando Stream Worker Gateway: ${cfWorkerUrl}/info?id=${normalizedId}`);
+        logs.push(`Querying Stream Worker Gateway: ${cfWorkerUrl}/info?id=${normalizedId}`);
         const workerHeaders: Record<string, string> = {
           Accept: 'application/json',
         };
@@ -710,7 +715,7 @@ export async function resolveCorsStreamsForVideo(
             source?: string;
           };
           if (cfData.mp4StreamUrl) {
-            logs.push(`Worker resolveu com sucesso: ${cfData.mp4StreamUrl}`);
+            logs.push(`Worker resolved stream: ${cfData.mp4StreamUrl}`);
             const cfResult: ResolvedCorsStream = {
               videoId: normalizedId,
               youtubeUrl,
@@ -730,7 +735,7 @@ export async function resolveCorsStreamsForVideo(
           }
         } else {
           let code = `HTTP_${cfRes.status}`;
-          let details = `Cloudflare Worker respondeu HTTP ${cfRes.status}`;
+          let details = t('cors.workerHttpStatus', { status: cfRes.status });
           try {
             const errData = (await cfRes.json()) as { code?: string; details?: string; error?: string };
             code = errData.code || code;
@@ -740,12 +745,12 @@ export async function resolveCorsStreamsForVideo(
           }
           cfErrorCode = code;
           cfErrorMessage = details;
-          logs.push(`Cloudflare Worker retornou erro (${code}): ${details}`);
+          logs.push(`Stream Worker returned error (${code}): ${details}`);
         }
       } catch (cfErr) {
         cfErrorCode = 'WORKER_UNREACHABLE';
         cfErrorMessage = cfErr instanceof Error ? cfErr.message : String(cfErr);
-        logs.push(`Cloudflare Worker falhou: ${cfErrorMessage}`);
+        logs.push(`Stream Worker failed: ${cfErrorMessage}`);
       }
     }
 
@@ -766,7 +771,7 @@ export async function resolveCorsStreamsForVideo(
 
     if (catalogEntry) {
       logs.push(
-        `Stream YouTube (${normalizedId}) servido via proxy CORS embarcado (itag=18 H.264).`
+        `YouTube stream (${normalizedId}) served via embedded CORS proxy (itag=18 H.264).`
       );
       const catalogResult: ResolvedCorsStream = {
         videoId: normalizedId,
@@ -788,8 +793,8 @@ export async function resolveCorsStreamsForVideo(
 
     logs.push(
       cfErrorCode
-        ? `Cloudflare Worker não conseguiu resolver o vídeo (${normalizedId}): ${cfErrorMessage}`
-        : `Todas as instâncias públicas CORS falharam ou retornaram bloqueio para o vídeo (${normalizedId}).`
+        ? `Stream Worker could not resolve video (${normalizedId}): ${cfErrorMessage}`
+        : `All public CORS instances failed or blocked video (${normalizedId}).`
     );
     const failedResult: ResolvedCorsStream = {
       videoId: normalizedId,
@@ -797,8 +802,10 @@ export async function resolveCorsStreamsForVideo(
       title: undefined,
       mp4Url: '',
       audioUrl: '',
-      codecLabel: cfErrorCode ? 'Bloqueado no Cloudflare Worker' : 'Indisponível nas instâncias públicas',
-      instanceName: `Sem stream CORS disponível (${normalizedId})`,
+      codecLabel: cfErrorCode
+        ? t('cors.blockedWorker')
+        : t('cors.unavailablePublic'),
+      instanceName: t('cors.noStreamAvailable', { id: normalizedId }),
       isFallback: true,
       logs,
       errorCode: cfErrorCode,

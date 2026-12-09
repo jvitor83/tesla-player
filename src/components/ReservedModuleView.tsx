@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { ReservedModuleSpec } from '../types/tesla';
 import { RESERVED_MODULES } from '../data/mockYoutubeData';
+import { useI18n } from '../i18n';
 
 interface ReservedModuleViewProps {
   onReturnToYoutube: () => void;
@@ -22,6 +23,7 @@ export const ReservedModuleView: React.FC<ReservedModuleViewProps> = ({
   onReturnToYoutube,
   onOpenRoadmap,
 }) => {
+  const { t } = useI18n();
   const [selectedId, setSelectedId] = useState<'plex' | 'games' | 'radio'>('plex');
   const spec: ReservedModuleSpec = RESERVED_MODULES[selectedId];
 
@@ -30,9 +32,9 @@ export const ReservedModuleView: React.FC<ReservedModuleViewProps> = ({
     label: string;
     icon: React.ReactNode;
   }> = [
-    { id: 'plex', label: 'Plex Server', icon: <Server size={20} /> },
-    { id: 'games', label: 'Jogos Web', icon: <Gamepad2 size={20} /> },
-    { id: 'radio', label: 'Rádios FM', icon: <Radio size={20} /> },
+    { id: 'plex', label: t('reserved.tab.plex'), icon: <Server size={20} /> },
+    { id: 'games', label: t('reserved.tab.games'), icon: <Gamepad2 size={20} /> },
+    { id: 'radio', label: t('reserved.tab.radio'), icon: <Radio size={20} /> },
   ];
 
   const renderIcon = () => {
@@ -50,7 +52,7 @@ export const ReservedModuleView: React.FC<ReservedModuleViewProps> = ({
     <section
       id="reserved-module-more-soon"
       className="reserved-module-view"
-      aria-label="Módulos Futuros: More Soon"
+      aria-label={t('reserved.ariaLabel')}
     >
       <div className="reserved-module-view__card">
         <div className="yt-library-toggles">
@@ -94,7 +96,7 @@ export const ReservedModuleView: React.FC<ReservedModuleViewProps> = ({
           <div className="reserved-module-view__panel">
             <h3>
               <Layers size={18} />
-              <span>Recursos Planejados na Arquitetura</span>
+              <span>{t('reserved.plannedFeatures')}</span>
             </h3>
             <ul className="reserved-module-view__feature-list">
               {spec.plannedFeatures.map((feature, index) => (
@@ -109,7 +111,7 @@ export const ReservedModuleView: React.FC<ReservedModuleViewProps> = ({
           <div className="reserved-module-view__panel">
             <h3>
               <Cpu size={18} />
-              <span>Protocolos &amp; Otimização Tesla</span>
+              <span>{t('reserved.protocols')}</span>
             </h3>
             <div className="protocol-chips">
               {spec.protocols.map((proto) => (
@@ -119,7 +121,7 @@ export const ReservedModuleView: React.FC<ReservedModuleViewProps> = ({
               ))}
             </div>
             <div className="hardware-callout">
-              <strong>Requisitos de Hardware (MCU2 / MCU3):</strong>
+              <strong>{t('reserved.hardwareReq')}</strong>
               <p>{spec.hardwareRequirement}</p>
             </div>
           </div>
@@ -133,7 +135,7 @@ export const ReservedModuleView: React.FC<ReservedModuleViewProps> = ({
             onClick={onReturnToYoutube}
           >
             <ArrowLeft size={20} />
-            <span>Voltar ao Módulo YouTube Ativo</span>
+            <span>{t('reserved.backToYoutube')}</span>
           </button>
 
           <button
@@ -142,7 +144,7 @@ export const ReservedModuleView: React.FC<ReservedModuleViewProps> = ({
             className="tesla-btn tesla-btn--secondary"
             onClick={onOpenRoadmap}
           >
-            <span>Configurações Google Cloud OAuth 2.0</span>
+            <span>{t('reserved.cloudConfig')}</span>
           </button>
         </div>
       </div>

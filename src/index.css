@@ -193,6 +193,16 @@ a {
   line-height: 1.1;
 }
 
+.tesla-dock__bottom {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
 .tesla-dock__disclaimer {
   width: 100%;
   display: flex;
@@ -214,6 +224,17 @@ a {
   line-height: 1.1;
   letter-spacing: 0.03em;
   word-break: break-word;
+}
+
+.tesla-dock__config {
+  width: 100%;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.tesla-dock__config-btn {
+  min-height: 46px;
+  padding: 5px 4px;
 }
 
 /* ==========================================================================
@@ -3499,5 +3520,238 @@ a {
 .iptv-group-card--active .iptv-group-card__chevron {
   color: #a9c5ff;
 }
+
+/* ==========================================================================
+   SETTINGS / CONFIGURATION VIEW
+   ========================================================================== */
+.settings-view {
+  flex: 1;
+  overflow-y: auto;
+  padding: 20px 24px;
+}
+
+.settings-view__inner {
+  max-width: 920px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.settings-view__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.settings-view__header h1 {
+  font-size: 1.3rem;
+  margin-top: 2px;
+}
+
+.settings-view__header p {
+  color: var(--text-secondary);
+  font-size: 0.84rem;
+  margin-top: 4px;
+}
+
+.settings-card {
+  background-color: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settings-card__header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.settings-card__icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--tesla-blue);
+  flex-shrink: 0;
+}
+
+.settings-card__icon--amber {
+  color: var(--tesla-amber);
+}
+
+.settings-card__header h2 {
+  font-size: 1.02rem;
+}
+
+.settings-card__header span {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.settings-lang-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.settings-lang-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  text-align: left;
+  min-height: 64px;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.settings-lang-option:hover {
+  background-color: var(--bg-card-hover);
+  border-color: var(--border-strong);
+}
+
+.settings-lang-option--active {
+  background-color: rgba(62, 106, 225, 0.18);
+  border-color: var(--tesla-blue);
+  box-shadow: 0 0 0 1px rgba(62, 106, 225, 0.35);
+}
+
+.settings-lang-option__meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.settings-lang-option__name {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.settings-lang-option__sub {
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+}
+
+.settings-lang-badge {
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 99px;
+  background-color: rgba(255, 255, 255, 0.08);
+  color: var(--text-secondary);
+}
+
+.settings-lang-option__check {
+  width: 26px;
+  height: 26px;
+  border-radius: 99px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background-color: var(--bg-obsidian);
+  border: 1px solid var(--border-subtle);
+  color: transparent;
+}
+
+.settings-lang-option--active .settings-lang-option__check {
+  background-color: var(--tesla-blue);
+  border-color: var(--tesla-blue);
+  color: #fff;
+}
+
+.settings-info-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.settings-info-box__text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 220px;
+}
+
+.settings-info-box strong {
+  color: var(--text-primary);
+}
+
+.settings-info-box code {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background-color: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+  font-size: 0.76rem;
+}
+
+.settings-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.settings-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  font-size: 0.82rem;
+  font-weight: 600;
+  min-height: 40px;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.settings-btn:hover {
+  background-color: var(--bg-card-hover);
+  border-color: var(--tesla-blue);
+}
+
+.settings-btn--primary {
+  background-color: var(--tesla-blue);
+  border-color: var(--tesla-blue);
+  color: #fff;
+}
+
+.settings-btn--primary:hover {
+  background-color: var(--tesla-blue-hover);
+}
+
 
 

@@ -1,4 +1,4 @@
-export type ModuleId = 'youtube' | 'iptv' | 'roadmap';
+export type ModuleId = 'youtube' | 'iptv' | 'roadmap' | 'settings';
 
 export type YoutubeTabId = 'home' | 'playlists' | 'library' | 'subscriptions';
 
@@ -42,6 +42,7 @@ export interface GoogleUserProfile {
   name: string;
   email?: string;
   picture: string;
+  locale?: string;
   accessToken: string;
   expiresAt: number;
 }

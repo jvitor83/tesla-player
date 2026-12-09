@@ -46,6 +46,7 @@ import {
 import { useAutoMaximizeOnPlay } from '../hooks/useAutoMaximizeOnPlay';
 import { useTeslaMediaSession } from '../hooks/useTeslaMediaSession';
 import { MediaSeekBar } from './MediaSeekBar';
+import { RichText, useI18n } from '../i18n';
 
 interface YouTubePlayerDeckProps {
   currentVideo: YouTubeVideo;
@@ -88,6 +89,7 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
   onToggleLike,
   onPlaybackProgress,
 }) => {
+  const { t } = useI18n();
   const canvasPlayerRef = useRef<CanvasPlayerHandle | null>(null);
   const compositorCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -375,30 +377,30 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
     repeatMode === 'queue'
       ? {
           className: 'transport-btn transport-btn--active',
-          ariaLabel: 'Repetição: Fila. Toque para alternar para 1 faixa',
-          title: 'Repetição: Fila (lista inteira)',
-          label: 'Fila',
+          ariaLabel: t('yt.player.repeatQueueAria'),
+          title: t('yt.player.repeatQueueTitle'),
+          label: t('yt.player.repeatQueueLabel'),
         }
       : repeatMode === 'track'
       ? {
           className: 'transport-btn transport-btn--repeat-track',
-          ariaLabel: 'Repetição: 1 faixa. Toque para desligar',
-          title: 'Repetição: 1 Faixa',
-          label: '1x',
+          ariaLabel: t('yt.player.repeatTrackAria'),
+          title: t('yt.player.repeatTrackTitle'),
+          label: t('yt.player.repeatTrackLabel'),
         }
       : {
           className: 'transport-btn',
-          ariaLabel: 'Repetição: Desligada. Toque para repetir a fila',
-          title: 'Repetição: Desligada',
+          ariaLabel: t('yt.player.repeatOffAria'),
+          title: t('yt.player.repeatOffTitle'),
           label: null,
         };
 
   const queueRepeatStatusText =
     repeatMode === 'queue'
-      ? 'Repetição da fila ativada (reinicia ao chegar no fim)'
+      ? t('yt.player.repeatQueueStatus')
       : repeatMode === 'track'
-      ? 'Repetição de 1 faixa ativada (repete o vídeo atual)'
-      : 'Repetição desligada (avança até o último item da fila)';
+      ? t('yt.player.repeatTrackStatus')
+      : t('yt.player.repeatOffStatus');
 
   return (
     <section
@@ -410,7 +412,7 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
           ? 'player-deck--queue-open'
           : ''
       }`}
-      aria-label="Reprodutor Integrado YouTube"
+      aria-label={t('yt.player.ariaLabel')}
     >
       {/* Main Video Stage: Canvas + Audio Player (NO <video> tag) */}
       <div className="player-deck__stage player-deck__stage--drive-compositor">
@@ -449,8 +451,16 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
             e.stopPropagation();
             handleToggleViewportMaximize();
           }}
-          aria-label={isViewportMaximized ? 'Reduzir vídeo' : 'Maximizar vídeo'}
-          title={isViewportMaximized ? 'Reduzir' : 'Maximizar'}
+          aria-label={
+            isViewportMaximized
+              ? t('yt.player.minimizeAria')
+              : t('yt.player.maximizeAria')
+          }
+          title={
+            isViewportMaximized
+              ? t('yt.player.minimizeTitle')
+              : t('yt.player.maximizeTitle')
+          }
         >
           {isViewportMaximized ? (
             <Minimize size={22} strokeWidth={2.2} />
@@ -468,7 +478,7 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
         bufferedStartSec={bufferedRange.start}
         bufferedEndSec={bufferedRange.end}
         isSeeking={isRangeSeeking}
-        ariaLabel="Progresso do vídeo YouTube"
+        ariaLabel={t('yt.player.seekAria')}
         onSeek={handleSeekTo}
       />
 
@@ -505,8 +515,8 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
             type="button"
             className="transport-btn"
             onClick={onPrevVideo}
-            aria-label="Vídeo anterior da playlist"
-            title="Vídeo Anterior"
+            aria-label={t('yt.player.prevAria')}
+            title={t('yt.player.prevTitle')}
           >
             <SkipBack size={16} />
           </button>
@@ -516,8 +526,8 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
             type="button"
             className="transport-btn"
             onClick={() => handleSeekOffset(-15)}
-            aria-label="Retroceder 15 segundos"
-            title="-15 segundos"
+            aria-label={t('yt.player.rewindAria')}
+            title={t('yt.player.rewindTitle')}
           >
             <RotateCcw size={15} />
             <span className="transport-btn__sub">-15s</span>
@@ -528,8 +538,12 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
             type="button"
             className="transport-btn transport-btn--primary"
             onClick={handleTogglePlay}
-            aria-label={isPlaying ? 'Pausar vídeo' : 'Reproduzir vídeo'}
-            title={isPlaying ? 'Pausar' : 'Reproduzir'}
+            aria-label={
+              isPlaying ? t('yt.player.pauseAria') : t('yt.player.playAria')
+            }
+            title={
+              isPlaying ? t('yt.player.pauseTitle') : t('yt.player.playTitle')
+            }
           >
             {isPlaying ? <Pause size={18} /> : <Play size={18} />}
           </button>
@@ -539,8 +553,8 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
             type="button"
             className="transport-btn"
             onClick={() => handleSeekOffset(15)}
-            aria-label="Avançar 15 segundos"
-            title="+15 segundos"
+            aria-label={t('yt.player.forwardAria')}
+            title={t('yt.player.forwardTitle')}
           >
             <RotateCw size={15} />
             <span className="transport-btn__sub">+15s</span>
@@ -551,8 +565,8 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
             type="button"
             className="transport-btn"
             onClick={onNextVideo}
-            aria-label="Próximo vídeo da playlist"
-            title="Próximo Vídeo"
+            aria-label={t('yt.player.nextAria')}
+            title={t('yt.player.nextTitle')}
           >
             <SkipForward size={16} />
           </button>
@@ -564,8 +578,12 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
             type="button"
             className={`transport-btn ${isMuted ? 'transport-btn--alert' : ''}`}
             onClick={handleToggleMute}
-            aria-label={isMuted ? 'Ativar som' : 'Silenciar'}
-            title={isMuted ? 'Ativar Som' : 'Silenciar'}
+            aria-label={
+              isMuted ? t('yt.player.unmuteAria') : t('yt.player.muteAria')
+            }
+            title={
+              isMuted ? t('yt.player.unmuteTitle') : t('yt.player.muteTitle')
+            }
           >
             {isMuted ? <VolumeX size={16} /> : <Volume2 size={16} />}
           </button>
@@ -575,8 +593,8 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
             type="button"
             className={`transport-btn ${isLiked ? 'transport-btn--liked' : ''}`}
             onClick={() => onToggleLike(currentVideo)}
-            aria-label="Salvar nos vídeos com Gostei"
-            title="Marcar com Gostei na Biblioteca"
+            aria-label={t('yt.player.likeAria')}
+            title={t('yt.player.likeTitle')}
           >
             <Heart size={16} fill={isLiked ? 'currentColor' : 'none'} />
           </button>
@@ -609,8 +627,8 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
               showQueueDrawer ? 'transport-btn--active' : ''
             }`}
             onClick={() => setShowQueueDrawer((v) => !v)}
-            aria-label="Exibir fila de reprodução"
-            title="Fila da Playlist"
+            aria-label={t('yt.player.queueAria')}
+            title={t('yt.player.queueTitle')}
           >
             <ListMusic size={16} />
             <span className="transport-btn__badge">{queue.length}</span>
@@ -622,7 +640,7 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
             target="_blank"
             rel="noreferrer"
             className="transport-btn"
-            title="Abrir vídeo no YouTube em nova aba"
+            title={t('yt.player.openExternalTitle')}
           >
             <ExternalLink size={15} />
           </a>
@@ -634,10 +652,14 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
               cfWorkerActive ? 'touch-pill-btn--mode-local' : ''
             }`}
             onClick={() => setShowCfModal(true)}
-            title="Configurar Stream Worker Gateway (URL e Token de Acesso)"
+            title={t('yt.player.workerTitle')}
           >
             <Cloud size={14} />
-            <span>{cfWorkerActive ? 'Worker Ativo' : 'Stream Worker'}</span>
+            <span>
+              {cfWorkerActive
+                ? t('yt.player.workerActive')
+                : t('yt.player.workerInactive')}
+            </span>
           </button>
         </div>
       </div>
@@ -648,7 +670,9 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
           <div className="player-deck__queue-header">
             <div>
               <strong>
-                Fila de Reprodução: {activePlaylistTitle || 'Seleção Atual'}
+                {t('yt.player.queueHeading', {
+                  title: activePlaylistTitle || t('yt.player.currentSelection'),
+                })}
               </strong>
               <span>{queueRepeatStatusText}</span>
             </div>
@@ -658,7 +682,7 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
               className="touch-pill-btn"
               onClick={() => setShowQueueDrawer(false)}
             >
-              Fechar Fila
+              {t('yt.player.closeQueue')}
             </button>
           </div>
           <div className="player-deck__queue-list">
@@ -707,30 +731,30 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
             <div className="cf-modal-header">
               <div className="cf-modal-title">
                 <Cloud size={20} className="cf-modal-icon" />
-                <h3>Stream Worker Gateway</h3>
+                <h3>{t('yt.workerModal.title')}</h3>
               </div>
               <button
                 type="button"
                 className="cf-modal-close-btn"
                 onClick={() => setShowCfModal(false)}
+                aria-label={t('app.close')}
               >
                 ✕
               </button>
             </div>
 
             <p className="cf-modal-desc">
-              Configure a URL e o token de acesso do seu Worker Python (ex.:
-              Asuswrt-Merlin / Tailscale). Você também pode configurar tudo com
-              1 clique abrindo{' '}
-              <code>#worker=URL&amp;token=SEU_TOKEN</code> no navegador do Tesla.
+              <RichText text={t('yt.workerModal.desc')} />
             </p>
 
             <div className="cf-modal-form-group">
-              <label htmlFor="cf-worker-url-input">URL do Worker:</label>
+              <label htmlFor="cf-worker-url-input">
+                {t('yt.workerModal.urlLabel')}
+              </label>
               <input
                 id="cf-worker-url-input"
                 type="url"
-                placeholder="https://seu-roteador.ts.net"
+                placeholder={t('yt.workerModal.urlPlaceholder')}
                 value={cfWorkerUrlInput}
                 onChange={(e) => setCfWorkerUrlInput(e.target.value)}
                 className="cf-modal-input"
@@ -743,20 +767,19 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
                   size={12}
                   style={{ verticalAlign: 'middle', marginRight: 5 }}
                 />
-                Token de Acesso (Bearer Auth):
+                {t('yt.workerModal.tokenLabel')}
               </label>
               <input
                 id="cf-worker-token-input"
                 type="password"
-                placeholder="Conteúdo de /opt/etc/tesla-worker/.token"
+                placeholder={t('yt.workerModal.tokenPlaceholder')}
                 value={cfWorkerTokenInput}
                 onChange={(e) => setCfWorkerTokenInput(e.target.value)}
                 className="cf-modal-input"
                 autoComplete="off"
               />
               <span className="cf-modal-hint">
-                Consulte <code>worker/README.md</code> para gerar o token no
-                Asuswrt-Merlin e usar o link mágico <code>#worker=...&amp;token=...</code>.
+                <RichText text={t('yt.workerModal.hint')} />
               </span>
             </div>
 
@@ -776,11 +799,13 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
                       window.setTimeout(() => setCopiedMagicLink(false), 2500);
                     }
                   }}
-                  title="Copia um link com #worker=...&token=... que configura o Tesla automaticamente sem digitar"
+                  title={t('yt.workerModal.copyMagicLinkTitle')}
                 >
                   {copiedMagicLink ? <Check size={13} /> : <Copy size={13} />}
                   <span>
-                    {copiedMagicLink ? 'Link Copiado!' : 'Copiar Link (#)'}
+                    {copiedMagicLink
+                      ? t('yt.workerModal.linkCopied')
+                      : t('yt.workerModal.copyLink')}
                   </span>
                 </button>
               )}
@@ -798,7 +823,7 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
                   forceVideoDecoderResync();
                 }}
               >
-                Remover
+                {t('app.remove')}
               </button>
 
               <button
@@ -816,7 +841,7 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
                   forceVideoDecoderResync();
                 }}
               >
-                Salvar &amp; Conectar
+                {t('yt.workerModal.saveAndConnect')}
               </button>
             </div>
           </div>

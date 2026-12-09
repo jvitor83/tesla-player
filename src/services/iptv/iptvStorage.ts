@@ -3,6 +3,7 @@ import type {
   IptvContentType,
   IptvStoredPlaylist,
 } from '../../types/tesla';
+import { t } from '../../i18n';
 
 const DB_NAME = 'tesla_play_iptv_db_v1';
 const DB_VERSION = 1;
@@ -169,7 +170,10 @@ export function loadLastIptvChannel(): IptvChannel | null {
         id: parsed.id,
         name: parsed.name,
         url: parsed.url,
-        group: typeof parsed.group === 'string' && parsed.group ? parsed.group : 'Geral',
+        group:
+          typeof parsed.group === 'string' && parsed.group
+            ? parsed.group
+            : t('iptv.defaultGroupGeneral'),
         logo: typeof parsed.logo === 'string' ? parsed.logo : undefined,
         tvgId: typeof parsed.tvgId === 'string' ? parsed.tvgId : undefined,
         tvgName: typeof parsed.tvgName === 'string' ? parsed.tvgName : undefined,

@@ -19,6 +19,7 @@ import {
   activateWebAudioKeepAlive,
   suspendWebAudioKeepAlive,
 } from '../utils/driveVideoGuard';
+import { t, useI18n } from '../i18n';
 
 const AV_SYNC_WATCHDOG_MS = 3_000;
 const AV_MAX_DRIFT_SEC = 0.35;
@@ -184,8 +185,9 @@ export const LocalModeCanvasPlayer = forwardRef<
     const retryCountRef = useRef<number>(0);
     const fetchAbortControllerRef = useRef<AbortController | null>(null);
 
-    const [statusText, setStatusText] = useState<string>(
-      'Inicializando MP4Box.js + TinyH264 WASM Web Worker...'
+    const { t: tr } = useI18n();
+    const [statusText, setStatusText] = useState<string>(() =>
+      t('localPlayer.init')
     );
     const [streamError, setStreamError] = useState<string | null>(null);
     const [isBufferingStream, setIsBufferingStream] = useState<boolean>(false);
@@ -1095,9 +1097,10 @@ export const LocalModeCanvasPlayer = forwardRef<
 
           const isWebGL = webglRendererRef.current?.isWebGLActive() ?? true;
           setStatusText(
-            `Streaming YouTube (${videoId}) • MP4Box.js + WASM Worker -> ${
-              isWebGL ? 'WebGL' : '2D'
-            } <canvas> @ 30fps + <audio>`
+            t('localPlayer.streaming', {
+              videoId,
+              renderer: isWebGL ? 'WebGL' : '2D',
+            })
           );
 
           if (audioRef.current) {
@@ -1181,9 +1184,9 @@ export const LocalModeCanvasPlayer = forwardRef<
             emitTimeUpdate(displayCur, knownDuration);
             if (pendingInitialSeekRef.current !== null) {
               setStatusText(
-                `Retomando reprodução em ${formatResumeTime(
-                  pendingInitialSeekRef.current
-                )}...`
+                t('localPlayer.resumingAt', {
+                  time: formatResumeTime(pendingInitialSeekRef.current),
+                })
               );
             }
           }
@@ -1421,7 +1424,9 @@ export const LocalModeCanvasPlayer = forwardRef<
             }
             pendingInitialSeekRef.current = null;
             setStatusText(
-              `Retomando reprodução em ${formatResumeTime(targetResume)}...`
+              t('localPlayer.resumingAt', {
+                time: formatResumeTime(targetResume),
+              })
             );
             if (triggerHttpRangeSeek(targetResume)) {
               setIsBufferingStream(false);
@@ -1464,9 +1469,10 @@ export const LocalModeCanvasPlayer = forwardRef<
 
           const isWebGL = webglRendererRef.current?.isWebGLActive() ?? true;
           setStatusText(
-            `Streaming YouTube (${videoId}) • MP4Box.js + WASM Worker -> ${
-              isWebGL ? 'WebGL' : '2D'
-            } <canvas> @ 30fps + <audio>`
+            t('localPlayer.streaming', {
+              videoId,
+              renderer: isWebGL ? 'WebGL' : '2D',
+            })
           );
 
           if (audioRef.current) {
@@ -1572,7 +1578,9 @@ export const LocalModeCanvasPlayer = forwardRef<
         }
         const attemptPrefix =
           retryCountRef.current > 0
-            ? `Tentativa ${retryCountRef.current + 1}: `
+            ? t('localPlayer.attemptPrefix', {
+                attempt: retryCountRef.current + 1,
+              })
             : '';
 
         resetActivePlayback();
@@ -1599,9 +1607,10 @@ export const LocalModeCanvasPlayer = forwardRef<
           setStreamError(errorMessage);
           setStatusText(
             statusMessage ||
-              `${errorMessage} Tentando novamente em 1s... (tentativa ${
-                nextRetry + 1
-              })`
+              t('localPlayer.retryingIn1s', {
+                message: errorMessage,
+                attempt: nextRetry + 1,
+              })
           );
           clearRetryTimer();
           retryTimerRef.current = window.setTimeout(() => {
@@ -1621,7 +1630,10 @@ export const LocalModeCanvasPlayer = forwardRef<
           // 1. If Stream Worker Gateway is configured, resolve dynamic stream for ANY videoId immediately!
           if (cfWorkerUrl) {
             setStatusText(
-              `${attemptPrefix}Conectando stream YouTube (${videoId}) via Stream Worker Gateway...`
+              t('localPlayer.connectingWorker', {
+                prefix: attemptPrefix,
+                videoId,
+              })
             );
             const resolved = await resolveCorsStreamsForVideo(
               videoId,
@@ -1637,9 +1649,7 @@ export const LocalModeCanvasPlayer = forwardRef<
                 abortController.signal
               );
               if (!ok && sessionId === loadSessionIdRef.current) {
-                scheduleLoadRetry(
-                  `Não foi possível extrair átomos H.264 do stream (${videoId}) via Stream Worker.`
-                );
+                scheduleLoadRetry(t('localPlayer.workerNoH264', { videoId }));
               }
               return;
             }
@@ -1648,9 +1658,12 @@ export const LocalModeCanvasPlayer = forwardRef<
               const specific = describeStreamResolutionError(resolved);
               scheduleLoadRetry(
                 specific ||
-                  `O Stream Worker não conseguiu resolver "${videoTitleRef.current}" (${videoId}).`,
+                  t('localPlayer.workerResolveFailed', {
+                    title: videoTitleRef.current,
+                    videoId,
+                  }),
                 specific
-                  ? `Stream indisponível para (${videoId}). Tentando novamente em 1s...`
+                  ? t('localPlayer.streamUnavailableRetry', { videoId })
                   : undefined
               );
               return;
@@ -1660,10 +1673,11 @@ export const LocalModeCanvasPlayer = forwardRef<
           // 2. Check if videoId is one of the 8 pre-packaged catalog streams
           if (catalogEntry) {
             setStatusText(
-              `${attemptPrefix}Conectando stream YouTube "${videoTitleRef.current.slice(
-                0,
-                38
-              )}" (${videoId})...`
+              t('localPlayer.connectingDirect', {
+                prefix: attemptPrefix,
+                title: videoTitleRef.current.slice(0, 38),
+                videoId,
+              })
             );
             const ok = await streamAndDemuxMp4Url(
               catalogEntry.mp4Url,
@@ -1673,7 +1687,10 @@ export const LocalModeCanvasPlayer = forwardRef<
             );
             if (!ok && sessionId === loadSessionIdRef.current) {
               scheduleLoadRetry(
-                `Não foi possível carregar o stream de "${videoTitleRef.current}" (${videoId}).`
+                t('localPlayer.loadFailed', {
+                  title: videoTitleRef.current,
+                  videoId,
+                })
               );
             }
             return;
@@ -1682,10 +1699,11 @@ export const LocalModeCanvasPlayer = forwardRef<
           // 3. User selected a video from their logged-in playlist, liked videos, subscriptions, or search:
           // NEVER play a default catalog video! Resolve the exact YouTube videoId via CORS instances.
           setStatusText(
-            `${attemptPrefix}Resolvendo stream YouTube "${videoTitleRef.current.slice(
-              0,
-              36
-            )}" (${videoId}) via Piped / Invidious CORS...`
+            t('localPlayer.resolvingPublic', {
+              prefix: attemptPrefix,
+              title: videoTitleRef.current.slice(0, 36),
+              videoId,
+            })
           );
 
           const resolved = await resolveCorsStreamsForVideo(
@@ -1696,7 +1714,11 @@ export const LocalModeCanvasPlayer = forwardRef<
 
           if (!resolved.isFallback && resolved.mp4Url) {
             setStatusText(
-              `${attemptPrefix}Conectando MP4Box.js + WASM ao stream YouTube (${videoId}) via ${resolved.instanceName}...`
+              t('localPlayer.connectingInstance', {
+                prefix: attemptPrefix,
+                videoId,
+                instance: resolved.instanceName,
+              })
             );
             const ok = await streamAndDemuxMp4Url(
               resolved.mp4Url,
@@ -1706,18 +1728,24 @@ export const LocalModeCanvasPlayer = forwardRef<
             );
             if (!ok && sessionId === loadSessionIdRef.current) {
               scheduleLoadRetry(
-                `O stream retornado para "${videoTitleRef.current}" (${videoId}) não contém átomos MP4 H.264 compatíveis.`,
-                `Falha ao demuxar MP4 (${videoId}). Tentando novamente em 1s...`
+                t('localPlayer.noCompatibleH264', {
+                  title: videoTitleRef.current,
+                  videoId,
+                }),
+                t('localPlayer.demuxFailedRetry', { videoId })
               );
             }
           } else {
             const specific = describeStreamResolutionError(resolved);
             scheduleLoadRetry(
               specific ||
-                `As instâncias públicas CORS (Piped / Invidious) bloquearam ou limitaram temporariamente a extração direta de "${videoTitleRef.current}" (${videoId}). Configure o Cloudflare Worker para tentar novamente.`,
+                t('localPlayer.publicBlocked', {
+                  title: videoTitleRef.current,
+                  videoId,
+                }),
               specific
-                ? `Stream indisponível para (${videoId}). Tentando novamente em 1s...`
-                : `Stream direto indisponível nas instâncias públicas para (${videoId}). Tentando novamente em 1s...`
+                ? t('localPlayer.streamUnavailableRetry', { videoId })
+                : t('localPlayer.publicUnavailableRetry', { videoId })
             );
           }
         } catch (err) {
@@ -1726,10 +1754,14 @@ export const LocalModeCanvasPlayer = forwardRef<
             !abortController.signal.aborted
           ) {
             const msg =
-              err instanceof Error ? err.message : 'Erro ao demuxar stream MP4';
+              err instanceof Error ? err.message : t('localPlayer.demuxError');
             scheduleLoadRetry(
-              `Erro ao carregar o vídeo "${videoTitleRef.current}" (${videoId}): ${msg}`,
-              `Erro no stream (${videoId}): ${msg}`
+              t('localPlayer.videoLoadError', {
+                title: videoTitleRef.current,
+                videoId,
+                msg,
+              }),
+              t('localPlayer.streamError', { videoId, msg })
             );
           }
         }
@@ -2166,7 +2198,7 @@ export const LocalModeCanvasPlayer = forwardRef<
                   color: '#9fb0c7',
                 }}
               >
-                Tentando novamente em 1s... (tentativa {retryAttempt + 1})
+                {tr('localPlayer.retryingLabel', { attempt: retryAttempt + 1 })}
               </div>
             )}
             {streamError && (
@@ -2178,7 +2210,7 @@ export const LocalModeCanvasPlayer = forwardRef<
                 }
               >
                 <RefreshCw size={12} />
-                <span>Tentar Novamente ({videoId})</span>
+                <span>{tr('localPlayer.retryBtn', { videoId })}</span>
               </button>
             )}
           </div>

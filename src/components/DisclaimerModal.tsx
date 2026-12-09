@@ -1,30 +1,38 @@
 import React, { useState } from 'react';
 import { TriangleAlert } from 'lucide-react';
+import { useI18n } from '../i18n';
 import {
-  DISCLAIMER_CHECKBOX_LABEL,
-  DISCLAIMER_PARAGRAPHS,
-  DISCLAIMER_TITLE,
+  getDisclaimerContent,
   saveDisclaimerAcceptance,
 } from '../services/disclaimerStorage';
 
 interface DisclaimerModalProps {
   onAccepted: () => void;
+  readOnly?: boolean;
 }
 
 export const DisclaimerModal: React.FC<DisclaimerModalProps> = ({
   onAccepted,
+  readOnly = false,
 }) => {
+  const { language, t } = useI18n();
   const [checked, setChecked] = useState(false);
   const [saving, setSaving] = useState(false);
 
+  const content = getDisclaimerContent(language);
+
   const handleAccept = async () => {
+    if (readOnly) {
+      onAccepted();
+      return;
+    }
     if (!checked || saving) return;
     setSaving(true);
     try {
-      await saveDisclaimerAcceptance();
+      await saveDisclaimerAcceptance(language);
     } catch (err) {
       // Storage may be unavailable (private mode / quota); still let the user in for this session.
-      console.warn('Não foi possível salvar o aceite do aviso legal:', err);
+      console.warn('Could not save disclaimer acceptance:', err);
     }
     onAccepted();
   };
@@ -39,33 +47,35 @@ export const DisclaimerModal: React.FC<DisclaimerModalProps> = ({
       <div className="disclaimer-modal">
         <div className="disclaimer-modal__header">
           <TriangleAlert size={30} />
-          <h2 id="disclaimer-title">{DISCLAIMER_TITLE}</h2>
+          <h2 id="disclaimer-title">{content.title}</h2>
         </div>
 
         <div className="disclaimer-modal__body">
-          {DISCLAIMER_PARAGRAPHS.map((p) => (
-            <p key={p}>{p}</p>
+          {content.paragraphs.map((p, idx) => (
+            <p key={idx}>{p}</p>
           ))}
         </div>
 
-        <label className="disclaimer-modal__check" htmlFor="disclaimer-accept">
-          <input
-            id="disclaimer-accept"
-            type="checkbox"
-            checked={checked}
-            onChange={(e) => setChecked(e.target.checked)}
-          />
-          <span>{DISCLAIMER_CHECKBOX_LABEL}</span>
-        </label>
+        {!readOnly && (
+          <label className="disclaimer-modal__check" htmlFor="disclaimer-accept">
+            <input
+              id="disclaimer-accept"
+              type="checkbox"
+              checked={checked}
+              onChange={(e) => setChecked(e.target.checked)}
+            />
+            <span>{content.checkboxLabel}</span>
+          </label>
+        )}
 
         <button
           id="disclaimer-accept-btn"
           type="button"
           className="disclaimer-modal__btn"
-          disabled={!checked || saving}
+          disabled={!readOnly && (!checked || saving)}
           onClick={handleAccept}
         >
-          Aceitar e continuar
+          {readOnly ? t('disclaimer.viewCloseBtn') : t('disclaimer.acceptBtn')}
         </button>
       </div>
     </div>

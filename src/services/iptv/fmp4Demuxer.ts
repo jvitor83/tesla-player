@@ -4,6 +4,7 @@ import type {
   DemuxedAudioFrame,
   DemuxedVideoFrame,
 } from './mpegTsDemuxer';
+import { t } from '../../i18n';
 
 export interface Fmp4DemuxerCallbacks {
   onVideoFrame: (frame: DemuxedVideoFrame) => void;
@@ -360,12 +361,12 @@ export class Fmp4StreamDemuxer {
         ) {
           this.callbacks.onUnsupportedAudio?.(
             'ac3',
-            'Áudio Dolby AC-3/E-AC-3 não é decodificado nativamente pelo navegador.'
+            t('iptv.audio.ac3Unsupported')
           );
         } else if (lowerCodec.startsWith('dts')) {
           this.callbacks.onUnsupportedAudio?.(
             'unknown',
-            'Áudio DTS não é decodificado nativamente pelo navegador.'
+            t('iptv.audio.dtsUnsupported')
           );
         } else {
           this.audioTrackId = aTrack.id;

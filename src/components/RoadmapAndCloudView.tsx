@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import type { CloudConfig, GoogleUserProfile } from '../types/tesla';
 import { YOUTUBE_READONLY_SCOPE } from '../services/youtubeApi';
+import { RichText, useI18n } from '../i18n';
 import step01ProjectSvg from '../assets/google-cloud/step-01-project.svg?raw';
 import step02EnableApiSvg from '../assets/google-cloud/step-02-enable-api.svg?raw';
 import step03AuthPlatformSvg from '../assets/google-cloud/step-03-auth-platform.svg?raw';
@@ -66,7 +67,7 @@ interface CloudGuideStep {
   imageCaption: string;
   instructions: Array<{
     pin: string;
-    text: React.ReactNode;
+    text: string;
   }>;
   copyField?: {
     key: string;
@@ -76,7 +77,7 @@ interface CloudGuideStep {
   callout?: {
     variant: 'info' | 'warning';
     title: string;
-    body: React.ReactNode;
+    body: string;
   };
 }
 
@@ -89,11 +90,12 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
   onLogoutGoogle,
   onReturnToYoutube,
 }) => {
+  const { t } = useI18n();
   const [clientId, setClientId] = useState(cloudConfig.googleClientId);
   const [apiKey, setApiKey] = useState(cloudConfig.youtubeApiKey);
   const [savedBanner, setSavedBanner] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [zoomedStep, setZoomedStep] = useState<CloudGuideStep | null>(null);
+  const [zoomedStepId, setZoomedStepId] = useState<string | null>(null);
 
   const currentOrigin =
     typeof window !== 'undefined'
@@ -106,15 +108,15 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
     currentOrigin.startsWith('http://127.0.0.1');
 
   useEffect(() => {
-    if (!zoomedStep) return;
+    if (!zoomedStepId) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setZoomedStep(null);
+        setZoomedStepId(null);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [zoomedStep]);
+  }, [zoomedStepId]);
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
@@ -123,17 +125,17 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
       youtubeApiKey: apiKey.trim(),
     });
     setSavedBanner(true);
-    setTimeout(() => setSavedBanner(false), 3000);
+    setTimeout(() => setSavedBanner(false), 4000);
   };
 
   const handleCopyText = (key: string, value: string) => {
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(value).catch(() => undefined);
-      setCopiedKey(key);
-      setTimeout(() => {
-        setCopiedKey((prev) => (prev === key ? null : prev));
-      }, 2500);
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(value).catch(() => {});
     }
+    setCopiedKey(key);
+    setTimeout(() => {
+      setCopiedKey((prev) => (prev === key ? null : prev));
+    }, 2200);
   };
 
   const scrollToStep = (stepId: string) => {
@@ -145,369 +147,152 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
 
   const guideSteps: CloudGuideStep[] = [
     {
-      id: 'gcloud-step-01',
+      id: 'gcloud-step-1',
       number: '01',
-      shortLabel: 'Projeto',
-      title: 'Criar (ou selecionar) um projeto no Google Cloud',
-      menuPath: 'Topo do Console → Selecionar um projeto → Novo projeto',
+      shortLabel: t('cloud.step01.short'),
+      title: t('cloud.step01.title'),
+      menuPath: t('cloud.step01.menuPath'),
       consoleUrl: 'https://console.cloud.google.com/projectcreate',
-      consoleLabel: 'Abrir Novo Projeto',
+      consoleLabel: t('cloud.step01.consoleLabel'),
       imageSrc: STEP_IMAGES.step01,
-      imageAlt:
-        'Tela do Google Cloud Console mostrando o seletor de projeto no topo e o formulário Novo projeto',
-      imageCaption:
-        'Tela "Novo projeto" no Google Cloud Console (não exige cartão de crédito)',
+      imageAlt: t('cloud.step01.imgAlt'),
+      imageCaption: t('cloud.step01.imgCaption'),
       instructions: [
-        {
-          pin: '1',
-          text: (
-            <>
-              Acesse o Google Cloud Console com sua conta Google e clique em{' '}
-              <strong>Selecionar um projeto</strong> na barra superior (ou abra
-              direto pelo botão <em>Abrir Novo Projeto</em>).
-            </>
-          ),
-        },
-        {
-          pin: '2',
-          text: (
-            <>
-              Em <strong>Nome do projeto</strong>, digite um nome fácil de
-              identificar — por exemplo, <code>Tesla Play Center</code>. Em{' '}
-              <em>Local</em>, deixe <strong>Sem organização</strong>.
-            </>
-          ),
-        },
-        {
-          pin: '3',
-          text: (
-            <>
-              Clique no botão azul <strong>CRIAR</strong>. Assim que concluir,
-              confira se o projeto <code>Tesla Play Center</code> ficou
-              selecionado no topo da tela.
-            </>
-          ),
-        },
+        { pin: '1', text: t('cloud.step01.i1') },
+        { pin: '2', text: t('cloud.step01.i2') },
+        { pin: '3', text: t('cloud.step01.i3') },
       ],
     },
     {
-      id: 'gcloud-step-02',
+      id: 'gcloud-step-2',
       number: '02',
-      shortLabel: 'Ativar API',
-      title: 'Ativar a YouTube Data API v3',
-      menuPath: 'Menu ☰ → APIs e serviços → Biblioteca → YouTube Data API v3',
+      shortLabel: t('cloud.step02.short'),
+      title: t('cloud.step02.title'),
+      menuPath: t('cloud.step02.menuPath'),
       consoleUrl:
         'https://console.cloud.google.com/apis/library/youtube.googleapis.com',
-      consoleLabel: 'Abrir YouTube Data API v3',
+      consoleLabel: t('cloud.step02.consoleLabel'),
       imageSrc: STEP_IMAGES.step02,
-      imageAlt:
-        'Tela da Biblioteca de APIs do Google Cloud mostrando a página da YouTube Data API v3 e o botão Ativar',
-      imageCaption:
-        'Tela "APIs e serviços → Biblioteca → YouTube Data API v3"',
+      imageAlt: t('cloud.step02.imgAlt'),
+      imageCaption: t('cloud.step02.imgCaption'),
       instructions: [
-        {
-          pin: '1',
-          text: (
-            <>
-              No menu lateral esquerdo, acesse{' '}
-              <strong>APIs e serviços → Biblioteca</strong>.
-            </>
-          ),
-        },
-        {
-          pin: '2',
-          text: (
-            <>
-              Na caixa de pesquisa, digite <code>YouTube Data API v3</code> e
-              clique no resultado oficial do Google (ícone vermelho do YouTube).
-            </>
-          ),
-        },
-        {
-          pin: '3',
-          text: (
-            <>
-              Clique no botão azul <strong>ATIVAR</strong> e aguarde alguns
-              segundos até a página mudar para <em>Gerenciar</em>.
-            </>
-          ),
-        },
+        { pin: '1', text: t('cloud.step02.i1') },
+        { pin: '2', text: t('cloud.step02.i2') },
+        { pin: '3', text: t('cloud.step02.i3') },
       ],
       callout: {
         variant: 'info',
-        title: 'Uso gratuito',
-        body: (
-          <>
-            A YouTube Data API v3 possui cota gratuita de{' '}
-            <strong>10.000 unidades/dia</strong>, mais do que suficiente para
-            uso diário no veículo sem nenhum custo.
-          </>
-        ),
+        title: t('cloud.step02.calloutTitle'),
+        body: t('cloud.step02.calloutBody'),
       },
     },
     {
-      id: 'gcloud-step-03',
+      id: 'gcloud-step-3',
       number: '03',
-      shortLabel: 'Tela OAuth',
-      title: 'Configurar a Plataforma de Autenticação (Tela de Permissão OAuth)',
-      menuPath:
-        'Menu ☰ → Plataforma de autenticação do Google → Visão geral → Começar',
+      shortLabel: t('cloud.step03.short'),
+      title: t('cloud.step03.title'),
+      menuPath: t('cloud.step03.menuPath'),
       consoleUrl: 'https://console.cloud.google.com/auth/overview',
-      consoleLabel: 'Abrir Plataforma de Auth',
+      consoleLabel: t('cloud.step03.consoleLabel'),
       imageSrc: STEP_IMAGES.step03,
-      imageAlt:
-        'Tela Plataforma de autenticação do Google mostrando as 4 etapas iniciais com Público-alvo Externo selecionado',
-      imageCaption:
-        'Assistente inicial em "Plataforma de autenticação do Google" (antiga Tela de permissão OAuth)',
+      imageAlt: t('cloud.step03.imgAlt'),
+      imageCaption: t('cloud.step03.imgCaption'),
       instructions: [
-        {
-          pin: '1',
-          text: (
-            <>
-              No menu lateral, abra{' '}
-              <strong>Plataforma de autenticação do Google</strong> (ou{' '}
-              <em>APIs e serviços → Tela de permissão OAuth</em>, que
-              redireciona para o mesmo lugar) e clique em <strong>Começar</strong>.
-            </>
-          ),
-        },
-        {
-          pin: '2',
-          text: (
-            <>
-              Em <strong>Informações do app</strong>, preencha o nome (ex.:{' '}
-              <code>Tesla Play Center</code>) e escolha seu e-mail de suporte.
-              Na etapa <strong>Público-alvo</strong>, selecione{' '}
-              <strong>Externo (External)</strong> — obrigatório para contas
-              pessoais <code>@gmail.com</code>.
-            </>
-          ),
-        },
-        {
-          pin: '3',
-          text: (
-            <>
-              Informe seu e-mail em <strong>Informações de contato</strong>,
-              marque a caixa de concordância com a política do Google e clique
-              em <strong>CRIAR</strong>.
-            </>
-          ),
-        },
+        { pin: '1', text: t('cloud.step03.i1') },
+        { pin: '2', text: t('cloud.step03.i2') },
+        { pin: '3', text: t('cloud.step03.i3') },
       ],
     },
     {
-      id: 'gcloud-step-04',
+      id: 'gcloud-step-4',
       number: '04',
-      shortLabel: 'Escopos e Testes',
-      title: 'Adicionar Escopo de Leitura e Usuários de Teste',
-      menuPath:
-        'Plataforma de autenticação → Acesso a dados  &  Público-alvo',
+      shortLabel: t('cloud.step04.short'),
+      title: t('cloud.step04.title'),
+      menuPath: t('cloud.step04.menuPath'),
       consoleUrl: 'https://console.cloud.google.com/auth/scopes',
-      consoleLabel: 'Abrir Acesso a Dados',
+      consoleLabel: t('cloud.step04.consoleLabel'),
       secondaryLink: {
         url: 'https://console.cloud.google.com/auth/audience',
-        label: 'Abrir Público-alvo',
+        label: t('cloud.step04.secondaryLabel'),
       },
       imageSrc: STEP_IMAGES.step04,
-      imageAlt:
-        'Telas Acesso a dados (escopo youtube.readonly) e Público-alvo (Usuários de teste) na Plataforma de autenticação do Google',
-      imageCaption:
-        'Esquerda: escopo youtube.readonly em "Acesso a dados" • Direita: e-mails liberados em "Público-alvo"',
+      imageAlt: t('cloud.step04.imgAlt'),
+      imageCaption: t('cloud.step04.imgCaption'),
       instructions: [
         {
           pin: '1',
-          text: (
-            <>
-              Em <strong>Acesso a dados (Data Access)</strong>, clique em{' '}
-              <strong>Adicionar ou remover escopos</strong>. Pesquise ou cole
-              manualmente o escopo <code>{youtubeReadonlyScope}</code> e marque
-              também <code>userinfo.profile</code> e <code>userinfo.email</code>.
-            </>
-          ),
+          text: t('cloud.step04.i1', { scope: youtubeReadonlyScope }),
         },
-        {
-          pin: '2',
-          text: (
-            <>
-              Clique em <strong>Atualizar</strong> no painel lateral e depois no
-              botão azul <strong>SALVAR</strong> no rodapé da tela.
-            </>
-          ),
-        },
-        {
-          pin: '3',
-          text: (
-            <>
-              Agora abra <strong>Público-alvo (Audience)</strong> no menu
-              esquerdo, role até <strong>Usuários de teste (Test users)</strong>,
-              clique em <strong>+ ADICIONAR USUÁRIOS</strong>, informe o(s)
-              e-mail(s) Gmail que você usará no carro e salve.
-            </>
-          ),
-        },
+        { pin: '2', text: t('cloud.step04.i2') },
+        { pin: '3', text: t('cloud.step04.i3') },
       ],
       copyField: {
         key: 'scope',
-        label: 'Escopo necessário da YouTube Data API v3:',
+        label: t('cloud.step04.copyLabel'),
         value: youtubeReadonlyScope,
       },
       callout: {
         variant: 'warning',
-        title: 'Importante — evita o erro "403: access_denied"',
-        body: (
-          <>
-            Enquanto o aplicativo permanecer com status{' '}
-            <strong>Em teste (Testing)</strong> — o ideal para uso pessoal, pois
-            dispensa verificação formal do Google — <strong>apenas</strong> as
-            contas cadastradas em <em>Usuários de teste</em> conseguem fazer
-            login. Adicione todas as contas Google que desejar alternar no
-            Tesla.
-          </>
-        ),
+        title: t('cloud.step04.calloutTitle'),
+        body: t('cloud.step04.calloutBody'),
       },
     },
     {
-      id: 'gcloud-step-05',
+      id: 'gcloud-step-5',
       number: '05',
-      shortLabel: 'Cliente Web',
-      title: 'Criar o ID do Cliente OAuth 2.0 (Aplicativo da Web)',
-      menuPath:
-        'Plataforma de autenticação → Clientes → + Criar cliente',
+      shortLabel: t('cloud.step05.short'),
+      title: t('cloud.step05.title'),
+      menuPath: t('cloud.step05.menuPath'),
       consoleUrl: 'https://console.cloud.google.com/auth/clients/create',
-      consoleLabel: 'Abrir Criar Cliente OAuth',
+      consoleLabel: t('cloud.step05.consoleLabel'),
       imageSrc: STEP_IMAGES.step05,
-      imageAlt:
-        'Tela Criar ID do cliente OAuth mostrando Aplicativo da Web, Origens JavaScript autorizadas e modal com o Client ID gerado',
-      imageCaption:
-        'Tela "Clientes → Criar ID do cliente OAuth" e janela com o Client ID gerado',
+      imageAlt: t('cloud.step05.imgAlt'),
+      imageCaption: t('cloud.step05.imgCaption'),
       instructions: [
-        {
-          pin: '1',
-          text: (
-            <>
-              Acesse <strong>Clientes → + Criar cliente</strong> (ou{' '}
-              <em>APIs e serviços → Credenciais → + Criar credenciais → ID do cliente OAuth</em>)
-              e em <strong>Tipo de aplicativo</strong> escolha{' '}
-              <strong>Aplicativo da Web</strong>.
-            </>
-          ),
-        },
-        {
-          pin: '2',
-          text: (
-            <>
-              Dê um nome (ex.: <code>Tesla Play Center Web</code>). Em{' '}
-              <strong>Origens JavaScript autorizadas</strong>, clique em{' '}
-              <strong>+ ADICIONAR URI</strong> e cole exatamente a origem abaixo
-              (<strong>sem barra</strong> <code>/</code> no final). Deixe{' '}
-              <em>URIs de redirecionamento autorizados</em> em branco.
-            </>
-          ),
-        },
-        {
-          pin: '3',
-          text: (
-            <>
-              Clique no botão azul <strong>CRIAR</strong>.
-            </>
-          ),
-        },
-        {
-          pin: '4',
-          text: (
-            <>
-              Na janela <strong>Cliente OAuth criado</strong>, copie o valor de{' '}
-              <strong>Seu ID do cliente</strong> (termina em{' '}
-              <code>.apps.googleusercontent.com</code>), cole no campo{' '}
-              <strong>Google OAuth 2.0 Client ID</strong> à esquerda e clique em{' '}
-              <strong>Salvar Credenciais no Veículo</strong>. (Não precisa
-              copiar a <em>Chave secreta do cliente</em>.)
-            </>
-          ),
-        },
+        { pin: '1', text: t('cloud.step05.i1') },
+        { pin: '2', text: t('cloud.step05.i2') },
+        { pin: '3', text: t('cloud.step05.i3') },
+        { pin: '4', text: t('cloud.step05.i4') },
       ],
       copyField: {
-        key: 'step5-origin',
-        label: 'Valor exato para "Origens JavaScript autorizadas":',
+        key: 'origin-step-5',
+        label: t('cloud.step05.copyLabel'),
         value: currentOrigin,
       },
       callout: {
-        variant: 'info',
-        title: 'Atenção à URL exata',
-        body: (
-          <>
-            Coloque apenas protocolo + domínio (ex.:{' '}
-            <code>{currentOrigin}</code>), sem caminho <code>/tesla-player</code>{' '}
-            e sem barra final. Caso acesse o app por outro endereço HTTPS no
-            futuro, basta adicionar outra URI nessa mesma lista.
-          </>
-        ),
+        variant: 'warning',
+        title: t('cloud.step05.calloutTitle'),
+        body: t('cloud.step05.calloutBody', { origin: currentOrigin }),
       },
     },
     {
-      id: 'gcloud-step-06',
+      id: 'gcloud-step-6',
       number: '06',
-      shortLabel: 'Chave API',
-      title: 'Criar Chave de API (Opcional) e Testar Login',
+      shortLabel: t('cloud.step06.short'),
+      title: t('cloud.step06.title'),
       optional: true,
-      menuPath: 'Menu ☰ → APIs e serviços → Credenciais → + Criar credenciais',
+      menuPath: t('cloud.step06.menuPath'),
       consoleUrl: 'https://console.cloud.google.com/apis/credentials',
-      consoleLabel: 'Abrir Credenciais',
+      consoleLabel: t('cloud.step06.consoleLabel'),
       imageSrc: STEP_IMAGES.step06,
-      imageAlt:
-        'Tela Credenciais do Google Cloud mostrando o menu + Criar credenciais, Chave de API e o modal com a chave gerada',
-      imageCaption:
-        'Tela "APIs e serviços → Credenciais → + Criar credenciais → Chave de API"',
+      imageAlt: t('cloud.step06.imgAlt'),
+      imageCaption: t('cloud.step06.imgCaption'),
       instructions: [
-        {
-          pin: '1',
-          text: (
-            <>
-              Esta etapa é <strong>opcional</strong>: serve apenas para buscar
-              vídeos públicos ou importar playlists por ID antes de estar logado
-              com sua conta Google. Se quiser ativá-la, abra{' '}
-              <strong>APIs e serviços → Credenciais</strong> e clique em{' '}
-              <strong>+ CRIAR CREDENCIAIS</strong> no topo.
-            </>
-          ),
-        },
-        {
-          pin: '2',
-          text: (
-            <>
-              No menu suspenso, selecione <strong>Chave de API</strong>.
-            </>
-          ),
-        },
-        {
-          pin: '3',
-          text: (
-            <>
-              Copie a chave gerada (começa com <code>AIzaSy...</code>) e cole no
-              campo <strong>YouTube Data API v3 Key</strong> à esquerda. Por
-              segurança, clique em <em>Editar chave de API</em> no Google Cloud
-              e restrinja-a apenas à <strong>YouTube Data API v3</strong> e ao
-              site <code>{currentOrigin}/*</code>.
-            </>
-          ),
-        },
+        { pin: '1', text: t('cloud.step06.i1') },
+        { pin: '2', text: t('cloud.step06.i2') },
+        { pin: '3', text: t('cloud.step06.i3', { origin: currentOrigin }) },
       ],
       callout: {
         variant: 'info',
-        title: 'Finalização no Tesla Play Center',
-        body: (
-          <>
-            Com o <strong>Client ID</strong> salvo no painel à esquerda, clique
-            em <strong>Autenticar com Google OAuth 2.0</strong>. Na tela do
-            Google, se aparecer aviso de "app não verificado" (normal em modo
-            teste), toque em <em>Avançado → Acessar (não seguro)</em> e confirme
-            a permissão de leitura do YouTube.
-          </>
-        ),
+        title: t('cloud.step06.calloutTitle'),
+        body: t('cloud.step06.calloutBody'),
       },
     },
   ];
 
+  const zoomedStep = zoomedStepId
+    ? guideSteps.find((s) => s.id === zoomedStepId) || null
+    : null;
   const hasClientId = Boolean(clientId.trim());
   const isAuthenticated = Boolean(userProfile);
 
@@ -515,17 +300,13 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
     <section
       id="roadmap-and-cloud-view"
       className="roadmap-view"
-      aria-label="Configuração Google Cloud OAuth 2.0"
+      aria-label={t('cloud.ariaLabel')}
     >
       <div className="roadmap-view__header">
         <div>
-          <span className="section-eyebrow">CONFIGURAÇÃO &amp; CREDENCIAIS</span>
-          <h1>Configuração Google Cloud OAuth 2.0</h1>
-          <p>
-            Configure suas credenciais da YouTube Data API v3 seguindo o passo a
-            passo ilustrado ao lado para sincronizar suas playlists, inscrições
-            e vídeos com Gostei.
-          </p>
+          <span className="section-eyebrow">{t('cloud.eyebrow')}</span>
+          <h1>{t('cloud.title')}</h1>
+          <p>{t('cloud.subtitle')}</p>
         </div>
 
         <button
@@ -534,7 +315,7 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
           className="tesla-btn tesla-btn--primary"
           onClick={onReturnToYoutube}
         >
-          <span>Ir para o Player YouTube</span>
+          <span>{t('cloud.goToYoutube')}</span>
         </button>
       </div>
 
@@ -544,10 +325,9 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
           <div className="cloud-config-card__header">
             <Cloud size={24} className="text-accent-blue" />
             <div>
-              <h2>Credenciais Google Cloud Console</h2>
+              <h2>{t('cloud.cardTitle')}</h2>
               <span>
-                Armazenadas localmente no navegador do veículo (localStorage) ou
-                via <code>.env</code>
+                <RichText text={t('cloud.cardSubtitle')} />
               </span>
             </div>
           </div>
@@ -556,47 +336,46 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
             <div className="form-group">
               <label htmlFor="input-google-client-id">
                 <KeyRound size={16} />
-                <span>Google OAuth 2.0 Client ID (Web Application)</span>
+                <span>{t('cloud.clientIdLabel')}</span>
               </label>
               <input
                 id="input-google-client-id"
                 type="text"
                 value={clientId}
                 onChange={(e) => setClientId(e.target.value)}
-                placeholder="Ex: 1234567890-abcdefg.apps.googleusercontent.com"
+                placeholder={t('cloud.clientIdPlaceholder')}
                 className="tesla-input"
               />
               <small>
-                Necessário para login Google Identity Services com escopo{' '}
-                <code>{youtubeReadonlyScope}</code>
+                <RichText
+                  text={t('cloud.clientIdHint', {
+                    scope: youtubeReadonlyScope,
+                  })}
+                />
               </small>
             </div>
 
             <div className="form-group">
               <label htmlFor="input-youtube-api-key">
                 <Shield size={16} />
-                <span>
-                  YouTube Data API v3 Key (Opcional para busca pública sem
-                  login)
-                </span>
+                <span>{t('cloud.apiKeyLabel')}</span>
               </label>
               <input
                 id="input-youtube-api-key"
                 type="password"
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
-                placeholder="Ex: AIzaSyD..."
+                placeholder={t('cloud.apiKeyPlaceholder')}
                 className="tesla-input"
               />
               <small>
-                Permite buscas diretas em <code>search.list</code> e{' '}
-                <code>playlistItems.list</code> mesmo antes do login OAuth.
+                <RichText text={t('cloud.apiKeyHint')} />
               </small>
             </div>
 
             <div className="origin-helper-box">
               <div>
-                <strong>Origem JavaScript Autorizada (OAuth 2.0):</strong>
+                <strong>{t('cloud.originLabel')}</strong>
                 <code>{currentOrigin}</code>
               </div>
               <button
@@ -611,7 +390,9 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
                   <Copy size={16} />
                 )}
                 <span>
-                  {copiedKey === 'origin' ? 'Copiado!' : 'Copiar Origem'}
+                  {copiedKey === 'origin'
+                    ? t('app.copied')
+                    : t('cloud.copyOrigin')}
                 </span>
               </button>
             </div>
@@ -623,7 +404,7 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
                 className="tesla-btn tesla-btn--primary"
               >
                 <CheckCircle2 size={20} />
-                <span>Salvar Credenciais no Veículo</span>
+                <span>{t('cloud.saveCredentials')}</span>
               </button>
 
               {userProfile ? (
@@ -634,7 +415,9 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
                   onClick={onLogoutGoogle}
                 >
                   <LogOut size={20} />
-                  <span>Desconectar ({userProfile.name})</span>
+                  <span>
+                    {t('cloud.disconnect', { name: userProfile.name })}
+                  </span>
                 </button>
               ) : (
                 <button
@@ -644,7 +427,7 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
                   onClick={onTriggerGoogleLogin}
                 >
                   <LogIn size={20} />
-                  <span>Autenticar com Google OAuth 2.0</span>
+                  <span>{t('cloud.authenticate')}</span>
                 </button>
               )}
 
@@ -659,7 +442,7 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
                 }}
               >
                 <RotateCcw size={16} />
-                <span>Limpar</span>
+                <span>{t('app.clear')}</span>
               </button>
             </div>
 
@@ -668,8 +451,7 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
                 className="config-toast config-toast--success"
                 role="status"
               >
-                Credenciais salvas com sucesso! O módulo YouTube já está pronto
-                para utilizá-las.
+                {t('cloud.savedBanner')}
               </div>
             )}
 
@@ -682,7 +464,7 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
 
           {/* Compact Live Configuration Checklist */}
           <div className="cloud-checklist">
-            <h3>Status da Configuração</h3>
+            <h3>{t('cloud.statusHeading')}</h3>
             <ul>
               <li
                 className={
@@ -697,7 +479,9 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
                   <Circle size={15} />
                 )}
                 <span>
-                  Origem compatível com OAuth (<code>{currentOrigin}</code>)
+                  <RichText
+                    text={t('cloud.statusOrigin', { origin: currentOrigin })}
+                  />
                 </span>
               </li>
               <li
@@ -714,8 +498,8 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
                 )}
                 <span>
                   {hasClientId
-                    ? 'Google OAuth 2.0 Client ID preenchido'
-                    : 'Aguardando Google OAuth 2.0 Client ID (Passo 05)'}
+                    ? t('cloud.statusClientIdSet')
+                    : t('cloud.statusClientIdMissing')}
                 </span>
               </li>
               <li
@@ -732,8 +516,8 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
                 )}
                 <span>
                   {userProfile
-                    ? `Conectado como ${userProfile.name}`
-                    : 'Aguardando autenticação da conta Google'}
+                    ? t('cloud.statusConnectedAs', { name: userProfile.name })
+                    : t('cloud.statusWaitingAuth')}
                 </span>
               </li>
             </ul>
@@ -741,22 +525,19 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
         </div>
 
         {/* Right Column: Detailed Illustrated Step-by-Step Google Cloud Console Guide */}
-        <div className="cloud-guide-card" aria-label="Passo a passo detalhado no Google Cloud Console">
+        <div className="cloud-guide-card" aria-label={t('cloud.guideAria')}>
           <div className="cloud-guide-card__header">
             <BookOpen size={22} className="text-accent-blue" />
             <div>
-              <h2>Passo a Passo Detalhado no Google Cloud Console</h2>
-              <span>
-                Siga as 6 etapas abaixo na ordem. Toque em qualquer imagem para
-                ampliar a tela de referência.
-              </span>
+              <h2>{t('cloud.guideTitle')}</h2>
+              <span>{t('cloud.guideSubtitle')}</span>
             </div>
           </div>
 
           {/* Step Quick Jump Pills */}
           <nav
             className="cloud-guide-nav"
-            aria-label="Atalhos das etapas do guia Google Cloud"
+            aria-label={t('cloud.guideShortcutsAria')}
           >
             {guideSteps.map((step) => (
               <button
@@ -792,7 +573,9 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
                               : ''
                           }`}
                         >
-                          {step.optional ? 'Opcional' : 'Obrigatório'}
+                          {step.optional
+                            ? t('app.optional')
+                            : t('app.required')}
                         </span>
                       </div>
                       <span className="cloud-guide-step__path">
@@ -830,8 +613,11 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
                   <button
                     type="button"
                     className="cloud-guide-step__image-btn"
-                    onClick={() => setZoomedStep(step)}
-                    aria-label={`Ampliar imagem da etapa ${step.number}: ${step.title}`}
+                    onClick={() => setZoomedStepId(step.id)}
+                    aria-label={t('cloud.zoomAria', {
+                      number: step.number,
+                      title: step.title,
+                    })}
                   >
                     <img
                       src={step.imageSrc}
@@ -840,7 +626,7 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
                     />
                     <span className="cloud-guide-step__zoom-pill">
                       <ZoomIn size={13} />
-                      <span>Ampliar tela</span>
+                      <span>{t('cloud.zoomPill')}</span>
                     </span>
                   </button>
                   <figcaption>{step.imageCaption}</figcaption>
@@ -856,7 +642,9 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
                       >
                         {item.pin}
                       </span>
-                      <div className="cloud-guide-step__text">{item.text}</div>
+                      <div className="cloud-guide-step__text">
+                        <RichText text={item.text} />
+                      </div>
                     </li>
                   ))}
                 </ol>
@@ -885,8 +673,8 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
                       )}
                       <span>
                         {copiedKey === step.copyField.key
-                          ? 'Copiado!'
-                          : 'Copiar'}
+                          ? t('app.copied')
+                          : t('app.copy')}
                       </span>
                     </button>
                   </div>
@@ -904,7 +692,9 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
                     )}
                     <div>
                       <strong>{step.callout.title}</strong>
-                      <p>{step.callout.body}</p>
+                      <p>
+                        <RichText text={step.callout.body} />
+                      </p>
                     </div>
                   </div>
                 )}
@@ -920,24 +710,30 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
           className="cloud-guide-lightbox"
           role="dialog"
           aria-modal="true"
-          aria-label={`Tela ampliada — Passo ${zoomedStep.number}: ${zoomedStep.title}`}
+          aria-label={t('cloud.lightboxAria', {
+            number: zoomedStep.number,
+            title: zoomedStep.title,
+          })}
           onClick={(e) => {
-            if (e.target === e.currentTarget) setZoomedStep(null);
+            if (e.target === e.currentTarget) setZoomedStepId(null);
           }}
         >
           <div className="cloud-guide-lightbox__card">
             <div className="cloud-guide-lightbox__header">
               <div>
                 <strong>
-                  Passo {zoomedStep.number}: {zoomedStep.title}
+                  {t('cloud.lightboxTitle', {
+                    number: zoomedStep.number,
+                    title: zoomedStep.title,
+                  })}
                 </strong>
                 <span>{zoomedStep.menuPath}</span>
               </div>
               <button
                 type="button"
                 className="cf-modal-close-btn"
-                onClick={() => setZoomedStep(null)}
-                aria-label="Fechar visualização ampliada"
+                onClick={() => setZoomedStepId(null)}
+                aria-label={t('cloud.lightboxCloseAria')}
               >
                 <X size={16} />
               </button>

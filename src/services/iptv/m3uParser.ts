@@ -3,6 +3,7 @@ import type {
   IptvContentType,
   IptvStreamKind,
 } from '../../types/tesla';
+import { t } from '../../i18n';
 
 export interface ParsedM3uResult {
   channels: IptvChannel[];
@@ -29,7 +30,6 @@ export interface M3uStreamProgress {
   skippedVod: number;
 }
 
-const DEFAULT_GROUP = 'Sem Categoria';
 const DEFAULT_MAX_CHANNELS = 60_000;
 const SERIES_PATH_REGEX = /\/series\//i;
 const SERIES_EPISODE_TITLE_REGEX = /\b[ST]\d{1,2}\s*E\d{1,3}\b/i;
@@ -179,19 +179,19 @@ function parseExtInfLine(line: string): {
 }
 
 function deriveChannelNameFromUrl(url: string, fallbackIndex: number): string {
+  const fallback = t('iptv.fallbackChannelName', { id: fallbackIndex });
   try {
     const parsed = new URL(url);
     const segments = parsed.pathname.split('/').filter(Boolean);
     const last = segments[segments.length - 1];
     if (last) {
       return (
-        decodeURIComponent(last).replace(/\.(m3u8|m3u|ts|mp4)$/i, '') ||
-        `Canal ${fallbackIndex}`
+        decodeURIComponent(last).replace(/\.(m3u8|m3u|ts|mp4)$/i, '') || fallback
       );
     }
-    return parsed.hostname || `Canal ${fallbackIndex}`;
+    return parsed.hostname || fallback;
   } catch {
-    return `Canal ${fallbackIndex}`;
+    return fallback;
   }
 }
 
@@ -281,7 +281,7 @@ export class StreamingM3uParser {
             id: `ch-${fnv1aHash(url)}-0`,
             name,
             url,
-            group: 'Stream Direto',
+            group: t('iptv.defaultGroupDirect'),
             streamKind: 'hls',
             contentType: 'live',
           },
@@ -409,7 +409,10 @@ export class StreamingM3uParser {
       this.pendingName ||
       attrs['tvg-name'] ||
       deriveChannelNameFromUrl(resolvedUrl, idx + 1);
-    const group = this.pendingGroup || attrs['group-title'] || DEFAULT_GROUP;
+    const group =
+      this.pendingGroup ||
+      attrs['group-title'] ||
+      t('iptv.defaultGroupUncategorized');
     const logo = attrs['tvg-logo'] || undefined;
     const streamKind = detectStreamKindFromUrl(resolvedUrl);
     const id = `ch-${fnv1aHash(`${resolvedUrl}#${idx}`)}`;

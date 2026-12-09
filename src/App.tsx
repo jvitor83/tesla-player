@@ -15,6 +15,9 @@ import {
   DEFAULT_LIKED_VIDEOS,
   DEFAULT_SUBSCRIPTIONS,
   LEGACY_VIDEO_ID_MAP,
+  getDefaultFeaturedVideos,
+  getDefaultPlaylists,
+  getDefaultSubscriptions,
 } from './data/mockYoutubeData';
 import {
   YOUTUBE_READONLY_SCOPE,
@@ -41,6 +44,8 @@ import {
 } from './components/YouTubeModulePanel';
 import { RoadmapAndCloudView } from './components/RoadmapAndCloudView';
 import { IptvModuleView } from './components/IptvModuleView';
+import { SettingsView } from './components/SettingsView';
+import { getCurrentRegionCode, t, useI18n } from './i18n';
 
 const STORAGE_KEYS = {
   CLOUD_CONFIG: 'tesla_play_cloud_config_v1',
@@ -154,7 +159,7 @@ function loadResumeStateForProfile(
       playlistTitle:
         typeof entry.playlistTitle === 'string' && entry.playlistTitle.trim()
           ? entry.playlistTitle
-          : 'Última Reprodução',
+          : t('app.lastPlayback'),
       currentTimeSec: safeTime,
       updatedAt:
         typeof entry.updatedAt === 'number' && Number.isFinite(entry.updatedAt)
@@ -193,7 +198,7 @@ function saveResumeStateForProfile(
     video: state.video,
     queue: trimmedQueue,
     queueIndex: trimmedIndex,
-    playlistTitle: state.playlistTitle || 'Última Reprodução',
+    playlistTitle: state.playlistTitle || t('app.lastPlayback'),
     currentTimeSec: Math.max(0, Math.floor(state.currentTimeSec || 0)),
     updatedAt: state.updatedAt || Date.now(),
   };
@@ -232,6 +237,12 @@ function removeResumeStateForProfile(profile: GoogleUserProfile): void {
 }
 
 export function App() {
+  const {
+    language,
+    t,
+    applyGoogleAccountLocale,
+    clearGoogleAccountLocale,
+  } = useI18n();
   const [disclaimerAccepted, setDisclaimerAccepted] = useState<boolean>(() =>
     hasAcceptedDisclaimer()
   );
@@ -247,6 +258,9 @@ export function App() {
     }
     return 'youtube';
   });
+  const lastMediaModuleRef = useRef<'youtube' | 'iptv'>(
+    activeModule === 'iptv' ? 'iptv' : 'youtube'
+  );
   const [activeYoutubeTab, setActiveYoutubeTab] = useState<YoutubeTabId>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.ACTIVE_YOUTUBE_TAB);
@@ -267,6 +281,7 @@ export function App() {
 
   useEffect(() => {
     if (activeModule === 'youtube' || activeModule === 'iptv') {
+      lastMediaModuleRef.current = activeModule;
       try {
         localStorage.setItem(STORAGE_KEYS.ACTIVE_MODULE, activeModule);
       } catch {
@@ -784,6 +799,29 @@ export function App() {
     });
   }, []);
 
+  // Keep built-in demo catalog localized when switching languages while logged out
+  useEffect(() => {
+    if (userProfile) return;
+    const localizedVideos = getDefaultFeaturedVideos(language);
+    const localizedPlaylists = getDefaultPlaylists(language);
+    const localizedSubs = getDefaultSubscriptions(language);
+    setVideos((prev) =>
+      prev.length > 0 && prev.every((v) => localizedVideos.some((d) => d.id === v.id))
+        ? localizedVideos
+        : prev
+    );
+    setPlaylists((prev) =>
+      prev.every((p) => localizedPlaylists.some((d) => d.id === p.id))
+        ? localizedPlaylists
+        : prev
+    );
+    setSubscriptions((prev) =>
+      prev.every((s) => localizedSubs.some((d) => d.id === s.id))
+        ? localizedSubs
+        : prev
+    );
+  }, [language, userProfile]);
+
   // Synchronize playlists.list, videos.list (myRating=like), subscriptions.list and Home subscription feed via YouTube Data API v3
   const syncYoutubeAccountData = useCallback(
     async (
@@ -791,9 +829,7 @@ export function App() {
       options?: { preserveActivePlayback?: boolean }
     ) => {
       setIsLoadingApi(true);
-      setApiStatusBanner(
-        'Sincronizando feed de inscrições, playlists e vídeos com Gostei via YouTube Data API v3...'
-      );
+      setApiStatusBanner(t('yt.status.syncing'));
       try {
         const [userPlaylists, userLiked, userSubs] = await Promise.allSettled([
           fetchUserPlaylists(accessToken),
@@ -813,9 +849,7 @@ export function App() {
           setUserProfile((prev) =>
             prev ? { ...prev, accessToken: '', expiresAt: 0 } : null
           );
-          setApiStatusBanner(
-            'Token expirado. Renovando autenticação automaticamente...'
-          );
+          setApiStatusBanner(t('yt.status.tokenExpiredRenewing'));
           return;
         }
 
@@ -846,7 +880,7 @@ export function App() {
           const activePl =
             sortedUserPlaylists.find((pl) => pl.items && pl.items.length > 0) ||
             sortedUserPlaylists[0];
-          setPlaylists([...sortedUserPlaylists, ...DEFAULT_PLAYLISTS]);
+          setPlaylists([...sortedUserPlaylists, ...getDefaultPlaylists()]);
           setSelectedPlaylist(activePl);
           if (activePl.items && activePl.items.length > 0) {
             fallbackHomeVideos = activePl.items;
@@ -876,16 +910,17 @@ export function App() {
             fallbackHomeVideos = userLiked.value;
           }
           if (!loadedPlayerQueue && !hasRestoredResumeRef.current) {
+            const likedTitle = t('yt.library.likedTitle');
             setResumeStartSeconds(0);
             setQueue(userLiked.value);
             setCurrentQueueIndex(0);
             setCurrentVideo(userLiked.value[0]);
-            setActivePlaylistTitle('Vídeos com Gostei');
+            setActivePlaylistTitle(likedTitle);
             latestPlaybackRef.current = {
               video: userLiked.value[0],
               queue: userLiked.value,
               queueIndex: 0,
-              playlistTitle: 'Vídeos com Gostei',
+              playlistTitle: likedTitle,
               currentTimeSec: 0,
               durationSec: 0,
               dirty: false,
@@ -901,16 +936,17 @@ export function App() {
           setSubscriptionFeed(feedVideos);
           setVideos(feedVideos);
           if (!loadedPlayerQueue && !hasRestoredResumeRef.current) {
+            const feedTitle = t('yt.home.subscriptionFeed');
             setResumeStartSeconds(0);
             setQueue(feedVideos);
             setCurrentQueueIndex(0);
             setCurrentVideo(feedVideos[0]);
-            setActivePlaylistTitle('Feed de Inscrições');
+            setActivePlaylistTitle(feedTitle);
             latestPlaybackRef.current = {
               video: feedVideos[0],
               queue: feedVideos,
               queueIndex: 0,
-              playlistTitle: 'Feed de Inscrições',
+              playlistTitle: feedTitle,
               currentTimeSec: 0,
               durationSec: 0,
               dirty: false,
@@ -923,32 +959,20 @@ export function App() {
         hasSyncedAccountRef.current = true;
         setApiStatusBanner(
           feedVideos.length > 0
-            ? `Conta sincronizada: ${feedVideos.length} vídeos recentes das suas inscrições no Início.`
-            : 'Conta Google sincronizada com sucesso via YouTube Data API v3 (escopo youtube.readonly).'
+            ? t('yt.status.syncedWithFeed', { count: feedVideos.length })
+            : t('yt.status.syncedGeneric')
         );
         setTimeout(() => setApiStatusBanner(null), 5000);
       } catch (err) {
         const msg =
-          err instanceof Error
-            ? err.message
-            : 'Falha ao consultar YouTube Data API v3';
+          err instanceof Error ? err.message : t('yt.status.apiQueryFailed');
         setApiStatusBanner(msg);
       } finally {
         setIsLoadingApi(false);
       }
     },
-    []
+    [t]
   );
-
-  // Automatically sync user playlists on initial mount if a valid OAuth token is present
-  useEffect(() => {
-    if (userProfile?.accessToken && userProfile.expiresAt > Date.now()) {
-      syncYoutubeAccountData(userProfile.accessToken, {
-        preserveActivePlayback: hasRestoredResumeRef.current,
-      });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const upsertSavedAccount = useCallback((profile: GoogleUserProfile) => {
     setSavedAccounts((prev) => {
@@ -960,6 +984,47 @@ export function App() {
       );
       return updated;
     });
+  }, []);
+
+  // Automatically sync user playlists and Google account locale on initial mount if a valid OAuth token is present
+  useEffect(() => {
+    if (userProfile?.accessToken && userProfile.expiresAt > Date.now()) {
+      if (userProfile.locale) {
+        applyGoogleAccountLocale(userProfile.locale);
+      } else {
+        // Hydrate locale for accounts persisted before i18n support
+        void fetchGoogleUserProfile(
+          userProfile.accessToken,
+          Math.max(
+            60,
+            Math.floor((userProfile.expiresAt - Date.now()) / 1000)
+          )
+        )
+          .then((fresh) => {
+            if (fresh.locale) {
+              const enriched: GoogleUserProfile = {
+                ...userProfile,
+                locale: fresh.locale,
+              };
+              activeProfileRef.current = enriched;
+              setUserProfile(enriched);
+              upsertSavedAccount(enriched);
+              localStorage.setItem(
+                STORAGE_KEYS.USER_PROFILE,
+                JSON.stringify(enriched)
+              );
+              applyGoogleAccountLocale(fresh.locale);
+            }
+          })
+          .catch(() => {
+            // Non-fatal locale lookup failure
+          });
+      }
+      syncYoutubeAccountData(userProfile.accessToken, {
+        preserveActivePlayback: hasRestoredResumeRef.current,
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Reusable Google Identity Services OAuth 2.0 Token Request (supports silent auto-renewal & fallback)
@@ -974,9 +1039,7 @@ export function App() {
       if (!cloudConfig.googleClientId) {
         if (!options.silent) {
           setActiveModule('roadmap');
-          setApiStatusBanner(
-            'Informe seu Google OAuth 2.0 Client ID no painel abaixo para iniciar o fluxo Google Identity Services (youtube.readonly).'
-          );
+          setApiStatusBanner(t('yt.status.missingClientId'));
         }
         return;
       }
@@ -984,9 +1047,7 @@ export function App() {
       const oauth2 = window.google?.accounts?.oauth2;
       if (!oauth2) {
         if (!options.silent) {
-          setApiStatusBanner(
-            'Aguardando script Google Identity Services (accounts.google.com/gsi/client). Verifique a conexão HTTPS.'
-          );
+          setApiStatusBanner(t('yt.status.waitingGsi'));
         }
         return;
       }
@@ -1033,14 +1094,17 @@ export function App() {
                 silentRenewBlockedUntilRef.current =
                   Date.now() + SILENT_RENEW_COOLDOWN_MS;
                 if (options.syncAfter) {
-                  setApiStatusBanner(
-                    'Sessão Google expirou. Toque na sua conta no topo para reconectar.'
-                  );
+                  setApiStatusBanner(t('yt.status.sessionExpiredTapTop'));
                 }
                 return;
               }
               setApiStatusBanner(
-                `Erro OAuth 2.0: ${response.error_description || response.error || 'Acesso negado'}`
+                t('yt.status.oauthError', {
+                  detail:
+                    response.error_description ||
+                    response.error ||
+                    t('yt.status.accessDenied'),
+                })
               );
               return;
             }
@@ -1055,6 +1119,9 @@ export function App() {
             if (requestEpoch !== authEpochRef.current) {
               return;
             }
+
+            // Apply Google Account language setting if present (otherwise keep default English)
+            applyGoogleAccountLocale(profile.locale);
 
             const prevProfile = activeProfileRef.current;
             const isSameAccount = Boolean(
@@ -1104,7 +1171,12 @@ export function App() {
               return;
             }
             setApiStatusBanner(
-              `Popup OAuth interrompido: ${err.message || err.type || 'Verifique a origem autorizada'}`
+              t('yt.status.oauthPopupInterrupted', {
+                detail:
+                  err.message ||
+                  err.type ||
+                  t('yt.status.checkAuthorizedOrigin'),
+              })
             );
           },
         });
@@ -1119,10 +1191,12 @@ export function App() {
       );
     },
     [
+      applyGoogleAccountLocale,
       cloudConfig.googleClientId,
       flushActiveAccountResume,
       restorePlaybackForProfile,
       syncYoutubeAccountData,
+      t,
       upsertSavedAccount,
     ]
   );
@@ -1259,6 +1333,7 @@ export function App() {
           ? true
           : restorePlaybackForProfile(account);
 
+        applyGoogleAccountLocale(account.locale);
         upsertSavedAccount(account);
         setUserProfile(account);
         localStorage.setItem(
@@ -1274,7 +1349,7 @@ export function App() {
 
       const hint = account.email || account.sub;
       setApiStatusBanner(
-        `Renovando sessão Google para ${account.name}...`
+        t('yt.status.renewingForAccount', { name: account.name })
       );
       if (hint) {
         requestGoogleAccessToken({
@@ -1288,10 +1363,12 @@ export function App() {
       }
     },
     [
+      applyGoogleAccountLocale,
       flushActiveAccountResume,
       requestGoogleAccessToken,
       restorePlaybackForProfile,
       syncYoutubeAccountData,
+      t,
       upsertSavedAccount,
       userProfile,
     ]
@@ -1309,14 +1386,16 @@ export function App() {
     pendingGestureRenewRef.current = null;
     silentRenewBlockedUntilRef.current = 0;
     const hint = userProfile.email || userProfile.sub;
-    setApiStatusBanner(`Renovando sessão Google para ${userProfile.name}...`);
+    setApiStatusBanner(
+      t('yt.status.renewingForAccount', { name: userProfile.name })
+    );
     requestGoogleAccessToken({
       prompt: hint ? '' : 'select_account',
       hint,
       allowInteractiveFallback: true,
       syncAfter: true,
     });
-  }, [userProfile, syncYoutubeAccountData, requestGoogleAccessToken]);
+  }, [userProfile, syncYoutubeAccountData, requestGoogleAccessToken, t]);
 
   // Logout active session (keeps account saved in vehicle list for quick reconnection)
   const handleLogoutGoogle = useCallback(() => {
@@ -1342,23 +1421,26 @@ export function App() {
         return updated;
       });
     }
+    clearGoogleAccountLocale();
     activeProfileRef.current = null;
     setUserProfile(null);
     localStorage.removeItem(STORAGE_KEYS.USER_PROFILE);
     setSubscriptionFeed([]);
     setTrendingVideos([]);
     setHomeFeedMode('feed');
-    setVideos(DEFAULT_FEATURED_VIDEOS);
-    setPlaylists(DEFAULT_PLAYLISTS);
-    setSubscriptions(DEFAULT_SUBSCRIPTIONS);
+    setVideos(getDefaultFeaturedVideos());
+    setPlaylists(getDefaultPlaylists());
+    setSubscriptions(getDefaultSubscriptions());
     if (!restorePlaybackForProfile(null)) {
       resetPlaybackToDefaultCatalog();
     }
-    setApiStatusBanner('Sessão encerrada. Suas contas continuam salvas no seletor.');
+    setApiStatusBanner(t('yt.status.loggedOut'));
   }, [
+    clearGoogleAccountLocale,
     flushActiveAccountResume,
     resetPlaybackToDefaultCatalog,
     restorePlaybackForProfile,
+    t,
     userProfile,
   ]);
 
@@ -1382,22 +1464,29 @@ export function App() {
         if (userProfile.accessToken && window.google?.accounts?.oauth2?.revoke) {
           window.google.accounts.oauth2.revoke(userProfile.accessToken);
         }
+        clearGoogleAccountLocale();
         activeProfileRef.current = null;
         setUserProfile(null);
         localStorage.removeItem(STORAGE_KEYS.USER_PROFILE);
         setSubscriptionFeed([]);
         setTrendingVideos([]);
         setHomeFeedMode('feed');
-        setVideos(DEFAULT_FEATURED_VIDEOS);
-        setPlaylists(DEFAULT_PLAYLISTS);
-        setSubscriptions(DEFAULT_SUBSCRIPTIONS);
+        setVideos(getDefaultFeaturedVideos());
+        setPlaylists(getDefaultPlaylists());
+        setSubscriptions(getDefaultSubscriptions());
         if (!restorePlaybackForProfile(null)) {
           resetPlaybackToDefaultCatalog();
         }
-        setApiStatusBanner(`Conta "${account.name}" removida do veículo.`);
+        setApiStatusBanner(t('yt.status.accountRemoved', { name: account.name }));
       }
     },
-    [resetPlaybackToDefaultCatalog, restorePlaybackForProfile, userProfile]
+    [
+      clearGoogleAccountLocale,
+      resetPlaybackToDefaultCatalog,
+      restorePlaybackForProfile,
+      t,
+      userProfile,
+    ]
   );
 
   // Select Playlist & load playlistItems.list if needed
@@ -1414,7 +1503,7 @@ export function App() {
 
       setIsLoadingApi(true);
       setApiStatusBanner(
-        `Carregando playlistItems.list para "${playlist.title}"...`
+        t('yt.status.loadingPlaylist', { title: playlist.title })
       );
       try {
         const items = await fetchPlaylistItems(
@@ -1445,13 +1534,13 @@ export function App() {
         const msg =
           err instanceof Error
             ? err.message
-            : 'Erro ao consultar playlistItems.list';
+            : t('yt.status.playlistQueryError');
         setApiStatusBanner(msg);
       } finally {
         setIsLoadingApi(false);
       }
     },
-    [userProfile, cloudConfig.youtubeApiKey, handleSelectVideo]
+    [userProfile, cloudConfig.youtubeApiKey, handleSelectVideo, t]
   );
 
   // Load any custom YouTube Playlist ID via playlistItems.list
@@ -1467,9 +1556,7 @@ export function App() {
       }
 
       if (!userProfile?.accessToken && !cloudConfig.youtubeApiKey) {
-        setApiStatusBanner(
-          'Para importar um ID de Playlist externo via playlistItems.list, configure sua YouTube API Key ou faça login OAuth 2.0.'
-        );
+        setApiStatusBanner(t('yt.status.importRequiresAuth'));
         return;
       }
 
@@ -1481,15 +1568,15 @@ export function App() {
           cloudConfig.youtubeApiKey
         );
         if (items.length === 0) {
-          setApiStatusBanner(
-            `Nenhum vídeo público retornado para a playlist ${playlistId}.`
-          );
+          setApiStatusBanner(t('yt.status.playlistEmpty', { id: playlistId }));
           return;
         }
         const customPl: YouTubePlaylist = {
           id: playlistId,
-          title: `Playlist Importada (${playlistId.slice(0, 10)})`,
-          description: 'Carregada diretamente via endpoint playlistItems.list',
+          title: t('yt.status.importedPlaylistTitle', {
+            id: playlistId.slice(0, 10),
+          }),
+          description: t('yt.status.importedPlaylistDesc'),
           thumbnail: items[0].thumbnail,
           itemCount: items.length,
           channelTitle: items[0].channelTitle,
@@ -1504,15 +1591,13 @@ export function App() {
         setApiStatusBanner(null);
       } catch (err) {
         setApiStatusBanner(
-          err instanceof Error
-            ? err.message
-            : 'Falha ao carregar playlistItems.list'
+          err instanceof Error ? err.message : t('yt.status.playlistLoadFailed')
         );
       } finally {
         setIsLoadingApi(false);
       }
     },
-    [userProfile, cloudConfig.youtubeApiKey, handleSelectVideo]
+    [userProfile, cloudConfig.youtubeApiKey, handleSelectVideo, t]
   );
 
   // Switch Home tab to Subscription Feed
@@ -1520,12 +1605,14 @@ export function App() {
     setActiveYoutubeTab('home');
     setHomeFeedMode('feed');
     setVideos(
-      subscriptionFeed.length > 0 ? subscriptionFeed : DEFAULT_FEATURED_VIDEOS
+      subscriptionFeed.length > 0
+        ? subscriptionFeed
+        : getDefaultFeaturedVideos()
     );
     setApiStatusBanner(null);
   }, [subscriptionFeed]);
 
-  // Switch Home tab to Em Alta (mostPopular)
+  // Switch Home tab to Trending (mostPopular)
   const handleSelectTrending = useCallback(async () => {
     setActiveYoutubeTab('home');
     setHomeFeedMode('trending');
@@ -1537,37 +1624,33 @@ export function App() {
     }
 
     if (!userProfile?.accessToken && !cloudConfig.youtubeApiKey) {
-      setApiStatusBanner(
-        'Faça login com o Google OAuth ou configure uma YouTube API Key para carregar os vídeos Em Alta.'
-      );
+      setApiStatusBanner(t('yt.status.trendingRequiresAuth'));
       return;
     }
 
     setIsLoadingApi(true);
-    setApiStatusBanner('Carregando vídeos Em Alta no YouTube...');
+    setApiStatusBanner(t('yt.status.loadingTrending'));
     try {
       const results = await fetchTrendingVideos(
         userProfile?.accessToken,
         cloudConfig.youtubeApiKey,
-        'BR'
+        getCurrentRegionCode()
       );
       if (results.length > 0) {
         setTrendingVideos(results);
         setVideos(results);
         setApiStatusBanner(null);
       } else {
-        setApiStatusBanner('Nenhum vídeo Em Alta retornado no momento.');
+        setApiStatusBanner(t('yt.status.trendingEmpty'));
       }
     } catch (err) {
       setApiStatusBanner(
-        err instanceof Error
-          ? err.message
-          : 'Erro ao carregar vídeos Em Alta.'
+        err instanceof Error ? err.message : t('yt.status.trendingError')
       );
     } finally {
       setIsLoadingApi(false);
     }
-  }, [trendingVideos, userProfile?.accessToken, cloudConfig.youtubeApiKey]);
+  }, [trendingVideos, userProfile?.accessToken, cloudConfig.youtubeApiKey, t]);
 
   // Search Videos or Direct Video URL / ID
   const handleSearchSubmit = useCallback(
@@ -1578,7 +1661,7 @@ export function App() {
         setVideos(
           subscriptionFeed.length > 0
             ? subscriptionFeed
-            : DEFAULT_FEATURED_VIDEOS
+            : getDefaultFeaturedVideos()
         );
         setApiStatusBanner(null);
         return;
@@ -1589,20 +1672,26 @@ export function App() {
       if (directVideoId) {
         const customVideo: YouTubeVideo = {
           id: directVideoId,
-          title: `Vídeo Direto YouTube (${directVideoId})`,
-          channelTitle: 'Carregamento Direto YouTube',
+          title: t('yt.status.directVideoTitle', { id: directVideoId }),
+          channelTitle: t('yt.status.directVideoChannel'),
           thumbnail: `https://i.ytimg.com/vi/${directVideoId}/hqdefault.jpg`,
-          publishedAt: 'Agora',
+          publishedAt: t('yt.api.now'),
           duration: '1080p',
         };
         setVideos((prev) => [
           customVideo,
           ...prev.filter((v) => v.id !== directVideoId),
         ]);
-        handleSelectVideo(customVideo, [customVideo, ...queue], 'Link Direto');
+        handleSelectVideo(
+          customVideo,
+          [customVideo, ...queue],
+          t('yt.status.directVideoQueue')
+        );
         setActiveYoutubeTab('home');
         setHomeFeedMode('search');
-        setApiStatusBanner(`Reproduzindo vídeo direto (${directVideoId}).`);
+        setApiStatusBanner(
+          t('yt.status.playingDirectVideo', { id: directVideoId })
+        );
         return;
       }
 
@@ -1611,7 +1700,7 @@ export function App() {
 
       if (userProfile?.accessToken || cloudConfig.youtubeApiKey) {
         setIsLoadingApi(true);
-        setApiStatusBanner(`Buscando "${trimmed}" na YouTube Data API v3...`);
+        setApiStatusBanner(t('yt.status.searchingApi', { query: trimmed }));
         try {
           const results = await searchYouTubeVideos(
             trimmed,
@@ -1627,7 +1716,7 @@ export function App() {
           setApiStatusBanner(
             err instanceof Error
               ? err.message
-              : 'Erro na busca da API. Exibindo catálogo local filtrado.'
+              : t('yt.status.searchApiFallback')
           );
         } finally {
           setIsLoadingApi(false);
@@ -1637,7 +1726,7 @@ export function App() {
       const baseCatalog =
         subscriptionFeed.length > 0
           ? subscriptionFeed
-          : DEFAULT_FEATURED_VIDEOS;
+          : getDefaultFeaturedVideos();
       const lower = trimmed.toLowerCase();
       const filtered = baseCatalog.filter(
         (v) =>
@@ -1651,13 +1740,11 @@ export function App() {
         setApiStatusBanner(
           userProfile?.accessToken || cloudConfig.youtubeApiKey
             ? null
-            : `Exibindo ${filtered.length} resultado(s) do catálogo embarcado. Conecte o Google OAuth ou API Key para buscar em todo o YouTube.`
+            : t('yt.status.searchLocalCount', { count: filtered.length })
         );
       } else {
         setVideos(baseCatalog);
-        setApiStatusBanner(
-          `Dica: Cole qualquer link ou ID de vídeo do YouTube na busca para tocá-lo imediatamente, ou configure sua API Key nas configurações.`
-        );
+        setApiStatusBanner(t('yt.status.searchTip'));
       }
     },
     [
@@ -1666,6 +1753,7 @@ export function App() {
       handleSelectVideo,
       queue,
       subscriptionFeed,
+      t,
     ]
   );
 
@@ -1676,7 +1764,9 @@ export function App() {
       setHomeFeedMode('search');
       if (userProfile?.accessToken || cloudConfig.youtubeApiKey) {
         setIsLoadingApi(true);
-        setApiStatusBanner(`Carregando envios de ${sub.title}...`);
+        setApiStatusBanner(
+          t('yt.status.loadingChannelUploads', { title: sub.title })
+        );
         try {
           const channelVideos = await fetchChannelUploads(
             sub.channelId,
@@ -1696,16 +1786,17 @@ export function App() {
         }
       }
 
-      const matching = DEFAULT_FEATURED_VIDEOS.filter(
+      const defaultCatalog = getDefaultFeaturedVideos();
+      const matching = defaultCatalog.filter(
         (v) =>
           v.channelId === sub.channelId ||
           v.channelTitle.toLowerCase().includes(sub.title.toLowerCase())
       );
-      const list = matching.length > 0 ? matching : DEFAULT_FEATURED_VIDEOS;
+      const list = matching.length > 0 ? matching : defaultCatalog;
       setVideos(list);
       handleSelectVideo(list[0], list, sub.title);
     },
-    [userProfile, cloudConfig.youtubeApiKey, handleSelectVideo]
+    [userProfile, cloudConfig.youtubeApiKey, handleSelectVideo, t]
   );
 
   // Save Cloud Config
@@ -1718,7 +1809,7 @@ export function App() {
 
   return (
     <div className="tesla-shell tesla-shell--drive-active">
-      {/* Left Navigation Dock (YouTube, IPTV & More soon) */}
+      {/* Left Navigation Dock (YouTube, IPTV, Disclaimer & Configuration) */}
       <TeslaDock
         activeModule={activeModule}
         onSelectModule={(mod) => {
@@ -1826,6 +1917,16 @@ export function App() {
             onTriggerGoogleLogin={handleTriggerGoogleLogin}
             onLogoutGoogle={handleLogoutGoogle}
             onReturnToYoutube={() => setActiveModule('youtube')}
+          />
+        )}
+
+        {/* Application Configuration / Language Settings Module */}
+        {activeModule === 'settings' && (
+          <SettingsView
+            userProfile={userProfile}
+            cloudConfig={cloudConfig}
+            onOpenCloudConfig={() => setActiveModule('roadmap')}
+            onReturnToPlayer={() => setActiveModule(lastMediaModuleRef.current)}
           />
         )}
       </main>

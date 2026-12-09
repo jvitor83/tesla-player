@@ -4,29 +4,33 @@
  * as the browser exposes, so there is evidence of what was accepted, when and where.
  */
 
+import { getCurrentLanguage, translate, type AppLanguage } from '../i18n';
+
 export const DISCLAIMER_STORAGE_KEY = 'tesla_play_disclaimer_acceptance_v1';
 
 /** Bump this when the disclaimer text changes materially to force re-acceptance. */
 export const DISCLAIMER_VERSION = '1.0.0';
 
-export const DISCLAIMER_TITLE = 'Aviso Legal: Não assista enquanto dirige';
-
-export const DISCLAIMER_PARAGRAPHS: string[] = [
-  'Assistir vídeos, TV ou qualquer conteúdo em tela enquanto o veículo está em movimento é proibido por lei em muitos países e regiões (por exemplo, no Brasil, nos Estados Unidos, na União Europeia e em outros), podendo resultar em multas, perda de pontos/habilitação e responsabilização civil e criminal em caso de acidente.',
-  'Este aplicativo foi criado para uso com o veículo ESTACIONADO (freio de estacionamento acionado) ou por passageiros. O motorista nunca deve assistir ou interagir com a tela durante a condução.',
-  'Você é o único responsável por conhecer e cumprir as leis de trânsito do local onde estiver. Os desenvolvedores deste aplicativo não se responsabilizam por qualquer uso indevido, infração, dano, lesão ou acidente decorrente do uso durante a condução.',
-];
-
-export const DISCLAIMER_CHECKBOX_LABEL =
-  'Li e concordo: não assistirei a conteúdo enquanto estiver dirigindo e assumo total responsabilidade pelo uso deste aplicativo.';
-
-export const DISCLAIMER_DOCK_TEXT = 'NÃO ASSISTA DIRIGINDO';
-export const DISCLAIMER_DOCK_TOOLTIP =
-  'Assistir enquanto dirige é proibido em vários países. Use apenas com o veículo estacionado ou como passageiro.';
+export function getDisclaimerContent(lang: AppLanguage = getCurrentLanguage()): {
+  title: string;
+  paragraphs: string[];
+  checkboxLabel: string;
+} {
+  return {
+    title: translate('disclaimer.title', undefined, lang),
+    paragraphs: [
+      translate('disclaimer.p1', undefined, lang),
+      translate('disclaimer.p2', undefined, lang),
+      translate('disclaimer.p3', undefined, lang),
+    ],
+    checkboxLabel: translate('disclaimer.checkbox', undefined, lang),
+  };
+}
 
 export interface DisclaimerAcceptanceRecord {
   accepted: true;
   version: string;
+  appLanguage: AppLanguage;
   disclaimerTitle: string;
   disclaimerText: string[];
   checkboxLabel: string;
@@ -120,9 +124,12 @@ async function collectUserAgentData(
 }
 
 /** Builds the acceptance record with everything the browser exposes. */
-export async function buildDisclaimerAcceptanceRecord(): Promise<DisclaimerAcceptanceRecord> {
+export async function buildDisclaimerAcceptanceRecord(
+  appLanguage: AppLanguage = getCurrentLanguage()
+): Promise<DisclaimerAcceptanceRecord> {
   const now = new Date();
   const nav = navigator as NavigatorExtended;
+  const content = getDisclaimerContent(appLanguage);
 
   let timeZone: string | null = null;
   try {
@@ -136,9 +143,10 @@ export async function buildDisclaimerAcceptanceRecord(): Promise<DisclaimerAccep
   return {
     accepted: true,
     version: DISCLAIMER_VERSION,
-    disclaimerTitle: DISCLAIMER_TITLE,
-    disclaimerText: DISCLAIMER_PARAGRAPHS,
-    checkboxLabel: DISCLAIMER_CHECKBOX_LABEL,
+    appLanguage,
+    disclaimerTitle: content.title,
+    disclaimerText: content.paragraphs,
+    checkboxLabel: content.checkboxLabel,
 
     acceptedAtIso: now.toISOString(),
     acceptedAtEpochMs: now.getTime(),
@@ -217,8 +225,10 @@ export function hasAcceptedDisclaimer(): boolean {
 }
 
 /** Collects the context and persists the acceptance in localStorage. */
-export async function saveDisclaimerAcceptance(): Promise<DisclaimerAcceptanceRecord> {
-  const record = await buildDisclaimerAcceptanceRecord();
+export async function saveDisclaimerAcceptance(
+  appLanguage: AppLanguage = getCurrentLanguage()
+): Promise<DisclaimerAcceptanceRecord> {
+  const record = await buildDisclaimerAcceptanceRecord(appLanguage);
   localStorage.setItem(DISCLAIMER_STORAGE_KEY, JSON.stringify(record));
   return record;
 }

@@ -1,3 +1,5 @@
+import { t } from '../../i18n';
+
 export type DemuxedVideoCodec = 'h264' | 'hevc';
 export type DemuxedAudioCodec = 'aac' | 'mp3' | 'ac3' | 'unknown';
 
@@ -481,7 +483,7 @@ export class MpegTsDemuxer {
       this.reportedUnsupportedAudio = true;
       this.callbacks.onUnsupportedAudio?.(
         foundUnsupportedAudio,
-        'Áudio Dolby AC-3/E-AC-3 não é decodificado nativamente pelo navegador.'
+        t('iptv.audio.ac3Unsupported')
       );
     }
   }
