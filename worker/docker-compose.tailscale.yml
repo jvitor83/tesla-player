@@ -1,0 +1,33 @@
+# Override: expoe o worker publicamente via Tailscale Funnel (https://<TS_HOSTNAME>.<tailnet>.ts.net),
+# replicando o cenario do roteador Asuswrt-Merlin, mas em qualquer host com Docker.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.tailscale.yml up -d
+#
+# Requisitos: TS_AUTHKEY no .env e Funnel habilitado na ACL do tailnet (nodeAttrs "funnel").
+
+services:
+  tailscale:
+    image: tailscale/tailscale:latest
+    container_name: tesla-worker-tailscale
+    hostname: ${TS_HOSTNAME:-tesla-worker}
+    restart: unless-stopped
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:?Defina TS_AUTHKEY no .env para usar o Tailscale}
+      TS_HOSTNAME: ${TS_HOSTNAME:-tesla-worker}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+      TS_SERVE_CONFIG: /config/serve.json
+    volumes:
+      - tailscale_state:/var/lib/tailscale
+      - ./container/tailscale-serve.json:/config/serve.json:ro
+    mem_limit: 128m
+
+  worker:
+    # Compartilha a pilha de rede do Tailscale: o Funnel encaminha para 127.0.0.1:8787.
+    network_mode: service:tailscale
+    depends_on:
+      - tailscale
+    ports: !reset []
+
+volumes:
+  tailscale_state:

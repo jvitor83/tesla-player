@@ -1,0 +1,19 @@
+{$DOMAIN} {
+	encode {
+		# Comprime somente texto/JSON/playlists. Midia (MP4, AAC, MPEG-TS) ja e comprimida.
+		match {
+			header Content-Type application/json*
+			header Content-Type text/*
+			header Content-Type application/vnd.apple.mpegurl*
+			header Content-Type application/x-mpegurl*
+			header Content-Type audio/x-mpegurl*
+			header Content-Type audio/mpegurl*
+		}
+		gzip
+	}
+
+	reverse_proxy worker:8787 {
+		# Streaming de baixa latencia (IPTV ao vivo / Range de video): sem buffer
+		flush_interval -1
+	}
+}

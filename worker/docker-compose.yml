@@ -1,0 +1,87 @@
+# Tesla Player - Stream Worker (Docker Compose)
+#
+# Uso rapido (na pasta worker/):
+#   cp .env.example .env        # e preencha WORKER_TOKEN
+#   docker compose up -d --build
+#
+# Expor com HTTPS (escolha UM):
+#   docker compose --profile https up -d        # Caddy + Let's Encrypt (VPS com dominio)
+#   docker compose --profile tunnel up -d       # Cloudflare Tunnel (sem abrir portas)
+#   docker compose -f docker-compose.yml -f docker-compose.tailscale.yml up -d   # Tailscale Funnel
+#
+# Veja DOCKER.md para instrucoes detalhadas por plataforma.
+
+name: tesla-worker
+
+services:
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    # Para usar a imagem pronta do GHCR em vez de buildar localmente:
+    #   WORKER_IMAGE=ghcr.io/jvitor83/tesla-player-worker:latest no .env
+    #   docker compose pull worker && docker compose up -d --no-build
+    image: ${WORKER_IMAGE:-tesla-player-worker:local}
+    container_name: tesla-worker
+    restart: unless-stopped
+    init: true
+    environment:
+      PORT: "8787"
+      WORKER_TOKEN: ${WORKER_TOKEN:?Defina WORKER_TOKEN no arquivo .env (veja .env.example)}
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      PROXY_TTL_SECONDS: ${PROXY_TTL_SECONDS:-21600}
+      WORKER_ACCESS_LOG: ${WORKER_ACCESS_LOG:-0}
+    ports:
+      # Por padrao so escuta em localhost do host (o acesso publico passa pelo Caddy/Tunnel/Tailscale).
+      # Use WORKER_BIND=0.0.0.0 se outro proxy reverso externo (Traefik, Nginx Proxy Manager...) for usar a porta.
+      - "${WORKER_BIND:-127.0.0.1}:${WORKER_HOST_PORT:-8787}:8787"
+    # Hardening: FS somente leitura, sem capabilities, sem escalada de privilegio.
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    pids_limit: 512
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # --- Opcao A: HTTPS automatico com Caddy (VPS com dominio apontando para ela) ---
+  caddy:
+    profiles: ["https"]
+    image: caddy:2-alpine
+    container_name: tesla-worker-caddy
+    restart: unless-stopped
+    depends_on:
+      - worker
+    environment:
+      DOMAIN: ${DOMAIN:-}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./container/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    mem_limit: 64m
+
+  # --- Opcao B: Cloudflare Tunnel (servidor em casa/NAS sem abrir portas no roteador) ---
+  cloudflared:
+    profiles: ["tunnel"]
+    image: cloudflare/cloudflared:latest
+    container_name: tesla-worker-cloudflared
+    restart: unless-stopped
+    depends_on:
+      - worker
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    mem_limit: 64m
+
+volumes:
+  caddy_data:
+  caddy_config:

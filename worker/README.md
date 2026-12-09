@@ -15,6 +15,20 @@ Lightweight zero-dependency Python 3 HTTP stream gateway for resolving and proxy
 - [`server.py`](./server.py): Zero-dependency Python 3 server (`ThreadingHTTPServer`) streaming in 64 KB chunks (32 KB for live IPTV) without buffering videos in RAM.
 - [`S99tesla-worker`](./S99tesla-worker): Entware init script for `/opt/etc/init.d/S99tesla-worker`.
 
+## Running in a Container (Docker / PaaS)
+
+The router setup below remains the primary target and is unchanged. For Docker hosts and container platforms (Render, Railway, Fly.io, Cloud Run, Koyeb, VPS, NAS), a thin wrapper ([`container/entrypoint.py`](./container/entrypoint.py)) reuses the **same** `server.py`:
+
+```sh
+cd worker
+cp .env.example .env   # set WORKER_TOKEN
+docker compose up -d --build
+```
+
+- [`Dockerfile`](./Dockerfile), [`docker-compose.yml`](./docker-compose.yml) (optional `https` Caddy / `tunnel` Cloudflare profiles), [`docker-compose.tailscale.yml`](./docker-compose.tailscale.yml) (Tailscale Funnel).
+- Prebuilt multi-arch image: `ghcr.io/jvitor83/tesla-player-worker:latest`.
+- Full step-by-step guide (PT-BR): **[DOCKER.md](./DOCKER.md)**.
+
 ## Installation on Asuswrt-Merlin (Entware)
 
 ```sh

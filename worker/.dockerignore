@@ -1,0 +1,4 @@
+# Only server.py and container/entrypoint.py are needed in the image.
+*
+!server.py
+!container/entrypoint.py
