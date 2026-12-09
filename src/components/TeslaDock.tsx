@@ -1,6 +1,10 @@
 import React from 'react';
-import { PlayCircle, Tv } from 'lucide-react';
+import { PlayCircle, Tv, TriangleAlert } from 'lucide-react';
 import type { ModuleId } from '../types/tesla';
+import {
+  DISCLAIMER_DOCK_TEXT,
+  DISCLAIMER_DOCK_TOOLTIP,
+} from '../services/disclaimerStorage';
 
 interface TeslaDockProps {
   activeModule: ModuleId;
@@ -61,7 +65,16 @@ export const TeslaDock: React.FC<TeslaDockProps> = ({
         </button>
       </nav>
 
-      <div className="tesla-dock__footer" />
+      {/* Legal notice: driving while watching */}
+      <div
+        id="dock-disclaimer"
+        className="tesla-dock__disclaimer"
+        role="note"
+        title={DISCLAIMER_DOCK_TOOLTIP}
+      >
+        <TriangleAlert size={16} />
+        <span>{DISCLAIMER_DOCK_TEXT}</span>
+      </div>
     </aside>
   );
 };

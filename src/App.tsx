@@ -32,6 +32,8 @@ import {
   searchYouTubeVideos,
 } from './services/youtubeApi';
 import { TeslaDock } from './components/TeslaDock';
+import { DisclaimerModal } from './components/DisclaimerModal';
+import { hasAcceptedDisclaimer } from './services/disclaimerStorage';
 import { YouTubePlayerDeck } from './components/YouTubePlayerDeck';
 import {
   YouTubeModulePanel,
@@ -230,6 +232,9 @@ function removeResumeStateForProfile(profile: GoogleUserProfile): void {
 }
 
 export function App() {
+  const [disclaimerAccepted, setDisclaimerAccepted] = useState<boolean>(() =>
+    hasAcceptedDisclaimer()
+  );
   // Navigation State (persisted across reloads so user returns right where they left off)
   const [activeModule, setActiveModule] = useState<ModuleId>(() => {
     try {
@@ -1824,6 +1829,11 @@ export function App() {
           />
         )}
       </main>
+
+      {/* Driving-while-watching disclaimer (asked only until accepted) */}
+      {!disclaimerAccepted && (
+        <DisclaimerModal onAccepted={() => setDisclaimerAccepted(true)} />
+      )}
     </div>
   );
 }
