@@ -29,6 +29,13 @@ docker compose up -d --build
 - Prebuilt multi-arch image: `ghcr.io/jvitor83/tesla-player-worker:latest`.
 - Full step-by-step guide (PT-BR): **[DOCKER.md](./DOCKER.md)**.
 
+## Running on Android (APK + Hotspot + Local HTTPS)
+
+To run the worker directly on your phone while sharing mobile internet via Android's native Wi-Fi Hotspot (keeping a real mobile 4G/5G IP with **1x data usage** and ~2 ms local Wi-Fi latency):
+
+- [`android/`](./android/): Android APK project using **Chaquopy (Python 3.12)** that bundles the exact same `server.py` at build time, wraps it in **valid local HTTPS (Let's Encrypt DNS-01 via DuckDNS or Cloudflare)**, auto-updates the DNS `A` record whenever the Hotspot IP changes, and adds a **Quick Settings Tile**.
+- Full step-by-step guide (PT-BR): **[android/README.md](./android/README.md)**.
+
 ## Installation on Asuswrt-Merlin (Entware)
 
 ```sh
