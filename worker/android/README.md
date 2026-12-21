@@ -48,42 +48,23 @@ cd worker/android
 
 ---
 
-## 2. Configurar DNS + HTTPS (escolha UMA opção)
+## 2. Configuração guiada no app (Assistente em 5 passos)
 
-### Opção 1 — DuckDNS (100% gratuito, não precisa comprar domínio)
+Ao abrir o app pela primeira vez, o **Assistente de Configuração** guia passo a passo até ficar tudo verde (e pode ser reaberto a qualquer momento pelo botão **Assistente** no painel):
 
-1. Acesse <https://www.duckdns.org> e entre com sua conta (GitHub/Google).
-2. Crie um subdomínio (ex.: `meu-tesla-worker` → `meu-tesla-worker.duckdns.org`).
-3. Copie o **token** exibido no topo da página do DuckDNS.
-4. No app **Tesla Worker** no celular:
-   - **Provedor DNS:** `DuckDNS (Gratis)`
-   - **Domínio:** `meu-tesla-worker.duckdns.org`
-   - **DuckDNS Token:** cole o token
-   - **Porta HTTPS:** `8787` (padrão; no Android sem root precisa ser `>= 1024`)
-   - **WORKER_TOKEN:** já vem um token forte gerado (ou cole o mesmo do seu roteador se quiser)
-5. Toque em **Salvar Configurações**.
-6. Toque em **Desativar otimização de bateria** (fundamental para o Android não pausar o worker com a tela apagada no bolso).
-7. Toque em **Emitir / Renovar Certificado Let's Encrypt** e acompanhe o log (~30–90 segundos).
+1. **Passo 1 — Preparar o Android:** libera notificações em segundo plano e desativa a otimização de bateria (com indicadores verdes de status).
+2. **Passo 2 — Escolher provedor DNS:** escolha entre **DuckDNS (grátis, recomendado)**, **Cloudflare DNS (domínio próprio)** ou **Manual (importar PEM)**.
+3. **Passo 3 — Configurar provedor DNS:** o app mostra um guia numerado **"Como configurar"**, um botão que abre direto a página do provedor no navegador (`duckdns.org` ou `Cloudflare > API Tokens`) e um botão **Testar conexão** para validar domínio + token na hora.
+4. **Passo 4 — Certificado HTTPS (Let's Encrypt):** emite o certificado SSL/TLS real via DNS-01 (ou importa `fullchain.pem` + `privkey.pem` no modo Manual) com barra de progresso e log ao vivo.
+5. **Passo 5 — Checklist "Tudo Verde" e Link do Tesla:** valida os 4 itens (Hotspot Wi-Fi, DNS sincronizado, Worker HTTPS ativo e Teste `/health`) e entrega os botões **Copiar Link Tesla** e **Compartilhar**.
 
-### Opção 2 — Cloudflare DNS (com domínio próprio no plano grátis)
+Depois de concluído, o app abre direto no **Painel Principal** enxuto (com o resumo dos 4 indicadores verdes, botão grande de Iniciar/Parar, ações rápidas e diálogo **Opções** para porta, `WORKER_TOKEN` e opções avançadas).
 
-1. No painel da Cloudflare (<https://dash.cloudflare.com>): **My Profile → API Tokens → Create Token → Edit zone DNS**:
-   - **Permissions:** `Zone → DNS → Edit` e `Zone → Zone → Read`
-   - **Zone Resources:** `Include → Specific zone → seudominio.com`
-2. Copie o API Token gerado.
-3. No app **Tesla Worker**:
-   - **Provedor DNS:** `Cloudflare DNS`
-   - **Domínio:** `cell.seudominio.com` (subdomínio dedicado ao celular)
-   - **Cloudflare API Token:** cole o token
-   - *(Opcional)* **Zone ID:** só precisa preencher se o token não tiver `Zone:Read`.
-   - **Porta HTTPS:** `8787`
-4. Toque em **Salvar Configurações** → **Emitir / Renovar Certificado Let's Encrypt**.
+### Resumo dos provedores DNS
 
-*(O app cria/atualiza o registro `A` automaticamente com `proxied: false` e `TTL: 60s`.)*
-
-### Opção 3 — Manual (outro DNS / certificado já emitido)
-
-Escolha **Manual (Importar PEM)**, informe o domínio, toque em **Importar fullchain.pem** e **Importar privkey.pem**, e mantenha o registro DNS `A` apontando para o IP local exibido no app.
+- **DuckDNS (100% gratuito, sem comprar domínio):** faça login em <https://www.duckdns.org>, copie o **token** no topo e crie um subdomínio (ex.: `meu-tesla-worker` → `meu-tesla-worker.duckdns.org`).
+- **Cloudflare DNS (domínio próprio no plano grátis):** em <https://dash.cloudflare.com/profile/api-tokens> → **Create Token → Edit zone DNS**, deixe `Zone → DNS → Edit` e adicione `Zone → Zone → Read` na sua zona. *(O app cria/atualiza o registro `A` com `proxied: false` e `TTL: 60s`.)*
+- **Manual:** importe `fullchain.pem` e `privkey.pem` pelo app e aponte o registro `A` do seu domínio para o IP local do Hotspot.
 
 ---
 

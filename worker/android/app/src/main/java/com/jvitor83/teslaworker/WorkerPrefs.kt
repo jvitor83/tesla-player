@@ -32,6 +32,7 @@ data class WorkerConfig(
     val accessLog: Boolean = true,
     val autoStartOnLaunch: Boolean = false,
     val manualIpOverride: String = "",
+    val setupCompleted: Boolean = false,
 ) {
     /** Normaliza dominio (para DuckDNS adiciona .duckdns.org automaticamente se faltar). */
     fun normalizedDomain(): String {
@@ -96,6 +97,7 @@ class WorkerPrefs(context: Context) {
             accessLog = prefs.getBoolean(KEY_ACCESS_LOG, true),
             autoStartOnLaunch = prefs.getBoolean(KEY_AUTO_START_LAUNCH, false),
             manualIpOverride = prefs.getString(KEY_MANUAL_IP, "")?.trim().orEmpty(),
+            setupCompleted = prefs.getBoolean(KEY_SETUP_COMPLETED, false),
         )
     }
 
@@ -114,7 +116,12 @@ class WorkerPrefs(context: Context) {
             .putBoolean(KEY_ACCESS_LOG, config.accessLog)
             .putBoolean(KEY_AUTO_START_LAUNCH, config.autoStartOnLaunch)
             .putString(KEY_MANUAL_IP, config.manualIpOverride.trim())
+            .putBoolean(KEY_SETUP_COMPLETED, config.setupCompleted)
             .apply()
+    }
+
+    fun markSetupCompleted(completed: Boolean) {
+        prefs.edit().putBoolean(KEY_SETUP_COMPLETED, completed).apply()
     }
 
     fun saveLastSyncedDns(domain: String, ip: String) {
@@ -144,6 +151,7 @@ class WorkerPrefs(context: Context) {
         private const val KEY_ACCESS_LOG = "access_log"
         private const val KEY_AUTO_START_LAUNCH = "auto_start_launch"
         private const val KEY_MANUAL_IP = "manual_ip"
+        private const val KEY_SETUP_COMPLETED = "setup_completed"
         private const val KEY_LAST_SYNCED_DOMAIN = "last_synced_domain"
         private const val KEY_LAST_SYNCED_IP = "last_synced_ip"
         private const val KEY_LAST_SYNCED_AT = "last_synced_at"

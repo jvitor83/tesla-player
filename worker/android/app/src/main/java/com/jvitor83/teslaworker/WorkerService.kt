@@ -284,7 +284,7 @@ class WorkerService : Service() {
             performDnsSync(config, domain, force = force)
         } catch (err: Exception) {
             WorkerRuntimeState.appendLog("ERRO DNS: ${err.message}")
-            WorkerRuntimeState.update { it.copy(dnsSyncSummary = "Erro DNS: ${err.message}") }
+            WorkerRuntimeState.update { it.copy(dnsSyncSummary = "Erro DNS: ${err.message}", dnsSynced = false) }
         } finally {
             WorkerRuntimeState.update { it.copy(busyAction = null) }
         }
@@ -371,7 +371,7 @@ class WorkerService : Service() {
                 "Nenhum IP local de Hotspot detectado ainda. Ligue o Roteador Wi-Fi (Hotspot) do Android."
             )
             WorkerRuntimeState.update {
-                it.copy(dnsSyncSummary = "Aguardando ligar o Hotspot Wi-Fi...")
+                it.copy(dnsSyncSummary = "Aguardando ligar o Hotspot Wi-Fi...", dnsSynced = false)
             }
             return
         }
@@ -385,7 +385,7 @@ class WorkerService : Service() {
         prefs.saveLastSyncedDns(domain, ip)
         val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
         WorkerRuntimeState.update {
-            it.copy(dnsSyncSummary = "$domain -> $ip (atualizado as $ts)")
+            it.copy(dnsSyncSummary = "$domain -> $ip (atualizado as $ts)", dnsSynced = true)
         }
         if (isPythonRunning()) {
             updateForegroundNotification("Ativo: ${config.publicUrl()} ($ip)")

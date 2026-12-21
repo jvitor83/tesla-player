@@ -14,6 +14,9 @@ import java.net.URLEncoder
 interface DnsProviderClient {
     val providerName: String
 
+    /** Valida credenciais e dominio na API do provedor. Retorna mensagem amigavel de sucesso. */
+    fun testConnection(domain: String, currentLocalIp: String?, log: (String) -> Unit): String
+
     /** Atualiza o registro A de [domain] para [ipv4]. */
     fun updateARecord(domain: String, ipv4: String, log: (String) -> Unit)
 
@@ -67,6 +70,22 @@ class DuckDnsClient(private val token: String) : DnsProviderClient {
             "Use um subdominio DuckDNS simples, ex.: meu-tesla.duckdns.org"
         }
         return sub
+    }
+
+    override fun testConnection(domain: String, currentLocalIp: String?, log: (String) -> Unit): String {
+        val sub = extractSubdomain(domain)
+        return if (!currentLocalIp.isNullOrBlank()) {
+            updateARecord(domain, currentLocalIp, log)
+            "DuckDNS OK! $domain apontado para $currentLocalIp."
+        } else {
+            val url = "https://www.duckdns.org/update?domains=${enc(sub)}&token=${enc(token)}&txt=check&clear=true"
+            val resp = httpGetText(url)
+            if (!resp.trim().startsWith("OK")) {
+                throw IOException("DuckDNS retornou '$resp'. Confira se o subdominio existe na sua conta e se o token esta correto.")
+            }
+            log("DuckDNS: credenciais validadas para $domain (OK)")
+            "DuckDNS OK! Dominio $domain e token validados."
+        }
     }
 
     override fun updateARecord(domain: String, ipv4: String, log: (String) -> Unit) {
@@ -159,6 +178,19 @@ class CloudflareDnsClient(
             "Nao foi possivel localizar a zona Cloudflare para '$domain'. " +
                 "Verifique se o API Token tem permissao Zone:Zone:Read ou informe o Zone ID manualmente."
         )
+    }
+
+    override fun testConnection(domain: String, currentLocalIp: String?, log: (String) -> Unit): String {
+        val cleanDomain = domain.trim().lowercase().trimEnd('.')
+        require(cleanDomain.contains(".")) { "Informe um dominio completo, ex.: cell.seudominio.com" }
+        val zoneId = resolveZoneId(cleanDomain, log)
+        cfRequest("GET", "/zones/$zoneId/dns_records?per_page=1")
+        if (!currentLocalIp.isNullOrBlank()) {
+            updateARecord(cleanDomain, currentLocalIp, log)
+            return "Cloudflare OK! Zona conectada e $cleanDomain -> $currentLocalIp."
+        }
+        log("Cloudflare: token e zona ($zoneId) validados com sucesso.")
+        return "Cloudflare OK! Token e zona validados para $cleanDomain."
     }
 
     override fun updateARecord(domain: String, ipv4: String, log: (String) -> Unit) {

@@ -3,12 +3,19 @@
     <color name="bg_root">#0B0D10</color>
     <color name="bg_card">#151921</color>
     <color name="bg_input">#1C222D</color>
+    <color name="bg_info">#132035</color>
+    <color name="bg_success">#0F291E</color>
     <color name="border_subtle">#2A3241</color>
+    <color name="border_info">#2563EB</color>
+    <color name="border_success">#22C55E</color>
     <color name="text_primary">#F3F5F8</color>
     <color name="text_secondary">#9AA4B2</color>
+    <color name="text_success">#4ADE80</color>
+    <color name="text_warn">#FBBF24</color>
+    <color name="text_error">#F87171</color>
     <color name="accent_blue">#2563EB</color>
-    <color name="status_ok">#15803D</color>
-    <color name="status_warn">#B45309</color>
-    <color name="status_error">#B91C1C</color>
-    <color name="status_muted">#334155</color>
+    <color name="status_ok">#16A34A</color>
+    <color name="status_warn">#D97706</color>
+    <color name="status_error">#DC2626</color>
+    <color name="status_muted">#475569</color>
 </resources>
