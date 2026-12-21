@@ -58,12 +58,14 @@ interface YouTubePlayerDeckProps {
   isViewportMaximized: boolean;
   isLiked: boolean;
   repeatMode: RepeatMode;
+  canSkipOnLoadError: boolean;
   onToggleViewportMaximize: () => void;
   onSetViewportMaximized: (maximized: boolean) => void;
   onSelectQueueVideo: (video: YouTubeVideo, index: number) => void;
   onNextVideo: () => void;
   onPrevVideo: () => void;
   onVideoEnded: () => void;
+  onLoadFailedSkip: () => boolean;
   onCycleRepeatMode: () => void;
   onToggleLike: (video: YouTubeVideo) => void;
   onPlaybackProgress?: (currentTimeSec: number, durationSec: number) => void;
@@ -79,12 +81,14 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
   isViewportMaximized,
   isLiked,
   repeatMode,
+  canSkipOnLoadError,
   onToggleViewportMaximize,
   onSetViewportMaximized,
   onSelectQueueVideo,
   onNextVideo,
   onPrevVideo,
   onVideoEnded,
+  onLoadFailedSkip,
   onCycleRepeatMode,
   onToggleLike,
   onPlaybackProgress,
@@ -425,12 +429,14 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
           isPlaying={isPlaying}
           isMuted={isMuted}
           loopCurrentVideo={shouldLoopCurrentVideo}
+          canSkipOnLoadError={canSkipOnLoadError}
           onPlayStateChange={(playing) => setIsPlaying(playing)}
           onMuteStateChange={(muted) => setIsMuted(muted)}
           onTimeUpdate={handlePlayerTimeUpdate}
           onBufferUpdate={handlePlayerBufferUpdate}
           onSeekingStateChange={handlePlayerSeekingChange}
           onEnded={onVideoEnded}
+          onLoadFailedSkip={onLoadFailedSkip}
         />
 
         {/* Transparent Canvas Heartbeat */}

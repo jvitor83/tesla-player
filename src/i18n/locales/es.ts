@@ -280,8 +280,9 @@ export const es: Record<TranslationKey, string> = {
   'localPlayer.streaming':
     'Streaming YouTube ({videoId}) • MP4Box.js + WASM Worker -> {renderer} <canvas> @ 30fps + <audio>',
   'localPlayer.resumingAt': 'Reanudando reproducción en {time}...',
-  'localPlayer.attemptPrefix': 'Intento {attempt}: ',
-  'localPlayer.retryingIn1s': '{message} Reintentando en 1s... (intento {attempt})',
+  'localPlayer.attemptPrefix': 'Intento {attempt}/{max}: ',
+  'localPlayer.retryingIn1s':
+    '{message} Reintentando en 1s... (intento {attempt}/{max})',
   'localPlayer.connectingWorker':
     '{prefix}Conectando stream de YouTube ({videoId}) vía Stream Worker Gateway...',
   'localPlayer.workerNoH264':
@@ -308,7 +309,11 @@ export const es: Record<TranslationKey, string> = {
   'localPlayer.demuxError': 'Error al demuxar stream MP4',
   'localPlayer.videoLoadError': 'Error al cargar el video "{title}" ({videoId}): {msg}',
   'localPlayer.streamError': 'Error de stream ({videoId}): {msg}',
-  'localPlayer.retryingLabel': 'Reintentando en 1s... (intento {attempt})',
+  'localPlayer.retryingLabel':
+    'Reintentando en 1s... (intento {attempt}/{max})',
+  'localPlayer.skippingNext':
+    'Error tras {max} intentos. Pasando a la siguiente pista...',
+  'localPlayer.exhausted': 'No se pudo cargar tras {max} intentos.',
   'localPlayer.retryBtn': 'Reintentar ({videoId})',
 
   'cors.workerUnauthorized':

@@ -437,6 +437,15 @@ export function App() {
   );
   const [resumeKey, setResumeKey] = useState<number>(0);
   const [repeatMode, setRepeatMode] = useState<RepeatMode>('off');
+  const [consecutiveLoadSkips, setConsecutiveLoadSkips] = useState<number>(0);
+  const consecutiveLoadSkipsRef = useRef<number>(0);
+
+  const resetConsecutiveLoadSkips = useCallback(() => {
+    if (consecutiveLoadSkipsRef.current !== 0) {
+      consecutiveLoadSkipsRef.current = 0;
+      setConsecutiveLoadSkips(0);
+    }
+  }, []);
 
   // Refs for per-account playback resume persistence
   const hasRestoredResumeRef = useRef<boolean>(Boolean(initialResume));
@@ -502,6 +511,7 @@ export function App() {
 
   const restorePlaybackForProfile = useCallback(
     (profile: GoogleUserProfile | null): boolean => {
+      resetConsecutiveLoadSkips();
       const saved = loadResumeStateForProfile(profile);
       if (saved) {
         setQueue(saved.queue);
@@ -526,10 +536,11 @@ export function App() {
       hasRestoredResumeRef.current = false;
       return false;
     },
-    []
+    [resetConsecutiveLoadSkips]
   );
 
   const resetPlaybackToDefaultCatalog = useCallback(() => {
+    resetConsecutiveLoadSkips();
     const fallbackQueue = DEFAULT_PLAYLISTS[0].items || DEFAULT_FEATURED_VIDEOS;
     const fallbackVideo = fallbackQueue[0] || DEFAULT_FEATURED_VIDEOS[0];
     setQueue(fallbackQueue);
@@ -548,13 +559,15 @@ export function App() {
       durationSec: 0,
       dirty: false,
     };
-  }, []);
+  }, [resetConsecutiveLoadSkips]);
 
   // Persist active account playback progress (throttled every ~3s, immediately when reaching end)
   const handlePlaybackProgress = useCallback(
     (currentTimeSec: number, durationSec: number) => {
       // Ignore reset/loading ticks before stream duration is known so we never clobber a saved timestamp
       if (durationSec <= 0) return;
+
+      resetConsecutiveLoadSkips();
 
       const reachedEnd =
         durationSec > 10 && currentTimeSec >= durationSec - 4;
@@ -577,7 +590,7 @@ export function App() {
         );
       }
     },
-    [persistResumeSnapshot]
+    [persistResumeSnapshot, resetConsecutiveLoadSkips]
   );
 
   // Flush exact playback timestamp on page unload, sleep, or tab hide (important for Tesla browser)
@@ -647,6 +660,7 @@ export function App() {
       const nextTitle = playlistTitle || activePlaylistTitle;
 
       setResumeStartSeconds(0);
+      resetConsecutiveLoadSkips();
       setCurrentVideo(video);
       pushToWatchHistory(video);
       if (customQueue && customQueue.length > 0) {
@@ -681,6 +695,7 @@ export function App() {
       persistResumeSnapshot,
       pushToWatchHistory,
       queue,
+      resetConsecutiveLoadSkips,
     ]
   );
 
@@ -688,6 +703,7 @@ export function App() {
   const handleSelectQueueVideo = useCallback(
     (video: YouTubeVideo, index: number) => {
       setResumeStartSeconds(0);
+      resetConsecutiveLoadSkips();
       setCurrentQueueIndex(index);
       setCurrentVideo(video);
       pushToWatchHistory(video);
@@ -707,7 +723,13 @@ export function App() {
         latestPlaybackRef.current
       );
     },
-    [activePlaylistTitle, persistResumeSnapshot, pushToWatchHistory, queue]
+    [
+      activePlaylistTitle,
+      persistResumeSnapshot,
+      pushToWatchHistory,
+      queue,
+      resetConsecutiveLoadSkips,
+    ]
   );
 
   // Advance playback to a specific index in the current queue
@@ -757,19 +779,32 @@ export function App() {
   // Next / Prev in Continuous Playlist Queue
   const handleNextVideo = useCallback(() => {
     if (queue.length === 0) return;
+    resetConsecutiveLoadSkips();
     const nextIdx = (currentQueueIndex + 1) % queue.length;
     advanceToQueueIndex(nextIdx);
-  }, [advanceToQueueIndex, currentQueueIndex, queue.length]);
+  }, [
+    advanceToQueueIndex,
+    currentQueueIndex,
+    queue.length,
+    resetConsecutiveLoadSkips,
+  ]);
 
   const handlePrevVideo = useCallback(() => {
     if (queue.length === 0) return;
+    resetConsecutiveLoadSkips();
     const prevIdx = (currentQueueIndex - 1 + queue.length) % queue.length;
     advanceToQueueIndex(prevIdx);
-  }, [advanceToQueueIndex, currentQueueIndex, queue.length]);
+  }, [
+    advanceToQueueIndex,
+    currentQueueIndex,
+    queue.length,
+    resetConsecutiveLoadSkips,
+  ]);
 
   // End-of-video behavior according to active repeatMode
   const handleVideoEnded = useCallback(() => {
     if (queue.length === 0) return;
+    resetConsecutiveLoadSkips();
     if (repeatMode === 'track') {
       setResumeStartSeconds(0);
       setResumeKey((k) => k + 1);
@@ -785,6 +820,34 @@ export function App() {
     if (nextIdx < queue.length) {
       advanceToQueueIndex(nextIdx);
     }
+  }, [
+    advanceToQueueIndex,
+    currentQueueIndex,
+    queue.length,
+    repeatMode,
+    resetConsecutiveLoadSkips,
+  ]);
+
+  // Skip to the next track in the queue after a video fails all auto-retry attempts,
+  // stopping if the whole queue fails consecutively (e.g. offline) or at the end when repeat is off.
+  const handleVideoLoadFailed = useCallback((): boolean => {
+    if (queue.length <= 1) return false;
+    if (consecutiveLoadSkipsRef.current >= queue.length - 1) return false;
+
+    const nextIdx =
+      repeatMode === 'off'
+        ? currentQueueIndex + 1
+        : (currentQueueIndex + 1) % queue.length;
+
+    if (nextIdx >= queue.length || nextIdx === currentQueueIndex) {
+      return false;
+    }
+
+    const nextSkipCount = consecutiveLoadSkipsRef.current + 1;
+    consecutiveLoadSkipsRef.current = nextSkipCount;
+    setConsecutiveLoadSkips(nextSkipCount);
+    advanceToQueueIndex(nextIdx);
+    return true;
   }, [advanceToQueueIndex, currentQueueIndex, queue.length, repeatMode]);
 
   // Toggle Like in Library
@@ -1806,6 +1869,10 @@ export function App() {
   }, []);
 
   const isCurrentVideoLiked = likedVideos.some((v) => v.id === currentVideo.id);
+  const canSkipOnLoadError =
+    queue.length > 1 &&
+    consecutiveLoadSkips < queue.length - 1 &&
+    (repeatMode !== 'off' || currentQueueIndex + 1 < queue.length);
 
   return (
     <div className="tesla-shell tesla-shell--drive-active">
@@ -1836,6 +1903,7 @@ export function App() {
               isViewportMaximized={isViewportMaximized}
               isLiked={isCurrentVideoLiked}
               repeatMode={repeatMode}
+              canSkipOnLoadError={canSkipOnLoadError}
               onToggleViewportMaximize={() =>
                 setIsViewportMaximized((prev) => !prev)
               }
@@ -1844,6 +1912,7 @@ export function App() {
               onNextVideo={handleNextVideo}
               onPrevVideo={handlePrevVideo}
               onVideoEnded={handleVideoEnded}
+              onLoadFailedSkip={handleVideoLoadFailed}
               onCycleRepeatMode={handleCycleRepeatMode}
               onToggleLike={handleToggleLike}
               onPlaybackProgress={handlePlaybackProgress}

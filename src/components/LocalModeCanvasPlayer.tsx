@@ -27,6 +27,9 @@ const LOAD_RETRY_DELAY_MS = 1_000;
 const BUFFER_AHEAD_PAUSE_SEC = 55;
 const MAX_RETAINED_SAMPLES = 2400;
 const KEEP_BEHIND_SEC = 25;
+const MAX_LOAD_ATTEMPTS = 3;
+
+type LoadRetryPhase = 'idle' | 'retrying' | 'skipping' | 'exhausted';
 
 export interface CanvasPlayerHandle {
   play: () => void;
@@ -46,12 +49,14 @@ interface LocalModeCanvasPlayerProps {
   isPlaying: boolean;
   isMuted: boolean;
   loopCurrentVideo: boolean;
+  canSkipOnLoadError?: boolean;
   onPlayStateChange: (playing: boolean) => void;
   onMuteStateChange: (muted: boolean) => void;
   onTimeUpdate?: (currentTimeSec: number, durationSec: number) => void;
   onBufferUpdate?: (bufferedStartSec: number, bufferedEndSec: number) => void;
   onSeekingStateChange?: (isSeeking: boolean) => void;
   onEnded: () => void;
+  onLoadFailedSkip?: () => boolean;
 }
 
 interface ExtractedVideoSample {
@@ -145,12 +150,14 @@ export const LocalModeCanvasPlayer = forwardRef<
       isPlaying,
       isMuted,
       loopCurrentVideo,
+      canSkipOnLoadError = false,
       onPlayStateChange,
       onMuteStateChange,
       onTimeUpdate,
       onBufferUpdate,
       onSeekingStateChange,
       onEnded,
+      onLoadFailedSkip,
     },
     ref
   ) => {
@@ -192,6 +199,7 @@ export const LocalModeCanvasPlayer = forwardRef<
     const [streamError, setStreamError] = useState<string | null>(null);
     const [isBufferingStream, setIsBufferingStream] = useState<boolean>(false);
     const [retryAttempt, setRetryAttempt] = useState<number>(0);
+    const [retryPhase, setRetryPhase] = useState<LoadRetryPhase>('idle');
 
     const clearRetryTimer = useCallback(() => {
       if (retryTimerRef.current !== null) {
@@ -203,12 +211,14 @@ export const LocalModeCanvasPlayer = forwardRef<
     const isPlayingRef = useRef<boolean>(isPlaying);
     const isMutedRef = useRef<boolean>(isMuted);
     const loopCurrentVideoRef = useRef<boolean>(loopCurrentVideo);
+    const canSkipOnLoadErrorRef = useRef<boolean>(canSkipOnLoadError);
     const onPlayStateChangeRef = useRef(onPlayStateChange);
     const onMuteStateChangeRef = useRef(onMuteStateChange);
     const onTimeUpdateRef = useRef(onTimeUpdate);
     const onBufferUpdateRef = useRef(onBufferUpdate);
     const onSeekingStateChangeRef = useRef(onSeekingStateChange);
     const onEndedRef = useRef(onEnded);
+    const onLoadFailedSkipRef = useRef(onLoadFailedSkip);
     const videoTitleRef = useRef(videoTitle);
     const initialStartSecondsRef = useRef<number>(initialStartSeconds);
     const pendingInitialSeekRef = useRef<number | null>(null);
@@ -230,24 +240,28 @@ export const LocalModeCanvasPlayer = forwardRef<
       isPlayingRef.current = isPlaying;
       isMutedRef.current = isMuted;
       loopCurrentVideoRef.current = loopCurrentVideo;
+      canSkipOnLoadErrorRef.current = canSkipOnLoadError;
       onPlayStateChangeRef.current = onPlayStateChange;
       onMuteStateChangeRef.current = onMuteStateChange;
       onTimeUpdateRef.current = onTimeUpdate;
       onBufferUpdateRef.current = onBufferUpdate;
       onSeekingStateChangeRef.current = onSeekingStateChange;
       onEndedRef.current = onEnded;
+      onLoadFailedSkipRef.current = onLoadFailedSkip;
       videoTitleRef.current = videoTitle;
       initialStartSecondsRef.current = initialStartSeconds;
     }, [
       isPlaying,
       isMuted,
       loopCurrentVideo,
+      canSkipOnLoadError,
       onPlayStateChange,
       onMuteStateChange,
       onTimeUpdate,
       onBufferUpdate,
       onSeekingStateChange,
       onEnded,
+      onLoadFailedSkip,
       videoTitle,
       initialStartSeconds,
     ]);
@@ -1331,6 +1345,7 @@ export const LocalModeCanvasPlayer = forwardRef<
           clearRetryTimer();
           retryCountRef.current = 0;
           setRetryAttempt(0);
+          setRetryPhase('idle');
           setStreamError(null);
 
           displaySizeRef.current = { width: trackWidth, height: trackHeight };
@@ -1576,10 +1591,12 @@ export const LocalModeCanvasPlayer = forwardRef<
           retryCountRef.current = 0;
           setRetryAttempt(0);
         }
+        setRetryPhase('idle');
         const attemptPrefix =
           retryCountRef.current > 0
             ? t('localPlayer.attemptPrefix', {
                 attempt: retryCountRef.current + 1,
+                max: MAX_LOAD_ATTEMPTS,
               })
             : '';
 
@@ -1600,27 +1617,57 @@ export const LocalModeCanvasPlayer = forwardRef<
           statusMessage?: string
         ) => {
           if (sessionId !== loadSessionIdRef.current) return;
-          const nextRetry = retryCountRef.current + 1;
-          retryCountRef.current = nextRetry;
-          setRetryAttempt(nextRetry);
+          const failedAttempts = retryCountRef.current + 1;
+          retryCountRef.current = failedAttempts;
+          setRetryAttempt(failedAttempts);
           setIsBufferingStream(false);
           setStreamError(errorMessage);
-          setStatusText(
-            statusMessage ||
-              t('localPlayer.retryingIn1s', {
-                message: errorMessage,
-                attempt: nextRetry + 1,
-              })
-          );
           clearRetryTimer();
-          retryTimerRef.current = window.setTimeout(() => {
-            retryTimerRef.current = null;
-            if (sessionId !== loadSessionIdRef.current) return;
-            void startVideoSessionRef.current({
-              isRetry: true,
-              forceRefresh: true,
-            });
-          }, LOAD_RETRY_DELAY_MS);
+
+          if (failedAttempts < MAX_LOAD_ATTEMPTS) {
+            setRetryPhase('retrying');
+            setStatusText(
+              statusMessage ||
+                t('localPlayer.retryingIn1s', {
+                  message: errorMessage,
+                  attempt: failedAttempts + 1,
+                  max: MAX_LOAD_ATTEMPTS,
+                })
+            );
+            retryTimerRef.current = window.setTimeout(() => {
+              retryTimerRef.current = null;
+              if (sessionId !== loadSessionIdRef.current) return;
+              void startVideoSessionRef.current({
+                isRetry: true,
+                forceRefresh: true,
+              });
+            }, LOAD_RETRY_DELAY_MS);
+            return;
+          }
+
+          if (canSkipOnLoadErrorRef.current && onLoadFailedSkipRef.current) {
+            setRetryPhase('skipping');
+            setStatusText(
+              t('localPlayer.skippingNext', { max: MAX_LOAD_ATTEMPTS })
+            );
+            retryTimerRef.current = window.setTimeout(() => {
+              retryTimerRef.current = null;
+              if (sessionId !== loadSessionIdRef.current) return;
+              const skipped = onLoadFailedSkipRef.current?.();
+              if (!skipped && sessionId === loadSessionIdRef.current) {
+                setRetryPhase('exhausted');
+                setStatusText(
+                  t('localPlayer.exhausted', { max: MAX_LOAD_ATTEMPTS })
+                );
+                pauseSynchronized();
+              }
+            }, LOAD_RETRY_DELAY_MS);
+            return;
+          }
+
+          setRetryPhase('exhausted');
+          setStatusText(t('localPlayer.exhausted', { max: MAX_LOAD_ATTEMPTS }));
+          pauseSynchronized();
         };
 
         try {
@@ -1769,6 +1816,7 @@ export const LocalModeCanvasPlayer = forwardRef<
       [
         clearRetryTimer,
         emitTimeUpdate,
+        pauseSynchronized,
         resetActivePlayback,
         streamAndDemuxMp4Url,
         videoId,
@@ -2191,14 +2239,37 @@ export const LocalModeCanvasPlayer = forwardRef<
             >
               {streamError || statusText}
             </div>
-            {streamError && retryAttempt > 0 && (
+            {streamError && retryPhase === 'retrying' && retryAttempt > 0 && (
               <div
                 style={{
                   fontSize: '12px',
                   color: '#9fb0c7',
                 }}
               >
-                {tr('localPlayer.retryingLabel', { attempt: retryAttempt + 1 })}
+                {tr('localPlayer.retryingLabel', {
+                  attempt: retryAttempt + 1,
+                  max: MAX_LOAD_ATTEMPTS,
+                })}
+              </div>
+            )}
+            {streamError && retryPhase === 'skipping' && (
+              <div
+                style={{
+                  fontSize: '12px',
+                  color: '#9fb0c7',
+                }}
+              >
+                {tr('localPlayer.skippingNext', { max: MAX_LOAD_ATTEMPTS })}
+              </div>
+            )}
+            {streamError && retryPhase === 'exhausted' && (
+              <div
+                style={{
+                  fontSize: '12px',
+                  color: '#9fb0c7',
+                }}
+              >
+                {tr('localPlayer.exhausted', { max: MAX_LOAD_ATTEMPTS })}
               </div>
             )}
             {streamError && (
@@ -2206,7 +2277,7 @@ export const LocalModeCanvasPlayer = forwardRef<
                 type="button"
                 className="canvas-hud-btn canvas-hud-btn--active"
                 onClick={() =>
-                  void startVideoSession({ isRetry: true, forceRefresh: true })
+                  void startVideoSession({ isRetry: false, forceRefresh: true })
                 }
               >
                 <RefreshCw size={12} />
