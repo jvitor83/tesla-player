@@ -272,6 +272,13 @@ export function describeStreamResolutionError(
       return t('cors.workerUnauthorized');
     case 'YOUTUBE_BOT_CHECK':
       return t('cors.youtubeBotCheck');
+    case 'YOUTUBE_UNPLAYABLE':
+    case 'YOUTUBE_ERROR':
+      return t('cors.youtubeUnplayable', {
+        detail: resolved.errorMessage || resolved.errorCode,
+      });
+    case 'STREAM_FORBIDDEN':
+      return t('cors.streamForbidden');
     case 'WORKER_UNREACHABLE':
       return t('cors.workerUnreachable', {
         detail: resolved.errorMessage || 'timeout',
@@ -537,20 +544,40 @@ async function querySingleInstance(
     const vStreams = nonLbryStreams.length > 0 ? nonLbryStreams : allVStreams;
     const aStreams = data.audioStreams || [];
 
-    // Prefer itag=18 (360p muxed H.264 MP4)
-    const mp4Stream =
-      vStreams.find((s) => s.itag === 18) ||
-      vStreams.find(
-        (s) =>
-          (s.mimeType?.includes('mp4') ||
-            s.format?.toUpperCase().includes('MPEG_4')) &&
-          !s.videoOnly
-      ) ||
-      vStreams.find(
-        (s) =>
-          s.mimeType?.includes('mp4') ||
+    const isMp4Piped = (s: PipedStreamItem) =>
+      Boolean(
+        s.mimeType?.toLowerCase().includes('mp4') ||
           s.format?.toUpperCase().includes('MPEG_4')
       );
+    const isAvcPiped = (s: PipedStreamItem) => {
+      const codec = (s.codec || s.mimeType || '').toLowerCase();
+      return (
+        s.itag === 18 ||
+        s.itag === 22 ||
+        s.itag === 133 ||
+        s.itag === 134 ||
+        s.itag === 135 ||
+        s.itag === 136 ||
+        s.itag === 137 ||
+        s.itag === 160 ||
+        s.itag === 298 ||
+        s.itag === 299 ||
+        codec.includes('avc1') ||
+        codec.includes('avc3')
+      );
+    };
+
+    // Prefer itag=18 (360p muxed H.264 MP4), then muxed H.264 MP4, then adaptive H.264 MP4, then other MP4
+    const preferredAdaptiveItags = [134, 135, 136, 298, 133, 137, 299, 160];
+    const mp4Stream =
+      vStreams.find((s) => s.itag === 18) ||
+      vStreams.find((s) => isMp4Piped(s) && isAvcPiped(s) && !s.videoOnly) ||
+      preferredAdaptiveItags
+        .map((itag) => vStreams.find((s) => s.itag === itag))
+        .find((s): s is PipedStreamItem => Boolean(s)) ||
+      vStreams.find((s) => isMp4Piped(s) && isAvcPiped(s)) ||
+      vStreams.find((s) => isMp4Piped(s) && !s.videoOnly) ||
+      vStreams.find((s) => isMp4Piped(s));
 
     const bestAudio = pickBestOriginalPipedAudio(aStreams);
 
@@ -612,22 +639,44 @@ async function querySingleInstance(
     const formatStreams = data.formatStreams || [];
     const adaptiveFormats = data.adaptiveFormats || [];
 
-    const muxedMp4 = formatStreams.find(
-      (f) =>
+    const isMp4Invidious = (f: InvidiousStreamItem) =>
+      Boolean(
         f.url &&
-        (String(f.itag) === '18' ||
-          f.container === 'mp4' ||
-          f.type?.includes('video/mp4'))
-    );
+          (f.container?.toLowerCase() === 'mp4' ||
+            f.type?.toLowerCase().includes('video/mp4'))
+      );
+    const isAvcInvidious = (f: InvidiousStreamItem) => {
+      const desc = `${f.type || ''} ${f.encoding || ''}`.toLowerCase();
+      const itag = String(f.itag || '');
+      return (
+        ['18', '22', '133', '134', '135', '136', '137', '160', '298', '299'].includes(
+          itag
+        ) ||
+        desc.includes('avc1') ||
+        desc.includes('avc3') ||
+        desc.includes('h264')
+      );
+    };
+
+    const preferredInvidiousItags = ['134', '135', '136', '298', '133', '137', '299', '160'];
+    const selectedVideo =
+      formatStreams.find((f) => f.url && String(f.itag) === '18') ||
+      formatStreams.find((f) => isMp4Invidious(f) && isAvcInvidious(f)) ||
+      formatStreams.find((f) => isMp4Invidious(f)) ||
+      preferredInvidiousItags
+        .map((itag) => adaptiveFormats.find((f) => f.url && String(f.itag) === itag))
+        .find((f): f is InvidiousStreamItem => Boolean(f)) ||
+      adaptiveFormats.find((f) => isMp4Invidious(f) && isAvcInvidious(f)) ||
+      adaptiveFormats.find((f) => isMp4Invidious(f));
 
     const audioCandidate = pickBestOriginalInvidiousAudio(adaptiveFormats);
 
-    if (!muxedMp4?.url) {
-      logs.push(`${instance.name}: No MP4 formatStreams available.`);
+    if (!selectedVideo?.url) {
+      logs.push(`${instance.name}: No compatible MP4 streams available.`);
       throw new Error('No MP4 formatStreams');
     }
 
-    const resolvedMp4 = withLocalCorsParam(muxedMp4.url, instance.baseUrl);
+    const resolvedMp4 = withLocalCorsParam(selectedVideo.url, instance.baseUrl);
     const resolvedAudio = audioCandidate?.url
       ? withLocalCorsParam(audioCandidate.url, instance.baseUrl)
       : resolvedMp4;
@@ -658,7 +707,10 @@ async function querySingleInstance(
       title: data.title,
       mp4Url: resolvedMp4,
       audioUrl: resolvedAudio,
-      codecLabel: muxedMp4.encoding || 'itag=18 H.264 / AAC (local=true)',
+      codecLabel:
+        selectedVideo.encoding ||
+        selectedVideo.type ||
+        'itag=18 H.264 / AAC (local=true)',
       instanceName: `${instance.name} • YouTube (${normalizedId})`,
       isFallback: false,
       logs,
@@ -703,7 +755,7 @@ export async function resolveCorsStreamsForVideo(
         if (cfWorkerToken) {
           workerHeaders.Authorization = `Bearer ${cfWorkerToken}`;
         }
-        const cfRes = await fetchWithTimeout(`${cfWorkerUrl}/info?id=${normalizedId}`, 15000, {
+        const cfRes = await fetchWithTimeout(`${cfWorkerUrl}/info?id=${normalizedId}`, 25000, {
           headers: workerHeaders,
         });
         if (cfRes.ok) {

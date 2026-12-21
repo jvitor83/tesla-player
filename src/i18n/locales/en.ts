@@ -317,6 +317,10 @@ export const en = {
     'Invalid or missing Worker access token (HTTP 401). Set the token in Worker settings or open your setup link (#worker=...&token=...).',
   'cors.youtubeBotCheck':
     'YouTube blocked the Worker IP with anti-bot verification ("Sign in to confirm you\'re not a bot"). Try another video or check your Worker setup.',
+  'cors.youtubeUnplayable':
+    'YouTube reported this video as unavailable or restricted for this region/account ({detail}).',
+  'cors.streamForbidden':
+    'YouTube temporarily rejected media download for this stream (HTTP 403). Retrying automatically or try another video.',
   'cors.workerUnreachable':
     'Could not reach the Worker ({detail}). Check the configured URL.',
   'cors.workerFailed': 'Worker could not resolve the video: {detail}.',

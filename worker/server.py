@@ -8,6 +8,7 @@ import re
 import socket
 import ssl
 import sys
+import threading
 import time
 import zlib
 from datetime import datetime, timezone
@@ -240,10 +241,183 @@ def parse_iptv_timeout(raw_val):
         return IPTV_DEFAULT_TIMEOUT
 
 
+DEFAULT_WEB_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+VISIONOS_USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+)
+VISIONOS_COMPAT_USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+)
+IOS_PRODUCER_USER_AGENT = (
+    "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+)
+TV_SAMSUNG_USER_AGENT = (
+    "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.5) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) 85.0.4183.93/6.5 TV Safari/537.36"
+)
+ANDROID_KIDS_USER_AGENT = (
+    "com.google.android.apps.youtube.kids/10.17.0 (Linux; U; Android 11) gzip"
+)
+ANDROID_USER_AGENT = (
+    "com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip"
+)
+IOS_USER_AGENT = (
+    "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+)
+
+GOOGLEVIDEO_UA_BY_CLIENT = {
+    "VISIONOS": VISIONOS_USER_AGENT,
+    "IOS_PRODUCER": IOS_PRODUCER_USER_AGENT,
+    "TVHTML5": TV_SAMSUNG_USER_AGENT,
+    "ANDROID_KIDS": ANDROID_KIDS_USER_AGENT,
+    "ANDROID": ANDROID_USER_AGENT,
+    "IOS": IOS_USER_AGENT,
+}
+
+INNERTUBE_CLIENTS = (
+    {
+        "key": "visionos",
+        "client_name": "VISIONOS",
+        "client_id": "101",
+        "client_version": "1.02",
+        "user_agent": VISIONOS_USER_AGENT,
+        "needs_sts": False,
+        "client_fields": {
+            "deviceMake": "Apple",
+            "deviceModel": "RealityDevice17,1",
+            "userAgent": VISIONOS_USER_AGENT,
+            "osName": "visionOS",
+            "osVersion": "26.5.23O471",
+        },
+    },
+    {
+        "key": "ios_producer",
+        "client_name": "IOS_PRODUCER",
+        "client_id": "92",
+        "client_version": "0.147.945",
+        "user_agent": IOS_PRODUCER_USER_AGENT,
+        "needs_sts": False,
+        "client_fields": {
+            "deviceMake": "Apple",
+            "deviceModel": "iPhone16,2",
+            "userAgent": IOS_PRODUCER_USER_AGENT,
+            "osName": "iPhone",
+            "osVersion": "18.3.2.22D82",
+        },
+    },
+    {
+        "key": "visionos_compat",
+        "client_name": "VISIONOS",
+        "client_id": "101",
+        "client_version": "0.1",
+        "user_agent": VISIONOS_COMPAT_USER_AGENT,
+        "needs_sts": False,
+        "client_fields": {
+            "deviceMake": "Apple",
+            "deviceModel": "RealityDevice14,1",
+            "userAgent": VISIONOS_COMPAT_USER_AGENT,
+            "osName": "visionOS",
+            "osVersion": "1.3.21O771",
+        },
+    },
+    {
+        "key": "tv_samsung",
+        "client_name": "TVHTML5",
+        "client_id": "7",
+        "client_version": "5.20260707",
+        "user_agent": TV_SAMSUNG_USER_AGENT,
+        "needs_sts": True,
+        "client_fields": {
+            "userAgent": TV_SAMSUNG_USER_AGENT,
+        },
+    },
+    {
+        "key": "android_kids",
+        "client_name": "ANDROID_KIDS",
+        "client_id": "18",
+        "client_version": "10.17.0",
+        "user_agent": ANDROID_KIDS_USER_AGENT,
+        "needs_sts": False,
+        "client_fields": {
+            "androidSdkVersion": 30,
+            "osName": "Android",
+            "osVersion": "11",
+        },
+    },
+    {
+        "key": "android",
+        "client_name": "ANDROID",
+        "client_id": "3",
+        "client_version": "21.26.364",
+        "user_agent": ANDROID_USER_AGENT,
+        "needs_sts": False,
+        "client_fields": {
+            "androidSdkVersion": 30,
+            "osName": "Android",
+            "osVersion": "11",
+        },
+    },
+    {
+        "key": "ios",
+        "client_name": "IOS",
+        "client_id": "5",
+        "client_version": "21.26.4",
+        "user_agent": IOS_USER_AGENT,
+        "needs_sts": False,
+        "client_fields": {
+            "deviceMake": "Apple",
+            "deviceModel": "iPhone16,2",
+            "userAgent": IOS_USER_AGENT,
+            "osName": "iPhone",
+            "osVersion": "18.3.2.22D82",
+        },
+    },
+)
+
+PREFERRED_H264_ITAGS = (134, 135, 136, 298, 133, 137, 299, 160)
+PREFERRED_AV1_ITAGS = (396, 397, 398, 395, 399, 394)
+KNOWN_H264_ITAGS = frozenset((18, 22, 133, 134, 135, 136, 137, 160, 298, 299))
+DEFAULT_SIGNATURE_TIMESTAMP = 20802001
+METADATA_CACHE_TTL_SECONDS = 1800  # 30 minutos
+PROBE_REJECT_HTTP_CODES = frozenset((400, 401, 403, 404, 410, 429))
+YOUTUBE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{11}$")
+
+_CACHE_LOCK = threading.Lock()
+_VISITOR_CACHE = {"value": "", "expires_at": 0.0}
+_STS_CACHE = {"value": 0, "expires_at": 0.0}
+
+
+def user_agent_for_googlevideo_url(target_url):
+    """Retorna um User-Agent compatível com o cliente InnerTube que gerou a URL googlevideo."""
+    if not target_url:
+        return DEFAULT_WEB_USER_AGENT
+    try:
+        client_vals = parse_qs(urlparse(target_url).query).get("c") or []
+        if client_vals:
+            client_key = client_vals[0].strip().upper()
+            if client_key in GOOGLEVIDEO_UA_BY_CLIENT:
+                return GOOGLEVIDEO_UA_BY_CLIENT[client_key]
+    except Exception:
+        pass
+    return DEFAULT_WEB_USER_AGENT
+
+
 class ResolveError(Exception):
     def __init__(self, message, code="RESOLVE_FAILED"):
         super().__init__(message)
         self.code = code
+
+
+def _read_response_text(res):
+    raw = res.read()
+    if (res.headers.get("Content-Encoding") or "").lower() == "gzip":
+        raw = gzip.decompress(raw)
+    return raw.decode("utf-8", errors="replace")
 
 
 def parse_xtags_acont(url):
@@ -259,6 +433,41 @@ def parse_xtags_acont(url):
     except Exception:
         pass
     return ""
+
+
+def is_drc_audio(fmt):
+    """Identifica faixas de áudio DRC (Dynamic Range Compression) para preferir o áudio padrão."""
+    if fmt.get("isDrc"):
+        return True
+    url = fmt.get("url") or ""
+    if not url:
+        return False
+    try:
+        xtags_vals = parse_qs(urlparse(url).query).get("xtags") or []
+        for raw in xtags_vals:
+            for part in raw.split(":"):
+                if part.strip().lower() == "drc=1":
+                    return True
+    except Exception:
+        pass
+    return False
+
+
+def is_aac_mp4_audio(fmt):
+    itag = fmt.get("itag")
+    if itag in (140, 139, 141):
+        return True
+    mime = (fmt.get("mimeType") or "").lower()
+    if "audio/mp4" not in mime:
+        return False
+    return "mp4a" in mime or "codecs=" not in mime
+
+
+def is_h264_mp4(fmt):
+    if fmt.get("itag") in KNOWN_H264_ITAGS:
+        return True
+    mime = (fmt.get("mimeType") or "").lower()
+    return "video/mp4" in mime and ("avc1" in mime or "avc3" in mime)
 
 
 def original_audio_priority(fmt):
@@ -298,100 +507,345 @@ def original_audio_priority(fmt):
     return 30
 
 
-def pick_best_original_audio(adaptive_formats):
-    """Seleciona o melhor stream de áudio MP4/AAC garantindo prioridade para o idioma original."""
-    mp4_audio = [
+def rank_audio_candidates(adaptive_formats):
+    """Ordena os streams de áudio priorizando idioma original, AAC (mp4a) e faixas não-DRC."""
+    aac_mp4 = [f for f in adaptive_formats if f.get("url") and is_aac_mp4_audio(f)]
+    other_mp4 = [
+        f
+        for f in adaptive_formats
+        if f.get("url") and not is_aac_mp4_audio(f) and "audio/mp4" in (f.get("mimeType") or "").lower()
+    ]
+    other_audio = [
         f
         for f in adaptive_formats
         if f.get("url")
-        and (
-            f.get("itag") in (140, 139)
-            or "audio/mp4" in (f.get("mimeType") or "").lower()
-        )
+        and (f.get("mimeType") or "").lower().startswith("audio/")
+        and "audio/mp4" not in (f.get("mimeType") or "").lower()
     ]
-    candidates = mp4_audio
-    if not candidates:
-        candidates = [
-            f
-            for f in adaptive_formats
-            if f.get("url") and (f.get("mimeType") or "").lower().startswith("audio/")
-        ]
-    if not candidates:
-        return None
 
     def audio_sort_key(fmt):
         itag = fmt.get("itag")
+        aac_rank = 2 if is_aac_mp4_audio(fmt) else (1 if "audio/mp4" in (fmt.get("mimeType") or "").lower() else 0)
         itag_rank = 3 if itag == 140 else (2 if itag == 139 else 1)
+        non_drc_rank = 0 if is_drc_audio(fmt) else 1
         bitrate = int(fmt.get("bitrate") or 0)
-        return (original_audio_priority(fmt), itag_rank, bitrate)
+        return (original_audio_priority(fmt), aac_rank, itag_rank, non_drc_rank, bitrate)
 
-    return max(candidates, key=audio_sort_key)
+    ordered = sorted(aac_mp4, key=audio_sort_key, reverse=True)
+    ordered.extend(sorted(other_mp4, key=audio_sort_key, reverse=True))
+    ordered.extend(sorted(other_audio, key=audio_sort_key, reverse=True))
+    return ordered
 
 
-def resolve_stream_for_video(video_id, origin):
-    # 1. Obter watch page para extrair visitorData, cookies e signatureTimestamp
-    watch_url = f"https://www.youtube.com/watch?v={video_id}"
-    watch_req = Request(
-        watch_url,
-        headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        },
+def pick_best_original_audio(adaptive_formats):
+    """Seleciona o melhor stream de áudio MP4/AAC garantindo prioridade para o idioma original."""
+    candidates = rank_audio_candidates(adaptive_formats)
+    return candidates[0] if candidates else None
+
+
+def rank_video_candidates(formats, adaptive):
+    """Separa candidatos de vídeo MP4 em H.264 prioritários e fallback MP4 (ex.: AV1) sem WebM."""
+    h264_candidates = []
+    seen_urls = set()
+
+    def add_candidate(target_list, fmt):
+        url = fmt.get("url")
+        if url and url not in seen_urls:
+            seen_urls.add(url)
+            target_list.append(fmt)
+
+    # 1. Muxed itag 18 (MP4 360p H.264 Baseline + AAC) com áudio original
+    itag18_candidates = sorted(
+        [f for f in formats if f.get("itag") == 18 and f.get("url")],
+        key=original_audio_priority,
+        reverse=True,
     )
+    for fmt in itag18_candidates:
+        add_candidate(h264_candidates, fmt)
 
-    with urlopen(watch_req, timeout=15, context=SSL_CTX) as watch_res:
-        raw_html = watch_res.read()
-        if watch_res.headers.get("Content-Encoding") == "gzip":
-            raw_html = gzip.decompress(raw_html)
-        watch_html = raw_html.decode("utf-8", errors="replace")
-        cookies_list = watch_res.headers.get_all("Set-Cookie") or []
-        set_cookie = ", ".join(cookies_list)
+    # 2. Outros formatos muxed MP4 H.264 (ex.: itag 22)
+    other_muxed_h264 = sorted(
+        [f for f in formats if f.get("url") and f.get("itag") != 18 and is_h264_mp4(f)],
+        key=original_audio_priority,
+        reverse=True,
+    )
+    for fmt in other_muxed_h264:
+        add_candidate(h264_candidates, fmt)
 
-    visitor_match = re.search(r'"visitorData":\s*"([^"]+)"', watch_html)
-    visitor_data = visitor_match.group(1) if visitor_match else ""
+    # 3. Adaptativos H.264 (avc1) na ordem ideal de fluidez/compatibilidade para o navegador Tesla
+    for preferred_itag in PREFERRED_H264_ITAGS:
+        for fmt in adaptive:
+            if fmt.get("itag") == preferred_itag and fmt.get("url") and is_h264_mp4(fmt):
+                add_candidate(h264_candidates, fmt)
 
-    sts_match = re.search(r'"signatureTimestamp":\s*(\d+)', watch_html)
-    signature_timestamp = int(sts_match.group(1)) if sts_match else 20767
+    # 4. Qualquer outro adaptativo MP4 H.264 restante, ordenado por altura próxima a 480p
+    remaining_h264 = [f for f in adaptive if f.get("url") and is_h264_mp4(f)]
+    remaining_h264.sort(key=lambda f: (abs(int(f.get("height") or 480) - 480), int(f.get("bitrate") or 0)))
+    for fmt in remaining_h264:
+        add_candidate(h264_candidates, fmt)
 
-    # 2. Consultar endpoint InnerTube como cliente VISIONOS
+    # 5. Fallback MP4 não-H.264 (ex.: AV1 av01 para WebCodecs quando o vídeo não tiver avc1)
+    fallback_mp4 = []
+    for preferred_itag in PREFERRED_AV1_ITAGS:
+        for fmt in adaptive:
+            if (
+                fmt.get("itag") == preferred_itag
+                and fmt.get("url")
+                and "video/mp4" in (fmt.get("mimeType") or "").lower()
+            ):
+                add_candidate(fallback_mp4, fmt)
+
+    other_mp4 = [
+        f
+        for f in (list(formats) + list(adaptive))
+        if f.get("url") and "video/mp4" in (f.get("mimeType") or "").lower()
+    ]
+    other_mp4.sort(key=lambda f: (abs(int(f.get("height") or 480) - 480), int(f.get("bitrate") or 0)))
+    for fmt in other_mp4:
+        add_candidate(fallback_mp4, fmt)
+
+    return h264_candidates, fallback_mp4
+
+
+def fetch_visitor_data(video_id=None, force_refresh=False):
+    """Obtém visitorData de forma rápida (sw.js_data -> visitor_id -> watch com SOCS=CAI) e faz cache."""
+    now = time.time()
+    if not force_refresh:
+        with _CACHE_LOCK:
+            if _VISITOR_CACHE["value"] and _VISITOR_CACHE["expires_at"] > now:
+                return _VISITOR_CACHE["value"]
+
+    visitor_data = ""
+
+    # 1. sw.js_data (~4 KB, sem redirecionamento de consentimento GDPR e sem baixar 1.5 MB de HTML)
+    try:
+        req = Request(
+            "https://www.youtube.com/sw.js_data",
+            headers={
+                "User-Agent": DEFAULT_WEB_USER_AGENT,
+                "Cookie": "SOCS=CAI",
+            },
+        )
+        with urlopen(req, timeout=8, context=SSL_CTX) as res:
+            body = _read_response_text(res).lstrip()
+            if body.startswith(")]}'"):
+                body = body[4:].lstrip()
+            sw_data = json.loads(body)
+            candidate = sw_data[0][2][0][0][13]
+            if isinstance(candidate, str) and len(candidate) >= 10:
+                visitor_data = candidate
+    except Exception:
+        pass
+
+    # 2. Fallback via endpoint leve /youtubei/v1/visitor_id
+    if not visitor_data:
+        try:
+            payload = {
+                "context": {
+                    "client": {
+                        "clientName": "WEB",
+                        "clientVersion": "2.20261201.00.00",
+                        "hl": "en",
+                    }
+                }
+            }
+            req = Request(
+                "https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "User-Agent": DEFAULT_WEB_USER_AGENT,
+                    "Origin": "https://www.youtube.com",
+                    "Cookie": "SOCS=CAI",
+                },
+                method="POST",
+            )
+            with urlopen(req, timeout=8, context=SSL_CTX) as res:
+                data = json.loads(_read_response_text(res))
+                candidate = (data.get("responseContext") or {}).get("visitorData") or ""
+                if isinstance(candidate, str) and len(candidate) >= 10:
+                    visitor_data = candidate
+        except Exception:
+            pass
+
+    # 3. Último fallback: watch page com Cookie SOCS=CAI (evita tela consent.youtube.com na UE)
+    if not visitor_data and video_id:
+        try:
+            req = Request(
+                f"https://www.youtube.com/watch?v={video_id}",
+                headers={
+                    "User-Agent": DEFAULT_WEB_USER_AGENT,
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    "Cookie": "SOCS=CAI",
+                },
+            )
+            with urlopen(req, timeout=12, context=SSL_CTX) as res:
+                watch_html = _read_response_text(res)
+                visitor_match = re.search(r'"visitorData":\s*"([^"]+)"', watch_html)
+                if visitor_match:
+                    visitor_data = visitor_match.group(1)
+        except Exception:
+            pass
+
+    if visitor_data:
+        with _CACHE_LOCK:
+            _VISITOR_CACHE["value"] = visitor_data
+            _VISITOR_CACHE["expires_at"] = time.time() + METADATA_CACHE_TTL_SECONDS
+
+    return visitor_data
+
+
+def fetch_signature_timestamp(video_id):
+    """Obtém signatureTimestamp atualizado do player base.js (com cache de 30 min) para clientes TVHTML5."""
+    now = time.time()
+    with _CACHE_LOCK:
+        if _STS_CACHE["value"] and _STS_CACHE["expires_at"] > now:
+            return _STS_CACHE["value"]
+
+    sts = 0
+    try:
+        req = Request(
+            f"https://www.youtube.com/watch?v={video_id}",
+            headers={
+                "User-Agent": DEFAULT_WEB_USER_AGENT,
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Cookie": "SOCS=CAI",
+            },
+        )
+        with urlopen(req, timeout=12, context=SSL_CTX) as res:
+            watch_html = _read_response_text(res)
+
+        sts_match = re.search(r'"signatureTimestamp":\s*(\d+)', watch_html)
+        if sts_match:
+            sts = int(sts_match.group(1))
+        else:
+            js_match = re.search(r'"jsUrl":\s*"([^"]+)"', watch_html)
+            if js_match:
+                js_path = js_match.group(1).replace("\\/", "/")
+                js_url = js_path if js_path.startswith("http") else urljoin("https://www.youtube.com", js_path)
+                js_req = Request(js_url, headers={"User-Agent": DEFAULT_WEB_USER_AGENT})
+                with urlopen(js_req, timeout=12, context=SSL_CTX) as js_res:
+                    js_text = _read_response_text(js_res)
+                sts_js_match = re.search(r"signatureTimestamp\s*:\s*(\d+)", js_text)
+                if sts_js_match:
+                    sts = int(sts_js_match.group(1))
+    except Exception:
+        pass
+
+    if sts > 0:
+        with _CACHE_LOCK:
+            _STS_CACHE["value"] = sts
+            _STS_CACHE["expires_at"] = time.time() + METADATA_CACHE_TTL_SECONDS
+        return sts
+
+    return DEFAULT_SIGNATURE_TIMESTAMP
+
+
+def resolve_canonical_music_video_id(video_id, visitor_data=""):
+    """Consulta navigation/resolve_url no YouTube Music para faixas relançadas sob novo videoId."""
+    try:
+        client_ctx = {
+            "clientName": "WEB_REMIX",
+            "clientVersion": "1.20261201.03.00",
+            "hl": "en",
+        }
+        if visitor_data:
+            client_ctx["visitorData"] = visitor_data
+        payload = {
+            "context": {"client": client_ctx},
+            "url": f"https://music.youtube.com/watch?v={video_id}",
+        }
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": DEFAULT_WEB_USER_AGENT,
+            "Origin": "https://music.youtube.com",
+            "X-YouTube-Client-Name": "67",
+        }
+        if visitor_data:
+            headers["X-Goog-Visitor-Id"] = visitor_data
+        req = Request(
+            "https://music.youtube.com/youtubei/v1/navigation/resolve_url?prettyPrint=false",
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        with urlopen(req, timeout=8, context=SSL_CTX) as res:
+            data = json.loads(_read_response_text(res))
+        resolved_id = (
+            ((data.get("endpoint") or {}).get("watchEndpoint") or {}).get("videoId") or ""
+        ).strip()
+        if resolved_id and resolved_id != video_id and YOUTUBE_ID_RE.match(resolved_id):
+            return resolved_id
+    except Exception:
+        pass
+    return None
+
+
+def probe_stream_url(url, user_agent=None, timeout=6):
+    """Testa rapidamente se a URL googlevideo responde 200/206 (rejeita 403/404/410 antes de enviar ao player)."""
+    if not url or not is_allowed_upstream_url(url):
+        return False, 403
+    req = Request(
+        url,
+        headers={
+            "User-Agent": user_agent or user_agent_for_googlevideo_url(url),
+            "Range": "bytes=0-63",
+        },
+        method="GET",
+    )
+    try:
+        with urlopen(req, timeout=timeout, context=SSL_CTX) as res:
+            status = getattr(res, "status", None) or res.getcode()
+            content_type = (res.headers.get("Content-Type") or "").lower()
+            if status in (200, 206) and "text/html" not in content_type and "application/json" not in content_type:
+                res.read(64)
+                return True, status
+            return False, status
+    except HTTPError as err:
+        if err.code in PROBE_REJECT_HTTP_CODES:
+            return False, err.code
+        return True, err.code
+    except Exception:
+        # Em caso de timeout transitório de rede móvel, não descarta o stream sem necessidade
+        return True, None
+
+
+def call_innertube_player(client_cfg, video_id, visitor_data="", signature_timestamp=None):
+    """Consulta o endpoint /youtubei/v1/player para um cliente InnerTube específico (sem enviar Cookie malformado)."""
+    client_ctx = {
+        "clientName": client_cfg["client_name"],
+        "clientVersion": client_cfg["client_version"],
+        "hl": "en",
+        "timeZone": "UTC",
+        "utcOffsetMinutes": 0,
+    }
+    client_ctx.update(client_cfg.get("client_fields") or {})
+    if visitor_data:
+        client_ctx["visitorData"] = visitor_data
+
     player_req_body = {
-        "context": {
-            "client": {
-                "clientName": "VISIONOS",
-                "clientVersion": "1.02",
-                "deviceMake": "Apple",
-                "deviceModel": "RealityDevice17,1",
-                "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
-                "osName": "visionOS",
-                "osVersion": "26.5.23O471",
-                "hl": "en",
-                "timeZone": "UTC",
-                "utcOffsetMinutes": 0,
-                "visitorData": visitor_data,
-            }
-        },
+        "context": {"client": client_ctx},
         "videoId": video_id,
-        "playbackContext": {
-            "contentPlaybackContext": {
-                "html5Preference": "HTML5_PREF_WANTS",
-                "signatureTimestamp": signature_timestamp,
-            }
-        },
         "contentCheckOk": True,
         "racyCheckOk": True,
     }
+    if signature_timestamp:
+        player_req_body["playbackContext"] = {
+            "contentPlaybackContext": {
+                "html5Preference": "HTML5_PREF_WANTS",
+                "signatureTimestamp": int(signature_timestamp),
+            }
+        }
 
     headers = {
         "Content-Type": "application/json",
-        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
-        "X-YouTube-Client-Name": "101",
-        "X-YouTube-Client-Version": "1.02",
+        "User-Agent": client_cfg["user_agent"],
+        "X-YouTube-Client-Name": str(client_cfg["client_id"]),
+        "X-YouTube-Client-Version": str(client_cfg["client_version"]),
         "Origin": "https://www.youtube.com",
     }
     if visitor_data:
         headers["X-Goog-Visitor-Id"] = visitor_data
-    if set_cookie:
-        headers["Cookie"] = set_cookie
 
     player_req = Request(
         "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
@@ -400,64 +854,21 @@ def resolve_stream_for_video(video_id, origin):
         method="POST",
     )
 
-    try:
-        with urlopen(player_req, timeout=15, context=SSL_CTX) as player_res:
-            raw_json = player_res.read()
-            if player_res.headers.get("Content-Encoding") == "gzip":
-                raw_json = gzip.decompress(raw_json)
-            player_data = json.loads(raw_json.decode("utf-8"))
-    except HTTPError as e:
-        raise ResolveError(f"InnerTube returned HTTP {e.code}")
+    with urlopen(player_req, timeout=12, context=SSL_CTX) as player_res:
+        return json.loads(_read_response_text(player_res))
 
-    playability = player_data.get("playabilityStatus") or {}
-    status = playability.get("status")
-    if status != "OK":
-        reason = playability.get("reason") or "unplayable"
-        code = "YOUTUBE_BOT_CHECK" if status == "LOGIN_REQUIRED" else f"YOUTUBE_{status or 'UNPLAYABLE'}"
-        raise ResolveError(f"YouTube playability status: {status} ({reason})", code=code)
 
-    streaming_data = player_data.get("streamingData") or {}
-    formats = streaming_data.get("formats") or []
-    adaptive = streaming_data.get("adaptiveFormats") or []
-
-    # Priorizar itag 18 (MP4 360p muxed) com áudio original, ou outro formato muxed direto
-    itag18_candidates = [f for f in formats if f.get("itag") == 18 and f.get("url")]
-    if itag18_candidates:
-        target_video = max(itag18_candidates, key=original_audio_priority)
-    else:
-        muxed_candidates = [f for f in formats if f.get("url")]
-        target_video = max(muxed_candidates, key=original_audio_priority) if muxed_candidates else None
-
-    # Fallback para formatos adaptativos H.264
-    if not target_video:
-        for preferred_itag in (134, 135, 136, 160):
-            target_video = next((f for f in adaptive if f.get("itag") == preferred_itag and f.get("url")), None)
-            if target_video:
-                break
-    if not target_video:
-        target_video = next(
-            (f for f in adaptive if f.get("url") and "video/mp4" in (f.get("mimeType") or "")),
-            None,
-        )
-    if not target_video:
-        target_video = next(
-            (f for f in adaptive if f.get("url") and (f.get("mimeType") or "").startswith("video/")),
-            None,
-        )
-
-    # Formato de áudio priorizando sempre a faixa ORIGINAL (itag 140 = 128kbps AAC M4A, itag 139 = 48kbps AAC M4A)
-    target_audio = pick_best_original_audio(adaptive) or target_video
-
-    if not target_video or not target_video.get("url"):
-        raise ResolveError("No playable stream URL found in YouTube InnerTube response")
-
+def _build_stream_payload(requested_video_id, origin, client_cfg, player_data, target_video, target_audio):
     raw_mp4_url = target_video["url"]
     raw_audio_url = (target_audio or target_video).get("url") or raw_mp4_url
-    title = (player_data.get("videoDetails") or {}).get("title") or f"YouTube ({video_id})"
-    audio_track_info = (target_audio or {}).get("audioTrack") if isinstance((target_audio or {}).get("audioTrack"), dict) else None
-
+    title = (player_data.get("videoDetails") or {}).get("title") or f"YouTube ({requested_video_id})"
+    audio_track_info = (
+        (target_audio or {}).get("audioTrack")
+        if isinstance((target_audio or {}).get("audioTrack"), dict)
+        else None
+    )
     return {
-        "videoId": video_id,
+        "videoId": requested_video_id,
         "title": title,
         "mp4StreamUrl": sign_proxy_url(origin, raw_mp4_url),
         "rawMp4Url": raw_mp4_url,
@@ -465,8 +876,187 @@ def resolve_stream_for_video(video_id, origin):
         "rawAudioUrl": raw_audio_url,
         "audioTrack": (audio_track_info or {}).get("displayName") or "original",
         "codec": target_video.get("mimeType") or "H.264 / AAC",
-        "source": "innertube-visionos",
+        "source": f"innertube-{client_cfg['key']}",
     }
+
+
+def _select_verified_audio(target_video, is_muxed_video, adaptive, client_ua):
+    ranked_audio = rank_audio_candidates(adaptive)
+    if not ranked_audio:
+        return target_video, None
+
+    has_multi_audio = any(
+        isinstance(f.get("audioTrack"), dict) or bool(parse_xtags_acont(f.get("url") or ""))
+        for f in ranked_audio
+    )
+    if is_muxed_video and not has_multi_audio:
+        return target_video, None
+
+    last_reject_status = None
+    for audio_fmt in ranked_audio[:3]:
+        audio_url = audio_fmt.get("url")
+        if not audio_url:
+            continue
+        if audio_url == target_video.get("url"):
+            return audio_fmt, None
+        ok, status = probe_stream_url(audio_url, user_agent=client_ua)
+        if ok:
+            return audio_fmt, None
+        if status in PROBE_REJECT_HTTP_CODES:
+            last_reject_status = status
+
+    if is_muxed_video:
+        return target_video, None
+    return None, last_reject_status
+
+
+def _resolve_stream_with_clients(requested_video_id, target_video_id, origin, visitor_data):
+    best_non_h264_result = None
+    last_error_code = "RESOLVE_FAILED"
+    last_error_message = "No playable stream URL found in YouTube InnerTube response"
+    forbidden_error_message = ""
+    bot_check_message = ""
+    had_unplayable = False
+    refreshed_visitor_once = False
+
+    for client_cfg in INNERTUBE_CLIENTS:
+        sts = fetch_signature_timestamp(target_video_id) if client_cfg.get("needs_sts") else None
+        try:
+            player_data = call_innertube_player(
+                client_cfg,
+                target_video_id,
+                visitor_data=visitor_data,
+                signature_timestamp=sts,
+            )
+        except HTTPError as err:
+            last_error_code = f"HTTP_{err.code}"
+            last_error_message = f"InnerTube ({client_cfg['key']}) returned HTTP {err.code}"
+            continue
+        except Exception as err:
+            last_error_message = f"InnerTube ({client_cfg['key']}) failed: {err}"
+            continue
+
+        playability = player_data.get("playabilityStatus") or {}
+        status = playability.get("status")
+
+        # Se o primeiro cliente receber LOGIN_REQUIRED com visitorData em cache, renova visitorData 1x
+        if status == "LOGIN_REQUIRED" and not refreshed_visitor_once:
+            refreshed_visitor_once = True
+            fresh_vd = fetch_visitor_data(target_video_id, force_refresh=True)
+            if fresh_vd and fresh_vd != visitor_data:
+                visitor_data = fresh_vd
+                try:
+                    player_data = call_innertube_player(
+                        client_cfg,
+                        target_video_id,
+                        visitor_data=visitor_data,
+                        signature_timestamp=sts,
+                    )
+                    playability = player_data.get("playabilityStatus") or {}
+                    status = playability.get("status")
+                except Exception:
+                    continue
+
+        if status != "OK":
+            reason = playability.get("reason") or "unplayable"
+            msg = f"YouTube playability status ({client_cfg['key']}): {status} ({reason})"
+            if status == "LOGIN_REQUIRED":
+                bot_check_message = bot_check_message or msg
+                last_error_code = "YOUTUBE_BOT_CHECK"
+            else:
+                had_unplayable = True
+                last_error_code = f"YOUTUBE_{status or 'UNPLAYABLE'}"
+            last_error_message = msg
+            continue
+
+        streaming_data = player_data.get("streamingData") or {}
+        formats = streaming_data.get("formats") or []
+        adaptive = streaming_data.get("adaptiveFormats") or []
+        muxed_urls = {f.get("url") for f in formats if f.get("url")}
+        client_ua = client_cfg["user_agent"]
+
+        h264_candidates, fallback_mp4_candidates = rank_video_candidates(formats, adaptive)
+
+        # Tentar primeiro candidatos H.264 (avc1) testando alcance real (evita 403 no /proxy)
+        for target_video in h264_candidates[:2]:
+            v_url = target_video.get("url")
+            ok, probe_status = probe_stream_url(v_url, user_agent=client_ua)
+            if ok:
+                is_muxed = v_url in muxed_urls
+                target_audio, audio_reject_status = _select_verified_audio(
+                    target_video, is_muxed, adaptive, client_ua
+                )
+                if target_audio is not None:
+                    return _build_stream_payload(
+                        requested_video_id,
+                        origin,
+                        client_cfg,
+                        player_data,
+                        target_video,
+                        target_audio,
+                    )
+                if audio_reject_status in PROBE_REJECT_HTTP_CODES:
+                    forbidden_error_message = (
+                        f"Audio probe ({client_cfg['key']}) returned HTTP {audio_reject_status}"
+                    )
+                continue
+            if probe_status in PROBE_REJECT_HTTP_CODES:
+                forbidden_error_message = (
+                    f"Stream probe ({client_cfg['key']} itag={target_video.get('itag')}) "
+                    f"returned HTTP {probe_status}"
+                )
+
+        # Guardar fallback MP4 não-H.264 (ex.: AV1) mas seguir tentando outros clientes por H.264
+        if best_non_h264_result is None:
+            for target_video in fallback_mp4_candidates[:2]:
+                v_url = target_video.get("url")
+                ok, probe_status = probe_stream_url(v_url, user_agent=client_ua)
+                if ok:
+                    is_muxed = v_url in muxed_urls
+                    target_audio, audio_reject_status = _select_verified_audio(
+                        target_video, is_muxed, adaptive, client_ua
+                    )
+                    if target_audio is not None:
+                        best_non_h264_result = _build_stream_payload(
+                            requested_video_id,
+                            origin,
+                            client_cfg,
+                            player_data,
+                            target_video,
+                            target_audio,
+                        )
+                        break
+                    if audio_reject_status in PROBE_REJECT_HTTP_CODES:
+                        forbidden_error_message = (
+                            f"Audio probe ({client_cfg['key']}) returned HTTP {audio_reject_status}"
+                        )
+                    continue
+                if probe_status in PROBE_REJECT_HTTP_CODES:
+                    forbidden_error_message = (
+                        f"Stream probe ({client_cfg['key']} itag={target_video.get('itag')}) "
+                        f"returned HTTP {probe_status}"
+                    )
+
+    if best_non_h264_result is not None:
+        return best_non_h264_result
+
+    if forbidden_error_message:
+        raise ResolveError(forbidden_error_message, code="STREAM_FORBIDDEN")
+    if bot_check_message and not had_unplayable:
+        raise ResolveError(bot_check_message, code="YOUTUBE_BOT_CHECK")
+    raise ResolveError(last_error_message, code=last_error_code)
+
+
+def resolve_stream_for_video(video_id, origin):
+    visitor_data = fetch_visitor_data(video_id)
+    try:
+        return _resolve_stream_with_clients(video_id, video_id, origin, visitor_data)
+    except ResolveError as err:
+        if err.code in ("YOUTUBE_UNPLAYABLE", "YOUTUBE_ERROR"):
+            canonical_id = resolve_canonical_music_video_id(video_id, visitor_data=visitor_data)
+            if canonical_id and canonical_id != video_id:
+                return _resolve_stream_with_clients(video_id, canonical_id, origin, visitor_data)
+        raise
 
 
 class TeslaWorkerHandler(BaseHTTPRequestHandler):
@@ -548,7 +1138,7 @@ class TeslaWorkerHandler(BaseHTTPRequestHandler):
                 {
                     "status": "ok",
                     "service": "tesla-player-worker",
-                    "engine": "innertube-visionos-v2",
+                    "engine": "innertube-multi-v3",
                     "auth": "required",
                     "iptvProxy": True,
                     "iptvLiveFilter": True,
@@ -920,7 +1510,7 @@ class TeslaWorkerHandler(BaseHTTPRequestHandler):
 
     def proxy_upstream(self, target_url):
         req_headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+            "User-Agent": user_agent_for_googlevideo_url(target_url),
         }
         range_header = self.headers.get("Range")
         if range_header:
@@ -955,9 +1545,17 @@ class TeslaWorkerHandler(BaseHTTPRequestHandler):
                 "access-control-expose-headers",
                 "cache-control",
             }
+            has_content_length = False
             for k, v in upstream_res.headers.items():
-                if k.lower() not in hop_by_hop:
+                kl = k.lower()
+                if kl not in hop_by_hop:
+                    if kl == "content-length":
+                        has_content_length = True
                     self.send_header(k, v)
+
+            if not has_content_length and self.command != "HEAD" and status not in (204, 304):
+                self.close_connection = True
+                self.send_header("Connection", "close")
 
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
@@ -977,9 +1575,9 @@ class TeslaWorkerHandler(BaseHTTPRequestHandler):
                 if not chunk:
                     break
                 self.wfile.write(chunk)
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, OSError):
             # Normal quando o player do Tesla avança o vídeo ou fecha a ligação
-            pass
+            self.close_connection = True
         finally:
             try:
                 upstream_res.close()

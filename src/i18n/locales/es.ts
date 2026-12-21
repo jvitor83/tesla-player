@@ -320,6 +320,10 @@ export const es: Record<TranslationKey, string> = {
     'Token de acceso del Worker inválido o ausente (HTTP 401). Configura el token en ajustes del Worker o abre tu enlace de configuración (#worker=...&token=...).',
   'cors.youtubeBotCheck':
     'YouTube bloqueó la IP del Worker con verificación anti-bot ("Sign in to confirm you\'re not a bot"). Prueba otro video o revisa tu Worker.',
+  'cors.youtubeUnplayable':
+    'YouTube indicó que este video no está disponible o está restringido para esta región/cuenta ({detail}).',
+  'cors.streamForbidden':
+    'YouTube rechazó temporalmente la descarga multimedia de este stream (HTTP 403). Reintentando automáticamente o prueba otro video.',
   'cors.workerUnreachable':
     'No se pudo contactar al Worker ({detail}). Verifica la URL configurada.',
   'cors.workerFailed': 'El Worker no pudo resolver el video: {detail}.',

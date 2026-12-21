@@ -28,6 +28,7 @@ const BUFFER_AHEAD_PAUSE_SEC = 55;
 const MAX_RETAINED_SAMPLES = 2400;
 const KEEP_BEHIND_SEC = 25;
 const MAX_LOAD_ATTEMPTS = 3;
+const MAX_INIT_CAPTURE_BYTES = 262_144;
 
 type LoadRetryPhase = 'idle' | 'retrying' | 'skipping' | 'exhausted';
 
@@ -67,12 +68,25 @@ interface ExtractedVideoSample {
   nalus: Uint8Array[];
 }
 
+interface SidxSegment {
+  startSec: number;
+  endSec: number;
+  byteStart: number;
+  byteSize: number;
+}
+
 interface ActiveMp4Session {
   sessionId: number;
   mp4Url: string;
   audioSourceUrl: string;
   mp4boxfile: ReturnType<typeof createFile>;
   videoTrackId: number;
+  isFragmented: boolean;
+  initSegmentBytes: Uint8Array | null;
+  initByteChunks: Uint8Array[];
+  initBytesCollected: number;
+  sidxSegments: SidxSegment[];
+  recreateFragmentedMp4Box: () => ReturnType<typeof createFile> | null;
   rangeAbortController: AbortController | null;
   rangeSeq: number;
   decoderReady: boolean;
@@ -106,6 +120,179 @@ function prependAnnexBStartCode(nalu: Uint8Array): Uint8Array {
   out[3] = 1;
   out.set(nalu, 4);
   return out;
+}
+
+function isH264IdrNalu(rawNalu: Uint8Array): boolean {
+  return rawNalu.byteLength > 0 && (rawNalu[0] & 0x1f) === 5;
+}
+
+function writeBoxPayload(
+  box?: { write?: (ds: InstanceType<typeof DataStream>) => void } | null
+): Uint8Array | null {
+  if (!box || typeof box.write !== 'function') return null;
+  try {
+    const ds = new DataStream(undefined, 0, Endianness.BIG_ENDIAN);
+    box.write(ds);
+    const pos =
+      typeof ds.getPosition === 'function'
+        ? ds.getPosition()
+        : ds.buffer.byteLength;
+    const len = typeof pos === 'number' && pos > 0 ? pos : ds.buffer.byteLength;
+    if (ds.buffer && len > 8 && len <= ds.buffer.byteLength) {
+      return new Uint8Array(ds.buffer.slice(8, len));
+    }
+  } catch {
+    // ignore malformed box
+  }
+  return null;
+}
+
+function extractSidxSegments(
+  mp4boxfile: ReturnType<typeof createFile>
+): { baseOffset: number; segments: SidxSegment[] } | null {
+  const sidx = (
+    mp4boxfile as unknown as {
+      sidx?: {
+        start?: number;
+        size?: number;
+        first_offset?: number;
+        timescale?: number;
+        earliest_presentation_time?: number;
+        references?: Array<{
+          referenced_size?: number;
+          subsegment_duration?: number;
+        }>;
+      };
+    }
+  ).sidx;
+  if (
+    !sidx ||
+    !Array.isArray(sidx.references) ||
+    sidx.references.length === 0 ||
+    typeof sidx.start !== 'number' ||
+    typeof sidx.size !== 'number'
+  ) {
+    return null;
+  }
+  const baseOffset = sidx.start + sidx.size + (sidx.first_offset || 0);
+  if (!Number.isFinite(baseOffset) || baseOffset <= 0) {
+    return null;
+  }
+  const timescale = sidx.timescale || 1;
+  let curTime = (sidx.earliest_presentation_time || 0) / timescale;
+  let curByte = baseOffset;
+  const segments: SidxSegment[] = [];
+  for (const ref of sidx.references) {
+    const byteSize = ref.referenced_size || 0;
+    const durSec = (ref.subsegment_duration || 0) / timescale;
+    if (byteSize > 0) {
+      segments.push({
+        startSec: curTime,
+        endSec: curTime + durSec,
+        byteStart: curByte,
+        byteSize,
+      });
+    }
+    curTime += durSec;
+    curByte += byteSize;
+  }
+  return segments.length > 0 ? { baseOffset, segments } : null;
+}
+
+function sliceCapturedInitBytes(
+  chunks: Uint8Array[],
+  targetLength: number
+): Uint8Array | null {
+  if (targetLength <= 0) return null;
+  let total = 0;
+  for (const c of chunks) total += c.byteLength;
+  if (total < targetLength) return null;
+  const out = new Uint8Array(targetLength);
+  let written = 0;
+  for (const c of chunks) {
+    if (written >= targetLength) break;
+    const take = Math.min(c.byteLength, targetLength - written);
+    out.set(c.subarray(0, take), written);
+    written += take;
+  }
+  return out;
+}
+
+function isVideoBehindAudio(
+  samples: ExtractedVideoSample[],
+  nextSampleIdx: number,
+  mediaSec: number,
+  thresholdSec: number
+): boolean {
+  if (nextSampleIdx < 0 || nextSampleIdx >= samples.length) {
+    return false;
+  }
+  return mediaSec - samples[nextSampleIdx].ptsSec > thresholdSec;
+}
+
+async function findSupportedWebCodecsConfig(
+  codec: string,
+  width: number,
+  height: number,
+  description: Uint8Array | null,
+  isAvc: boolean
+): Promise<VideoDecoderConfig | null> {
+  if (typeof window.VideoDecoder === 'undefined') return null;
+
+  const candidates: VideoDecoderConfig[] = [];
+  if (description) {
+    candidates.push(
+      { codec, codedWidth: width, codedHeight: height, description },
+      {
+        codec,
+        codedWidth: width,
+        codedHeight: height,
+        description,
+        hardwareAcceleration: 'prefer-software',
+      }
+    );
+    if (!isAvc) {
+      candidates.push(
+        { codec, codedWidth: width, codedHeight: height },
+        {
+          codec,
+          codedWidth: width,
+          codedHeight: height,
+          hardwareAcceleration: 'prefer-software',
+        }
+      );
+    } else {
+      candidates.push(
+        { codec, description },
+        { codec, description, hardwareAcceleration: 'prefer-software' }
+      );
+    }
+  } else if (!isAvc) {
+    candidates.push(
+      { codec, codedWidth: width, codedHeight: height },
+      {
+        codec,
+        codedWidth: width,
+        codedHeight: height,
+        hardwareAcceleration: 'prefer-software',
+      },
+      { codec }
+    );
+  } else {
+    return null;
+  }
+
+  for (const cfg of candidates) {
+    try {
+      const support = await window.VideoDecoder.isConfigSupported(cfg);
+      if (support.supported) {
+        return cfg;
+      }
+    } catch {
+      // try next config
+    }
+  }
+  return null;
 }
 
 function parseContentRangeStart(
@@ -169,6 +356,9 @@ export const LocalModeCanvasPlayer = forwardRef<
     const workerReadyRef = useRef<boolean>(false);
     const renderStateIdRef = useRef<number>(1);
     const webCodecsDecoderRef = useRef<VideoDecoder | null>(null);
+    const webCodecsConfigRef = useRef<VideoDecoderConfig | null>(null);
+    const webCodecsNeedsKeyFrameRef = useRef<boolean>(true);
+    const webCodecsRecoveryCountRef = useRef<number>(0);
     const usingWebCodecsRef = useRef<boolean>(false);
 
     const samplesRef = useRef<ExtractedVideoSample[]>([]);
@@ -445,25 +635,128 @@ export const LocalModeCanvasPlayer = forwardRef<
       });
     }, [postNaluToWorker]);
 
-    // Decode a single sample by index via the TinyH264 WASM Web Worker (or WebCodecs fallback for High/Main profile)
+    const createAndConfigureWebCodecsDecoder = useCallback(
+      (
+        config: VideoDecoderConfig,
+        fallbackWidth: number,
+        fallbackHeight: number,
+        sessionId: number
+      ): VideoDecoder | null => {
+        if (typeof window.VideoDecoder === 'undefined') return null;
+        if (webCodecsDecoderRef.current) {
+          try {
+            webCodecsDecoderRef.current.close();
+          } catch {
+            // ignore
+          }
+          webCodecsDecoderRef.current = null;
+        }
+        try {
+          const wcDecoder = new window.VideoDecoder({
+            output: (videoFrame) => {
+              decodedCountRef.current += 1;
+              if (!webglRendererRef.current && canvasRef.current) {
+                webglRendererRef.current = new WebGLYuvRenderer(
+                  canvasRef.current
+                );
+              }
+              const fw = videoFrame.displayWidth || fallbackWidth;
+              const fh = videoFrame.displayHeight || fallbackHeight;
+              webglRendererRef.current?.renderVideoFrame(
+                videoFrame as unknown as TexImageSource,
+                fw,
+                fh
+              );
+              videoFrame.close();
+            },
+            error: () => {
+              webCodecsNeedsKeyFrameRef.current = true;
+              if (
+                sessionId !== loadSessionIdRef.current ||
+                !webCodecsConfigRef.current ||
+                webCodecsRecoveryCountRef.current >= 6
+              ) {
+                return;
+              }
+              webCodecsRecoveryCountRef.current += 1;
+              const savedCfg = webCodecsConfigRef.current;
+              queueMicrotask(() => {
+                if (
+                  sessionId === loadSessionIdRef.current &&
+                  webCodecsConfigRef.current === savedCfg &&
+                  (!webCodecsDecoderRef.current ||
+                    webCodecsDecoderRef.current.state === 'closed')
+                ) {
+                  createAndConfigureWebCodecsDecoder(
+                    savedCfg,
+                    displaySizeRef.current.width || fallbackWidth,
+                    displaySizeRef.current.height || fallbackHeight,
+                    sessionId
+                  );
+                }
+              });
+            },
+          });
+          wcDecoder.configure(config);
+          webCodecsDecoderRef.current = wcDecoder;
+          webCodecsConfigRef.current = config;
+          webCodecsNeedsKeyFrameRef.current = true;
+          return wcDecoder;
+        } catch {
+          webCodecsDecoderRef.current = null;
+          return null;
+        }
+      },
+      []
+    );
+
+    // Decode a single sample by index via the TinyH264 WASM Web Worker (or WebCodecs for High/Main/AV1/VP9)
     const decodeSampleAtIndex = useCallback(
       (idx: number) => {
         const sample = samplesRef.current[idx];
         if (!sample) return;
 
-        if (usingWebCodecsRef.current && webCodecsDecoderRef.current) {
-          const wc = webCodecsDecoderRef.current;
-          if (wc.state === 'configured') {
+        if (usingWebCodecsRef.current) {
+          let wc = webCodecsDecoderRef.current;
+          if (
+            (!wc || wc.state === 'closed') &&
+            webCodecsConfigRef.current &&
+            webCodecsRecoveryCountRef.current < 6
+          ) {
+            webCodecsRecoveryCountRef.current += 1;
+            wc = createAndConfigureWebCodecsDecoder(
+              webCodecsConfigRef.current,
+              displaySizeRef.current.width,
+              displaySizeRef.current.height,
+              loadSessionIdRef.current
+            );
+          }
+          if (wc && wc.state === 'configured') {
+            let chunkType: 'key' | 'delta' = sample.isSync ? 'key' : 'delta';
+            if (webCodecsNeedsKeyFrameRef.current && chunkType !== 'key') {
+              // If the very first sample lacks a sync flag and no nearby sample is flagged sync, try as key once
+              if (
+                idx === 0 &&
+                !samplesRef.current.slice(0, 10).some((s) => s.isSync)
+              ) {
+                chunkType = 'key';
+              } else {
+                return;
+              }
+            }
             try {
               const chunk = new EncodedVideoChunk({
-                type: sample.isSync ? 'key' : 'delta',
+                type: chunkType,
                 timestamp: Math.round(sample.ptsSec * 1_000_000),
-                duration: Math.round(sample.durationSec * 1_000_000),
+                duration: Math.max(1, Math.round(sample.durationSec * 1_000_000)),
                 data: sample.avccData,
               });
               wc.decode(chunk);
+              if (chunkType === 'key') {
+                webCodecsNeedsKeyFrameRef.current = false;
+              }
             } catch {
-              // ignore delta frame before keyframe
+              webCodecsNeedsKeyFrameRef.current = true;
             }
           }
           return;
@@ -483,7 +776,7 @@ export const LocalModeCanvasPlayer = forwardRef<
           postNaluToWorker(nalu, stateId);
         }
       },
-      [postNaluToWorker]
+      [createAndConfigureWebCodecsDecoder, postNaluToWorker]
     );
 
     // Decode video frames up to targetSec (from nearest keyframe) without touching <audio>
@@ -512,6 +805,31 @@ export const LocalModeCanvasPlayer = forwardRef<
           syncIdx--;
         }
 
+        if (usingWebCodecsRef.current && webCodecsConfigRef.current) {
+          const wc = webCodecsDecoderRef.current;
+          try {
+            if (wc && wc.state === 'configured') {
+              wc.reset();
+              wc.configure(webCodecsConfigRef.current);
+              webCodecsNeedsKeyFrameRef.current = true;
+            } else if (!wc || wc.state === 'closed') {
+              createAndConfigureWebCodecsDecoder(
+                webCodecsConfigRef.current,
+                displaySizeRef.current.width,
+                displaySizeRef.current.height,
+                loadSessionIdRef.current
+              );
+            }
+          } catch {
+            createAndConfigureWebCodecsDecoder(
+              webCodecsConfigRef.current,
+              displaySizeRef.current.width,
+              displaySizeRef.current.height,
+              loadSessionIdRef.current
+            );
+          }
+        }
+
         for (let i = syncIdx; i <= targetIdx; i++) {
           decodeSampleAtIndex(i);
         }
@@ -522,7 +840,7 @@ export const LocalModeCanvasPlayer = forwardRef<
         emitTimeUpdate(clamped);
         return clamped;
       },
-      [decodeSampleAtIndex, emitTimeUpdate]
+      [createAndConfigureWebCodecsDecoder, decodeSampleAtIndex, emitTimeUpdate]
     );
 
     // Align <audio>.currentTime safely (deferring to loadedmetadata if metadata is not loaded yet)
@@ -687,6 +1005,7 @@ export const LocalModeCanvasPlayer = forwardRef<
         startOffset: number,
         options?: {
           existingResponse?: Response;
+          virtualFileStart?: number;
           onChunkProcessed?: () => Promise<void>;
         }
       ): Promise<boolean> => {
@@ -710,6 +1029,40 @@ export const LocalModeCanvasPlayer = forwardRef<
         }
 
         const rangeSignal = rangeController.signal;
+
+        const captureInitAndSidx = (chunk: Uint8Array) => {
+          if (
+            startOffset === 0 &&
+            session.initSegmentBytes === null &&
+            session.initBytesCollected < MAX_INIT_CAPTURE_BYTES
+          ) {
+            const remaining = MAX_INIT_CAPTURE_BYTES - session.initBytesCollected;
+            const take = chunk.byteLength <= remaining ? chunk : chunk.subarray(0, remaining);
+            const saved = new Uint8Array(take.byteLength);
+            saved.set(take);
+            session.initByteChunks.push(saved);
+            session.initBytesCollected += saved.byteLength;
+          }
+          if (
+            startOffset === 0 &&
+            session.sidxSegments.length === 0 &&
+            session.initSegmentBytes === null
+          ) {
+            const sidxInfo = extractSidxSegments(session.mp4boxfile);
+            if (sidxInfo) {
+              const initBytes = sliceCapturedInitBytes(
+                session.initByteChunks,
+                sidxInfo.baseOffset
+              );
+              if (initBytes) {
+                session.isFragmented = true;
+                session.sidxSegments = sidxInfo.segments;
+                session.initSegmentBytes = initBytes;
+                session.initByteChunks = [];
+              }
+            }
+          }
+        };
 
         try {
           let res = options?.existingResponse;
@@ -741,13 +1094,17 @@ export const LocalModeCanvasPlayer = forwardRef<
 
           let fileOffset = 0;
           if (startOffset > 0) {
-            fileOffset =
-              res.status === 206
-                ? parseContentRangeStart(
-                    res.headers.get('content-range'),
-                    startOffset
-                  )
-                : 0;
+            if (res.status === 206) {
+              fileOffset =
+                options?.virtualFileStart !== undefined
+                  ? options.virtualFileStart
+                  : parseContentRangeStart(
+                      res.headers.get('content-range'),
+                      startOffset
+                    );
+            } else {
+              fileOffset = 0;
+            }
           }
 
           if (!res.body) {
@@ -759,8 +1116,10 @@ export const LocalModeCanvasPlayer = forwardRef<
             ) {
               return false;
             }
+            const chunkView = new Uint8Array(ab);
             const mp4Buf = MP4BoxBuffer.fromArrayBuffer(ab, fileOffset);
             session.mp4boxfile.appendBuffer(mp4Buf);
+            captureInitAndSidx(chunkView);
             session.mp4boxfile.flush();
             isStreamCompleteRef.current = true;
             emitBufferUpdate();
@@ -786,7 +1145,8 @@ export const LocalModeCanvasPlayer = forwardRef<
                 pendingInitialSeekRef.current === null &&
                 pendingRangeSeekTargetRef.current === null &&
                 samplesRef.current.length > 0 &&
-                samplesRef.current[samplesRef.current.length - 1].ptsSec -
+                samplesRef.current[samplesRef.current.length - 1].ptsSec +
+                  samplesRef.current[samplesRef.current.length - 1].durationSec -
                   pausedMediaTimeRef.current >
                   BUFFER_AHEAD_PAUSE_SEC
               ) {
@@ -829,6 +1189,7 @@ export const LocalModeCanvasPlayer = forwardRef<
               );
               fileOffset += copy.byteLength;
               session.mp4boxfile.appendBuffer(mp4Buf);
+              captureInitAndSidx(copy);
               trimOldSamplesBehindPlayback();
 
               if (options?.onChunkProcessed) {
@@ -865,7 +1226,7 @@ export const LocalModeCanvasPlayer = forwardRef<
       [emitBufferUpdate, trimOldSamplesBehindPlayback]
     );
 
-    // Seek to any point in a long MP4 via mp4box.seek(time, true) + HTTP Range request
+    // Seek to any point in a long MP4 via sidx (fragmented DASH) or mp4box.seek (progressive) + HTTP Range request
     const triggerHttpRangeSeek = useCallback(
       (targetSec: number): boolean => {
         const session = activeMp4SessionRef.current;
@@ -886,7 +1247,59 @@ export const LocalModeCanvasPlayer = forwardRef<
               )
             : Math.max(0, targetSec);
 
-        // Cancel any in-flight reader before resetting mp4box extraction pointers
+        // Fragmented DASH MP4 (e.g. VISIONOS / IOS_PRODUCER adaptive streams): seek via sidx subsegments
+        if (session.isFragmented) {
+          if (
+            session.sidxSegments.length === 0 ||
+            !session.initSegmentBytes
+          ) {
+            return false;
+          }
+
+          let targetSeg = session.sidxSegments[0];
+          for (const seg of session.sidxSegments) {
+            if (seg.startSec <= clampedTarget + 0.05) {
+              targetSeg = seg;
+            } else {
+              break;
+            }
+          }
+
+          session.rangeAbortController?.abort();
+
+          const rebuilt = session.recreateFragmentedMp4Box();
+          if (!rebuilt) {
+            return false;
+          }
+
+          samplesRef.current = [];
+          currentSampleIdxRef.current = 0;
+          isStreamCompleteRef.current = false;
+          emitBufferUpdate();
+
+          pausedMediaTimeRef.current = clampedTarget;
+          clockStartRef.current = performance.now() - clampedTarget * 1000;
+          emitTimeUpdate(clampedTarget);
+
+          const audio = audioRef.current;
+          if (audio && audio.getAttribute('src')) {
+            if (!audio.paused) {
+              userInitiatedPauseRef.current = true;
+              audio.pause();
+            }
+            syncAudioCurrentTime(clampedTarget, true);
+          }
+
+          pendingRangeSeekTargetRef.current = clampedTarget;
+          onSeekingStateChangeRef.current?.(true);
+
+          void pumpMp4RangeStream(session, targetSeg.byteStart, {
+            virtualFileStart: session.initSegmentBytes.byteLength,
+          });
+          return true;
+        }
+
+        // Progressive MP4 (e.g. itag=18 or catalog files): seek via moov sample table
         session.rangeAbortController?.abort();
 
         let seekInfo: { offset: number; time: number };
@@ -1027,8 +1440,9 @@ export const LocalModeCanvasPlayer = forwardRef<
         const mp4boxfile = createFile();
         let spsList: Uint8Array[] = [];
         let ppsList: Uint8Array[] = [];
-        let avcDescriptionBytes: Uint8Array | null = null;
+        let codecDescriptionBytes: Uint8Array | null = null;
         let codecString = 'avc1.42E01E';
+        let isAvcTrack = true;
         let profileIndication = 66;
         let nalLengthSize = 4;
         let trackWidth = 640;
@@ -1076,19 +1490,6 @@ export const LocalModeCanvasPlayer = forwardRef<
           }
         };
 
-        const session: ActiveMp4Session = {
-          sessionId,
-          mp4Url,
-          audioSourceUrl,
-          mp4boxfile,
-          videoTrackId: -1,
-          rangeAbortController: null,
-          rangeSeq: 0,
-          decoderReady: false,
-          finalizeRangeSeek,
-        };
-        activeMp4SessionRef.current = session;
-
         const completePendingInitialSeek = () => {
           if (
             !session.decoderReady ||
@@ -1101,7 +1502,7 @@ export const LocalModeCanvasPlayer = forwardRef<
 
           const target = pendingInitialSeekRef.current;
           const last = samplesRef.current[samplesRef.current.length - 1];
-          if (last.ptsSec < target && !isStreamCompleteRef.current) {
+          if (last.ptsSec + last.durationSec < target && !isStreamCompleteRef.current) {
             return;
           }
 
@@ -1129,7 +1530,7 @@ export const LocalModeCanvasPlayer = forwardRef<
             }
           }
 
-          if (profileIndication === 66 && wcReadyFlag) {
+          if (isAvcTrack && profileIndication === 66 && wcReadyFlag) {
             window.setTimeout(() => {
               if (
                 sessionId === loadSessionIdRef.current &&
@@ -1143,146 +1544,145 @@ export const LocalModeCanvasPlayer = forwardRef<
           }
         };
 
-        mp4boxfile.onReady = (info) => {
-          const vTrack = info.videoTracks?.[0];
-          if (!vTrack) {
-            return;
-          }
+        const attachMp4Handlers = (
+          targetMp4: ReturnType<typeof createFile>,
+          isSeekRebuild: boolean
+        ) => {
+          targetMp4.onReady = (info) => {
+            const vTrack = info.videoTracks?.[0];
+            if (!vTrack) {
+              return;
+            }
 
-          session.videoTrackId = vTrack.id;
-          codecString = vTrack.codec || 'avc1.42E01E';
-          trackWidth = vTrack.video?.width || vTrack.track_width || 640;
-          trackHeight = vTrack.video?.height || vTrack.track_height || 360;
+            session.videoTrackId = vTrack.id;
+            const infoAny = info as unknown as { isFragmented?: boolean };
+            const mp4Any = targetMp4 as unknown as { isFragmented?: boolean };
+            if (infoAny.isFragmented || mp4Any.isFragmented) {
+              session.isFragmented = true;
+            }
 
-          let knownDuration = 0;
-          if (info.duration && info.timescale) {
-            knownDuration = Math.max(1, info.duration / info.timescale);
-          } else if (vTrack.duration && vTrack.timescale) {
-            knownDuration = Math.max(1, vTrack.duration / vTrack.timescale);
-          }
+            if (!isSeekRebuild) {
+              codecString = vTrack.codec || 'avc1.42E01E';
+              trackWidth = vTrack.video?.width || vTrack.track_width || 640;
+              trackHeight = vTrack.video?.height || vTrack.track_height || 360;
 
-          const trak = mp4boxfile.getTrackById(vTrack.id);
-
-          // Anchor firstPtsOffsetRef from track sample 0 so immediate Range Seeks preserve exact timeline
-          if (firstPtsOffsetRef.current === null) {
-            const firstSample = (
-              trak as unknown as {
-                samples?: Array<{
-                  dts?: number;
-                  cts?: number;
-                  timescale?: number;
-                }>;
+              let knownDuration = 0;
+              if (info.duration && info.timescale) {
+                knownDuration = Math.max(1, info.duration / info.timescale);
+              } else if (vTrack.duration && vTrack.timescale) {
+                knownDuration = Math.max(1, vTrack.duration / vTrack.timescale);
               }
-            )?.samples?.[0];
-            if (firstSample) {
-              const ts = firstSample.timescale || vTrack.timescale || 1000;
-              const rawFirst = (firstSample.dts ?? firstSample.cts ?? 0) / ts;
-              firstPtsOffsetRef.current = rawFirst > 0.2 ? rawFirst : 0;
-            } else {
-              firstPtsOffsetRef.current = 0;
-            }
-          }
 
-          if (knownDuration > 0) {
-            if (
-              pendingInitialSeekRef.current !== null &&
-              knownDuration > 10 &&
-              pendingInitialSeekRef.current >= knownDuration - 5
-            ) {
-              pendingInitialSeekRef.current = null;
-            }
-            const displayCur =
-              pendingInitialSeekRef.current !== null
-                ? Math.min(pendingInitialSeekRef.current, knownDuration)
-                : pausedMediaTimeRef.current;
-            emitTimeUpdate(displayCur, knownDuration);
-            if (pendingInitialSeekRef.current !== null) {
-              setStatusText(
-                t('localPlayer.resumingAt', {
-                  time: formatResumeTime(pendingInitialSeekRef.current),
-                })
-              );
-            }
-          }
+              const trak = targetMp4.getTrackById(vTrack.id);
 
-          const entries = trak?.mdia?.minf?.stbl?.stsd?.entries || [];
-          for (const entry of entries) {
-            const avcC = (
-              entry as unknown as {
-                avcC?: {
-                  AVCProfileIndication?: number;
-                  lengthSizeMinusOne?: number;
-                  SPS?: Array<{ data?: Uint8Array; nalu?: Uint8Array }>;
-                  PPS?: Array<{ data?: Uint8Array; nalu?: Uint8Array }>;
-                  write?: (ds: InstanceType<typeof DataStream>) => void;
-                };
-              }
-            ).avcC;
-            if (avcC) {
-              profileIndication = avcC.AVCProfileIndication ?? 66;
-              nalLengthSize = (avcC.lengthSizeMinusOne ?? 3) + 1;
-              spsList = (avcC.SPS || [])
-                .map((s) => s.data || s.nalu)
-                .filter((x): x is Uint8Array => Boolean(x))
-                .map(prependAnnexBStartCode);
-              ppsList = (avcC.PPS || [])
-                .map((p) => p.data || p.nalu)
-                .filter((x): x is Uint8Array => Boolean(x))
-                .map(prependAnnexBStartCode);
-
-              if (typeof avcC.write === 'function') {
-                try {
-                  const ds = new DataStream(
-                    undefined,
-                    0,
-                    Endianness.BIG_ENDIAN
-                  );
-                  avcC.write(ds);
-                  if (ds.buffer && ds.buffer.byteLength > 8) {
-                    avcDescriptionBytes = new Uint8Array(ds.buffer, 8);
+              // Anchor firstPtsOffsetRef from track sample 0 so immediate Range Seeks preserve exact timeline
+              if (firstPtsOffsetRef.current === null) {
+                const firstSample = (
+                  trak as unknown as {
+                    samples?: Array<{
+                      dts?: number;
+                      cts?: number;
+                      timescale?: number;
+                    }>;
                   }
-                } catch {
-                  // ignore
+                )?.samples?.[0];
+                if (firstSample) {
+                  const ts = firstSample.timescale || vTrack.timescale || 1000;
+                  const rawFirst = (firstSample.dts ?? firstSample.cts ?? 0) / ts;
+                  firstPtsOffsetRef.current = rawFirst > 0.2 ? rawFirst : 0;
+                } else {
+                  firstPtsOffsetRef.current = 0;
+                }
+              }
+
+              if (knownDuration > 0) {
+                if (
+                  pendingInitialSeekRef.current !== null &&
+                  knownDuration > 10 &&
+                  pendingInitialSeekRef.current >= knownDuration - 5
+                ) {
+                  pendingInitialSeekRef.current = null;
+                }
+                const displayCur =
+                  pendingInitialSeekRef.current !== null
+                    ? Math.min(pendingInitialSeekRef.current, knownDuration)
+                    : pausedMediaTimeRef.current;
+                emitTimeUpdate(displayCur, knownDuration);
+                if (pendingInitialSeekRef.current !== null) {
+                  setStatusText(
+                    t('localPlayer.resumingAt', {
+                      time: formatResumeTime(pendingInitialSeekRef.current),
+                    })
+                  );
+                }
+              }
+
+              const lowerCodec = codecString.toLowerCase();
+              isAvcTrack =
+                lowerCodec.startsWith('avc1') || lowerCodec.startsWith('avc3');
+
+              const entries = trak?.mdia?.minf?.stbl?.stsd?.entries || [];
+              for (const entry of entries) {
+                const typedEntry = entry as unknown as {
+                  avcC?: {
+                    AVCProfileIndication?: number;
+                    lengthSizeMinusOne?: number;
+                    SPS?: Array<{ data?: Uint8Array; nalu?: Uint8Array }>;
+                    PPS?: Array<{ data?: Uint8Array; nalu?: Uint8Array }>;
+                    write?: (ds: InstanceType<typeof DataStream>) => void;
+                  };
+                  av1C?: {
+                    write?: (ds: InstanceType<typeof DataStream>) => void;
+                  };
+                  vpcC?: {
+                    write?: (ds: InstanceType<typeof DataStream>) => void;
+                  };
+                  hvcC?: {
+                    write?: (ds: InstanceType<typeof DataStream>) => void;
+                  };
+                };
+
+                if (typedEntry.avcC) {
+                  isAvcTrack = true;
+                  const avcC = typedEntry.avcC;
+                  profileIndication = avcC.AVCProfileIndication ?? 66;
+                  nalLengthSize = (avcC.lengthSizeMinusOne ?? 3) + 1;
+                  spsList = (avcC.SPS || [])
+                    .map((s) => s.data || s.nalu)
+                    .filter((x): x is Uint8Array => Boolean(x))
+                    .map(prependAnnexBStartCode);
+                  ppsList = (avcC.PPS || [])
+                    .map((p) => p.data || p.nalu)
+                    .filter((x): x is Uint8Array => Boolean(x))
+                    .map(prependAnnexBStartCode);
+                  codecDescriptionBytes = writeBoxPayload(avcC);
+                } else if (typedEntry.av1C) {
+                  isAvcTrack = false;
+                  codecDescriptionBytes = writeBoxPayload(typedEntry.av1C);
+                } else if (typedEntry.vpcC) {
+                  isAvcTrack = false;
+                  codecDescriptionBytes = writeBoxPayload(typedEntry.vpcC);
+                } else if (typedEntry.hvcC) {
+                  isAvcTrack = false;
+                  codecDescriptionBytes = writeBoxPayload(typedEntry.hvcC);
                 }
               }
             }
-          }
 
-          // nbSamples: 1 ensures mp4box.js emits samples immediately as chunks stream in
-          mp4boxfile.setExtractionOptions(vTrack.id, null, {
-            nbSamples: 1,
-          });
-          mp4boxfile.start();
-        };
+            // nbSamples: 1 ensures mp4box.js emits samples immediately as chunks stream in
+            targetMp4.setExtractionOptions(vTrack.id, null, {
+              nbSamples: 1,
+            });
+            targetMp4.start();
+          };
 
-        mp4boxfile.onSamples = (trackId, _user, samples) => {
-          if (sessionId !== loadSessionIdRef.current) return;
+          targetMp4.onSamples = (trackId, _user, samples) => {
+            if (sessionId !== loadSessionIdRef.current) return;
+            if (targetMp4 !== session.mp4boxfile) return;
 
-          for (const sample of samples) {
-            if (!sample.data) continue;
-            const data = sample.data;
-            const view = new DataView(
-              data.buffer,
-              data.byteOffset,
-              data.byteLength
-            );
-            let offset = 0;
-            const sampleNalus: Uint8Array[] = [];
-
-            while (offset + nalLengthSize <= data.byteLength) {
-              let naluLen = 0;
-              for (let i = 0; i < nalLengthSize; i++) {
-                naluLen = (naluLen << 8) | view.getUint8(offset + i);
-              }
-              offset += nalLengthSize;
-              if (naluLen > 0 && offset + naluLen <= data.byteLength) {
-                const rawNalu = data.subarray(offset, offset + naluLen);
-                sampleNalus.push(prependAnnexBStartCode(rawNalu));
-              }
-              offset += naluLen;
-            }
-
-            if (sampleNalus.length > 0) {
+            for (const sample of samples) {
+              if (!sample.data || sample.data.byteLength === 0) continue;
+              const data = sample.data;
               const timescale = sample.timescale || 1000;
               const rawPts = (sample.dts ?? sample.cts ?? 0) / timescale;
               if (firstPtsOffsetRef.current === null) {
@@ -1292,61 +1692,125 @@ export const LocalModeCanvasPlayer = forwardRef<
                 0,
                 rawPts - (firstPtsOffsetRef.current || 0)
               );
-              samplesRef.current.push({
-                ptsSec: normalizedPts,
-                durationSec: (sample.duration || 33) / timescale,
-                isSync: Boolean(sample.is_sync),
-                avccData: new Uint8Array(data),
-                nalus: sampleNalus,
-              });
-            }
-          }
 
-          // Free mp4box internal sample data immediately so long videos stay light on RAM
-          if (samples.length > 0) {
-            const lastSampleNum = samples[samples.length - 1].number;
-            if (typeof lastSampleNum === 'number') {
-              try {
-                mp4boxfile.releaseUsedSamples(trackId, lastSampleNum + 1);
-              } catch {
-                // ignore
+              if (isAvcTrack) {
+                const view = new DataView(
+                  data.buffer,
+                  data.byteOffset,
+                  data.byteLength
+                );
+                let offset = 0;
+                const sampleNalus: Uint8Array[] = [];
+                let hasIdrNalu = false;
+
+                while (offset + nalLengthSize <= data.byteLength) {
+                  let naluLen = 0;
+                  for (let i = 0; i < nalLengthSize; i++) {
+                    naluLen = (naluLen << 8) | view.getUint8(offset + i);
+                  }
+                  offset += nalLengthSize;
+                  if (naluLen > 0 && offset + naluLen <= data.byteLength) {
+                    const rawNalu = data.subarray(offset, offset + naluLen);
+                    if (isH264IdrNalu(rawNalu)) {
+                      hasIdrNalu = true;
+                    }
+                    sampleNalus.push(prependAnnexBStartCode(rawNalu));
+                  }
+                  offset += naluLen;
+                }
+
+                if (sampleNalus.length > 0) {
+                  samplesRef.current.push({
+                    ptsSec: normalizedPts,
+                    durationSec: (sample.duration || 33) / timescale,
+                    isSync: Boolean(sample.is_sync) || hasIdrNalu,
+                    avccData: new Uint8Array(data),
+                    nalus: sampleNalus,
+                  });
+                }
+              } else {
+                // Non-AVC MP4 codecs (e.g. AV1 av01 / VP9 vp09) decoded directly via WebCodecs
+                samplesRef.current.push({
+                  ptsSec: normalizedPts,
+                  durationSec: (sample.duration || 33) / timescale,
+                  isSync: Boolean(sample.is_sync),
+                  avccData: new Uint8Array(data),
+                  nalus: [],
+                });
               }
             }
-          }
 
-          if (samplesRef.current.length > 0) {
-            emitBufferUpdate();
-          }
-
-          if (playbackStarted && samplesRef.current.length > 0) {
-            const last = samplesRef.current[samplesRef.current.length - 1];
-            const loadedDur = Math.max(0.5, last.ptsSec + last.durationSec);
-            if (loadedDur > durationSecRef.current) {
-              const displayCur =
-                pendingRangeSeekTargetRef.current ??
-                pendingInitialSeekRef.current ??
-                pausedMediaTimeRef.current;
-              emitTimeUpdate(displayCur, loadedDur);
-            }
-            if (session.decoderReady) {
-              if (pendingRangeSeekTargetRef.current !== null) {
-                finalizeRangeSeek();
-              } else if (pendingInitialSeekRef.current !== null) {
-                completePendingInitialSeek();
+            // Free mp4box internal sample data immediately so long videos stay light on RAM
+            if (samples.length > 0) {
+              const lastSampleNum = samples[samples.length - 1].number;
+              if (typeof lastSampleNum === 'number') {
+                try {
+                  targetMp4.releaseUsedSamples(trackId, lastSampleNum + 1);
+                } catch {
+                  // ignore
+                }
               }
             }
-          }
+
+            if (samplesRef.current.length > 0) {
+              emitBufferUpdate();
+            }
+
+            if (playbackStarted && samplesRef.current.length > 0) {
+              const last = samplesRef.current[samplesRef.current.length - 1];
+              const loadedDur = Math.max(0.5, last.ptsSec + last.durationSec);
+              if (loadedDur > durationSecRef.current) {
+                const displayCur =
+                  pendingRangeSeekTargetRef.current ??
+                  pendingInitialSeekRef.current ??
+                  pausedMediaTimeRef.current;
+                emitTimeUpdate(displayCur, loadedDur);
+              }
+              if (session.decoderReady) {
+                if (pendingRangeSeekTargetRef.current !== null) {
+                  finalizeRangeSeek();
+                } else if (pendingInitialSeekRef.current !== null) {
+                  completePendingInitialSeek();
+                }
+              }
+            }
+          };
         };
+
+        const session: ActiveMp4Session = {
+          sessionId,
+          mp4Url,
+          audioSourceUrl,
+          mp4boxfile,
+          videoTrackId: -1,
+          isFragmented: false,
+          initSegmentBytes: null,
+          initByteChunks: [],
+          initBytesCollected: 0,
+          sidxSegments: [],
+          recreateFragmentedMp4Box: () => {
+            if (!session.initSegmentBytes) return null;
+            const freshMp4 = createFile();
+            session.mp4boxfile = freshMp4;
+            attachMp4Handlers(freshMp4, true);
+            const initCopy = new Uint8Array(session.initSegmentBytes.byteLength);
+            initCopy.set(session.initSegmentBytes);
+            freshMp4.appendBuffer(
+              MP4BoxBuffer.fromArrayBuffer(initCopy.buffer, 0)
+            );
+            return freshMp4;
+          },
+          rangeAbortController: null,
+          rangeSeq: 0,
+          decoderReady: false,
+          finalizeRangeSeek,
+        };
+        activeMp4SessionRef.current = session;
+        attachMp4Handlers(mp4boxfile, false);
 
         const initializeDecoderAndStartPlayback = async () => {
           if (playbackStarted || sessionId !== loadSessionIdRef.current) return;
           if (samplesRef.current.length === 0) return;
-          playbackStarted = true;
-          clearRetryTimer();
-          retryCountRef.current = 0;
-          setRetryAttempt(0);
-          setRetryPhase('idle');
-          setStreamError(null);
 
           displaySizeRef.current = { width: trackWidth, height: trackHeight };
           spsAnnexBRef.current = spsList;
@@ -1360,59 +1824,43 @@ export const LocalModeCanvasPlayer = forwardRef<
             }
             webCodecsDecoderRef.current = null;
           }
+          webCodecsConfigRef.current = null;
+          webCodecsNeedsKeyFrameRef.current = true;
+          webCodecsRecoveryCountRef.current = 0;
           usingWebCodecsRef.current = false;
           decodedCountRef.current = 0;
 
-          // Prepare WebCodecs decoder when supported (for Main/High profile or if TinyH264 needs standby)
+          // Prepare WebCodecs decoder when supported (for Main/High profile H.264, AV1/VP9, or TinyH264 standby)
           let wcReady = false;
-          if (
-            typeof window.VideoDecoder !== 'undefined' &&
-            avcDescriptionBytes
-          ) {
-            try {
-              const support = await window.VideoDecoder.isConfigSupported({
-                codec: codecString,
-                codedWidth: trackWidth,
-                codedHeight: trackHeight,
-                description: avcDescriptionBytes,
-              });
-              if (support.supported) {
-                const wcDecoder = new window.VideoDecoder({
-                  output: (videoFrame) => {
-                    decodedCountRef.current += 1;
-                    if (!webglRendererRef.current && canvasRef.current) {
-                      webglRendererRef.current = new WebGLYuvRenderer(
-                        canvasRef.current
-                      );
-                    }
-                    const fw = videoFrame.displayWidth || trackWidth;
-                    const fh = videoFrame.displayHeight || trackHeight;
-                    webglRendererRef.current?.renderVideoFrame(
-                      videoFrame as unknown as TexImageSource,
-                      fw,
-                      fh
-                    );
-                    videoFrame.close();
-                  },
-                  error: () => undefined,
-                });
-                wcDecoder.configure({
-                  codec: codecString,
-                  codedWidth: trackWidth,
-                  codedHeight: trackHeight,
-                  description: avcDescriptionBytes,
-                });
-                webCodecsDecoderRef.current = wcDecoder;
-                wcReady = true;
-              }
-            } catch {
-              wcReady = false;
+          if (typeof window.VideoDecoder !== 'undefined') {
+            const supportedConfig = await findSupportedWebCodecsConfig(
+              codecString,
+              trackWidth,
+              trackHeight,
+              codecDescriptionBytes,
+              isAvcTrack
+            );
+            if (sessionId !== loadSessionIdRef.current) return;
+            if (supportedConfig) {
+              wcReady = Boolean(
+                createAndConfigureWebCodecsDecoder(
+                  supportedConfig,
+                  trackWidth,
+                  trackHeight,
+                  sessionId
+                )
+              );
             }
           }
 
           wcReadyFlag = wcReady;
 
-          if (profileIndication === 66) {
+          if (!isAvcTrack) {
+            if (!wcReady) {
+              return;
+            }
+            usingWebCodecsRef.current = true;
+          } else if (profileIndication === 66) {
             await ensureTinyH264Worker();
             if (sessionId !== loadSessionIdRef.current) return;
           } else if (wcReady) {
@@ -1422,6 +1870,12 @@ export const LocalModeCanvasPlayer = forwardRef<
             if (sessionId !== loadSessionIdRef.current) return;
           }
 
+          playbackStarted = true;
+          clearRetryTimer();
+          retryCountRef.current = 0;
+          setRetryAttempt(0);
+          setRetryPhase('idle');
+          setStreamError(null);
           session.decoderReady = true;
 
           // If resuming from a saved timestamp, jump directly via HTTP Range Seek if not yet buffered
@@ -1433,7 +1887,7 @@ export const LocalModeCanvasPlayer = forwardRef<
               audioRef.current.muted = isMutedRef.current;
             }
             const last = samplesRef.current[samplesRef.current.length - 1];
-            if (last && last.ptsSec >= targetResume) {
+            if (last && last.ptsSec + last.durationSec >= targetResume) {
               completePendingInitialSeek();
               return;
             }
@@ -1456,7 +1910,7 @@ export const LocalModeCanvasPlayer = forwardRef<
           setIsBufferingStream(false);
 
           // If a stream tagged profile 66 uses extended features not supported by tinyh264, switch to WebCodecs automatically
-          if (profileIndication === 66 && wcReady) {
+          if (isAvcTrack && profileIndication === 66 && wcReady) {
             window.setTimeout(() => {
               if (
                 sessionId === loadSessionIdRef.current &&
@@ -1466,6 +1920,7 @@ export const LocalModeCanvasPlayer = forwardRef<
                 webCodecsDecoderRef.current?.state === 'configured'
               ) {
                 usingWebCodecsRef.current = true;
+                webCodecsNeedsKeyFrameRef.current = true;
                 decodeSampleAtIndex(0);
               }
             }, 450);
@@ -1504,8 +1959,14 @@ export const LocalModeCanvasPlayer = forwardRef<
         await pumpMp4RangeStream(session, 0, {
           existingResponse: res,
           onChunkProcessed: async () => {
-            if (!playbackStarted && samplesRef.current.length >= 25) {
-              await initializeDecoderAndStartPlayback();
+            if (!playbackStarted && samplesRef.current.length > 0) {
+              const first = samplesRef.current[0];
+              const last = samplesRef.current[samplesRef.current.length - 1];
+              const bufferedSpan =
+                last.ptsSec + last.durationSec - first.ptsSec;
+              if (samplesRef.current.length >= 25 || bufferedSpan >= 1.5) {
+                await initializeDecoderAndStartPlayback();
+              }
             }
           },
         });
@@ -1516,11 +1977,12 @@ export const LocalModeCanvasPlayer = forwardRef<
           completePendingInitialSeek();
         }
 
-        return playbackStarted || samplesRef.current.length > 0;
+        return playbackStarted;
       },
       [
         attemptAudioPlaySynced,
         clearRetryTimer,
+        createAndConfigureWebCodecsDecoder,
         decodeSampleAtIndex,
         emitBufferUpdate,
         emitTimeUpdate,
@@ -1560,6 +2022,9 @@ export const LocalModeCanvasPlayer = forwardRef<
       lastEmittedBufStartRef.current = -1;
       lastEmittedBufEndRef.current = -1;
       decodedCountRef.current = 0;
+      webCodecsConfigRef.current = null;
+      webCodecsNeedsKeyFrameRef.current = true;
+      webCodecsRecoveryCountRef.current = 0;
       emitTimeUpdate(0, 0);
       emitBufferUpdate();
       setStreamError(null);
@@ -1614,7 +2079,8 @@ export const LocalModeCanvasPlayer = forwardRef<
 
         const scheduleLoadRetry = (
           errorMessage: string,
-          statusMessage?: string
+          statusMessage?: string,
+          _errorCode?: string
         ) => {
           if (sessionId !== loadSessionIdRef.current) return;
           const failedAttempts = retryCountRef.current + 1;
@@ -1711,7 +2177,8 @@ export const LocalModeCanvasPlayer = forwardRef<
                   }),
                 specific
                   ? t('localPlayer.streamUnavailableRetry', { videoId })
-                  : undefined
+                  : undefined,
+                resolved.errorCode
               );
               return;
             }
@@ -1792,7 +2259,8 @@ export const LocalModeCanvasPlayer = forwardRef<
                 }),
               specific
                 ? t('localPlayer.streamUnavailableRetry', { videoId })
-                : t('localPlayer.publicUnavailableRetry', { videoId })
+                : t('localPlayer.publicUnavailableRetry', { videoId }),
+              resolved.errorCode
             );
           }
         } catch (err) {
@@ -1943,13 +2411,16 @@ export const LocalModeCanvasPlayer = forwardRef<
             prevIdx >= 0 && prevIdx < samplesRef.current.length
               ? samplesRef.current[prevIdx].ptsSec
               : samplesRef.current[0]?.ptsSec ?? 0;
-          const audioAheadOfLastSample =
-            currentSampleIdxRef.current >= samplesRef.current.length &&
-            audio.currentTime >= lastVideoPts;
-          if (
-            !audioAheadOfLastSample &&
-            Math.abs(audio.currentTime - lastVideoPts) > AV_MAX_DRIFT_SEC
-          ) {
+          const videoAhead =
+            currentSampleIdxRef.current > 0 &&
+            audio.currentTime < lastVideoPts - AV_MAX_DRIFT_SEC;
+          const videoBehind = isVideoBehindAudio(
+            samplesRef.current,
+            currentSampleIdxRef.current,
+            audio.currentTime,
+            AV_MAX_DRIFT_SEC
+          );
+          if (videoAhead || videoBehind) {
             syncVideoOnlyToSeconds(audio.currentTime);
           }
         }
@@ -2051,17 +2522,22 @@ export const LocalModeCanvasPlayer = forwardRef<
           }
 
           // Recover cleanly if video drifted ahead or far behind the master clock
+          // (comparing behind-drift against the NEXT sample so low-FPS / Art Track videos don't thrash)
           const prevIdx = currentSampleIdxRef.current - 1;
           const lastVideoPts =
             prevIdx >= 0 && prevIdx < samples.length
               ? samples[prevIdx].ptsSec
               : samples[0]?.ptsSec ?? 0;
-          const drift = mediaSec - lastVideoPts;
+          const videoAhead =
+            currentSampleIdxRef.current > 0 && mediaSec < lastVideoPts - 0.5;
+          const videoBehind = isVideoBehindAudio(
+            samples,
+            currentSampleIdxRef.current,
+            mediaSec,
+            1.25
+          );
 
-          if (
-            (currentSampleIdxRef.current > 0 && drift < -0.5) ||
-            (currentSampleIdxRef.current < samples.length && drift > 1.25)
-          ) {
+          if (videoAhead || videoBehind) {
             syncVideoOnlyToSeconds(mediaSec);
           } else {
             pausedMediaTimeRef.current = mediaSec;
@@ -2084,12 +2560,19 @@ export const LocalModeCanvasPlayer = forwardRef<
             const lastDur =
               Number.isFinite(lastSample.durationSec) &&
               lastSample.durationSec > 0
-                ? Math.min(lastSample.durationSec, 15)
+                ? lastSample.durationSec
                 : 0.033;
-            const videoEndSec = lastSample.ptsSec + lastDur;
-            const reachedEnd =
-              mediaSec >= videoEndSec - 0.05 ||
-              Boolean(hasActiveAudio && audio?.ended);
+            const videoEndSec = Math.max(
+              lastSample.ptsSec + lastDur,
+              durationSecRef.current
+            );
+            const audioStillPlaying = Boolean(
+              hasActiveAudio && audio && !audio.paused && !audio.ended
+            );
+            const reachedEnd = audioStillPlaying
+              ? false
+              : mediaSec >= videoEndSec - 0.05 ||
+                Boolean(hasActiveAudio && audio?.ended);
 
             if (reachedEnd) {
               if (loopCurrentVideoRef.current) {
@@ -2383,7 +2866,16 @@ export const LocalModeCanvasPlayer = forwardRef<
                 prevIdx >= 0 && prevIdx < samplesRef.current.length
                   ? samplesRef.current[prevIdx].ptsSec
                   : samplesRef.current[0]?.ptsSec ?? 0;
-              if (Math.abs(audio.currentTime - lastVideoPts) > AV_MAX_DRIFT_SEC) {
+              const videoAhead =
+                currentSampleIdxRef.current > 0 &&
+                audio.currentTime < lastVideoPts - AV_MAX_DRIFT_SEC;
+              const videoBehind = isVideoBehindAudio(
+                samplesRef.current,
+                currentSampleIdxRef.current,
+                audio.currentTime,
+                AV_MAX_DRIFT_SEC
+              );
+              if (videoAhead || videoBehind) {
                 syncVideoOnlyToSeconds(audio.currentTime);
               }
             }
