@@ -22,10 +22,10 @@ Run the streaming worker directly on your Android phone while sharing your Mobil
 ## Quick Setup (No Typing on the Car Screen)
 
 1. Open the **Tesla Worker** app on your phone and complete the 5-step setup wizard until everything is green.
-2. Open https://jvitor83.github.io/tesla-player/ in the Tesla (or any browser):
+2. Turn on your phone's **Mobile Hotspot**, start the Worker, and connect the car's Wi-Fi.
+3. Open your Worker URL directly in the Tesla browser (`https://<your-domain>:8787/` — Same-Origin, bypasses Tesla's local network block) or open the **Magic Link** copied from the app:
    - **Pair Worker:** click **Worker** → **Set up from my phone (QR code)** → scan with your phone and tap **Send**.
    - **Load IPTV:** open **IPTV** → **Send URL via QR Code** → scan with your phone and send your M3U/M3U8 or Xtream link.
-3. Turn on your phone's **Mobile Hotspot**, start the Worker, and connect the car's Wi-Fi.
 
 ---
 

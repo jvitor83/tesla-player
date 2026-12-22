@@ -29,6 +29,7 @@ services:
       PORT: "8787"
       WORKER_TOKEN: ${WORKER_TOKEN:?Defina WORKER_TOKEN no arquivo .env (veja .env.example)}
       PUBLIC_URL: ${PUBLIC_URL:-}
+      FRONTEND_UPSTREAM_URL: ${FRONTEND_UPSTREAM_URL:-}
       PROXY_TTL_SECONDS: ${PROXY_TTL_SECONDS:-21600}
       WORKER_ACCESS_LOG: ${WORKER_ACCESS_LOG:-0}
     ports:

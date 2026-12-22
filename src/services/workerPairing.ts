@@ -124,12 +124,28 @@ export function isPairingSessionExpired(session: PairingSession, now = Date.now(
   return now - session.createdAt > PAIRING_SESSION_TTL_MS;
 }
 
-/** Base URL of the deployed app directory (e.g. https://jvitor83.github.io/tesla-player/). */
+export const PUBLIC_PAIRING_APP_BASE_URL = 'https://jvitor83.github.io/tesla-player/';
+
+/**
+ * Base URL for the mobile `/pair/` page encoded into QR codes.
+ * When the app is loaded through a local Worker reverse proxy (e.g.
+ * `https://my-tesla.duckdns.org:8787/`), we still point the QR code to the public
+ * GitHub Pages `/pair/` page so any phone (on 4G/5G) can open it and Android App Links match.
+ */
 export function getAppBaseUrl(): string {
   if (typeof window === 'undefined') {
-    return 'https://jvitor83.github.io/tesla-player/';
+    return PUBLIC_PAIRING_APP_BASE_URL;
   }
-  const { origin, pathname } = window.location;
+  const { protocol, hostname, port, origin, pathname } = window.location;
+  const isPublicWebHost =
+    protocol === 'https:' &&
+    port === '' &&
+    (hostname.endsWith('.github.io') ||
+      hostname.endsWith('.vercel.app') ||
+      hostname.endsWith('.netlify.app'));
+  if (!isPublicWebHost) {
+    return PUBLIC_PAIRING_APP_BASE_URL;
+  }
   const dir = pathname.endsWith('/')
     ? pathname
     : pathname.replace(/[^/]*$/, '');

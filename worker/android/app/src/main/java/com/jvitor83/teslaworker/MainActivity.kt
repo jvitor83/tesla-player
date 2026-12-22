@@ -602,6 +602,9 @@ class MainActivity : AppCompatActivity() {
         dlgBinding.advEditPort.setText(cfg.port.toString())
         dlgBinding.advEditWorkerToken.setText(cfg.workerToken)
         dlgBinding.advEditManualIp.setText(cfg.manualIpOverride)
+        dlgBinding.advEditFrontendUrl.setText(
+            if (cfg.resolvedFrontendUrl() == WorkerConfig.DEFAULT_FRONTEND_URL) "" else cfg.resolvedFrontendUrl(),
+        )
         dlgBinding.advSwitchAutoSyncDns.isChecked = cfg.autoSyncDns
         dlgBinding.advSwitchAutoRenewCert.isChecked = cfg.autoRenewCert
         dlgBinding.advSwitchAutoStart.isChecked = cfg.autoStartOnLaunch
@@ -634,10 +637,12 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this, "WORKER_TOKEN must be at least 16 characters long.", Toast.LENGTH_LONG).show()
                     return@setPositiveButton
                 }
+                val rawFrontend = dlgBinding.advEditFrontendUrl.text?.toString()?.trim().orEmpty()
                 val updated = cfg.copy(
                     port = portNum.coerceIn(1024, 65535),
                     workerToken = tok,
                     manualIpOverride = dlgBinding.advEditManualIp.text?.toString()?.trim().orEmpty(),
+                    frontendUrl = rawFrontend.ifBlank { WorkerConfig.DEFAULT_FRONTEND_URL },
                     autoSyncDns = dlgBinding.advSwitchAutoSyncDns.isChecked,
                     autoRenewCert = dlgBinding.advSwitchAutoRenewCert.isChecked,
                     autoStartOnLaunch = dlgBinding.advSwitchAutoStart.isChecked,

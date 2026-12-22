@@ -2,7 +2,7 @@
 Android / Chaquopy wrapper for the Tesla Player stream worker.
 
 `server.py` (copied from `worker/server.py` at build time) remains untouched so
-Asuswrt-Merlin / Entware and Docker stay the exact same codebase. This wrapper:
+Asuswrt-Merlin / Entware stays the exact same codebase. This wrapper:
 
 - Wraps `server.ReusableThreadingHTTPServer` in TLS (HTTPS) using the valid
   Let's Encrypt (or imported) certificate stored in the app's private directory.
@@ -10,9 +10,15 @@ Asuswrt-Merlin / Entware and Docker stay the exact same codebase. This wrapper:
   connection cannot block `accept()`.
 - Supports hot-reloading the TLS certificate (`reload_certificate`) without
   restarting the server.
-- Injects `Access-Control-Allow-Private-Network: true` on CORS preflight
-  (`OPTIONS`) so Chromium / Tesla browser allows `https://jvitor83.github.io`
-  to talk to the local Hotspot IP (`192.168.x.x`) over valid HTTPS.
+- Reverse-proxies the public Tesla Player web app (default:
+  `https://jvitor83.github.io/tesla-player`) under `/` so the Tesla browser can
+  open `https://<your-domain>:<port>/` **Same-Origin** (private -> private),
+  completely avoiding Chromium's silent Local Network Access (LNA) block.
+- Sends full Private Network Access / CORS headers (`Access-Control-Allow-Private-Network: true`,
+  reflected `Origin` + `Vary: Origin`, `GET, HEAD, POST, OPTIONS`, and `*` + `Authorization`)
+  on `OPTIONS` preflight and API responses for cross-origin access where supported.
+- Caches immutable `/assets/*` bundles in RAM (and falls back to cached HTML if
+  cellular drops briefly) so reloads over Hotspot Wi-Fi are near-instant.
 - Forces `get_origin()` to the configured `https://<domain>:<port>` so signed
   `/proxy` URLs always point back to the phone over HTTPS.
 - Updates `server.WORKER_TOKEN`, `HOST`, `PORT` and `PROXY_TTL_SECONDS` on
@@ -20,10 +26,30 @@ Asuswrt-Merlin / Entware and Docker stay the exact same codebase. This wrapper:
 - Streams sanitized logs (never logging query strings/tokens) back to Kotlin.
 """
 
+from collections import OrderedDict
+import gzip
 import os
+import posixpath
 import ssl
 import sys
 import threading
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse
+from urllib.request import Request, urlopen
+
+DEFAULT_FRONTEND_URL = "https://jvitor83.github.io/tesla-player"
+WORKER_API_PATHS = frozenset({"/health", "/proxy", "/iptv/proxy", "/info", "/stream"})
+CORS_BASE_HEADERS = (
+    "Authorization",
+    "Range",
+    "Content-Type",
+    "X-IPTV-User-Agent",
+    "X-IPTV-Referer",
+    "X-IPTV-Accept-Gzip",
+)
+FRONTEND_PROXY_TIMEOUT = 15.0
+FRONTEND_CACHE_MAX_BYTES = 16 * 1024 * 1024
+FRONTEND_CACHE_MAX_ITEM_BYTES = 4 * 1024 * 1024
 
 _lock = threading.RLock()
 _httpd = None
@@ -82,33 +108,279 @@ def _load_server_module(host, port, token, proxy_ttl):
     return _server_mod
 
 
-def _make_server_classes(server_mod, public_url, access_log):
+class _FrontendAssetCache:
+    """Bounded thread-safe LRU cache for reverse-proxied frontend responses."""
+
+    def __init__(self, max_bytes=FRONTEND_CACHE_MAX_BYTES, max_item_bytes=FRONTEND_CACHE_MAX_ITEM_BYTES):
+        self._lock = threading.Lock()
+        self._entries = OrderedDict()
+        self._total_bytes = 0
+        self._max_bytes = max_bytes
+        self._max_item_bytes = max_item_bytes
+
+    def get(self, key):
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is not None:
+                self._entries.move_to_end(key)
+            return entry
+
+    def put(self, key, entry):
+        size = len(entry["body"])
+        if size > self._max_item_bytes:
+            return
+        with self._lock:
+            old = self._entries.pop(key, None)
+            if old is not None:
+                self._total_bytes -= len(old["body"])
+            while self._entries and self._total_bytes + size > self._max_bytes:
+                _, evicted = self._entries.popitem(last=False)
+                self._total_bytes -= len(evicted["body"])
+            self._entries[key] = entry
+            self._total_bytes += size
+
+
+def _sanitize_frontend_path(raw_path):
+    """Normalizes a frontend request path and rejects path traversal attempts."""
+    path = raw_path or "/"
+    if "\\" in path or "\x00" in path:
+        return None
+    segments = path.split("/")
+    if any(seg == ".." for seg in segments):
+        return None
+    # Collapse duplicate slashes while preserving trailing slash semantics.
+    had_trailing_slash = path.endswith("/")
+    normalized = posixpath.normpath(path)
+    if not normalized.startswith("/"):
+        normalized = "/" + normalized
+    if had_trailing_slash and not normalized.endswith("/"):
+        normalized += "/"
+    return normalized
+
+
+def _make_server_classes(server_mod, public_url, access_log, frontend_url):
+    asset_cache = _FrontendAssetCache()
+    clean_frontend = (frontend_url or "").strip().rstrip("/")
+    upstream_ssl_ctx = getattr(server_mod, "SSL_CTX", None)
+
     class AndroidWorkerHandler(server_mod.TeslaWorkerHandler):
         def get_origin(self):
             if public_url:
                 return public_url
             return super().get_origin()
 
+        def _cors_origin(self):
+            origin = (self.headers.get("Origin") or "").strip()
+            return origin if origin else "*"
+
+        def _cors_allow_headers(self):
+            req_hdrs = (self.headers.get("Access-Control-Request-Headers") or "").strip()
+            merged = ["*"]
+            seen = {"*"}
+            for name in CORS_BASE_HEADERS:
+                low = name.lower()
+                if low not in seen:
+                    merged.append(name)
+                    seen.add(low)
+            if req_hdrs:
+                for raw in req_hdrs.split(","):
+                    name = raw.strip()
+                    low = name.lower()
+                    if name and low not in seen:
+                        merged.append(name)
+                        seen.add(low)
+            return ", ".join(merged)
+
+        def send_response(self, code, message=None):
+            self._pna_header_sent = False
+            self._vary_origin_sent = False
+            self._needs_vary_origin = False
+            super().send_response(code, message)
+
+        def send_header(self, keyword, value):
+            low = keyword.lower()
+            if low == "access-control-allow-private-network":
+                self._pna_header_sent = True
+            elif low == "vary" and "origin" in str(value).lower():
+                self._vary_origin_sent = True
+            elif low == "access-control-allow-origin" and str(value).strip() == "*":
+                reflected = self._cors_origin()
+                value = reflected
+                if reflected != "*":
+                    self._needs_vary_origin = True
+            elif low == "access-control-allow-methods" and "POST" not in str(value).upper():
+                value = "GET, HEAD, POST, OPTIONS"
+            super().send_header(keyword, value)
+
+        def end_headers(self):
+            if getattr(self, "_needs_vary_origin", False) and not getattr(self, "_vary_origin_sent", False):
+                super().send_header("Vary", "Origin")
+                self._vary_origin_sent = True
+            if not getattr(self, "_pna_header_sent", False):
+                super().send_header("Access-Control-Allow-Private-Network", "true")
+                self._pna_header_sent = True
+            super().end_headers()
+
         def do_OPTIONS(self):
             self.send_response(204)
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
-            self.send_header(
-                "Access-Control-Allow-Headers",
-                "Range, Content-Type, Authorization, X-IPTV-User-Agent, X-IPTV-Referer, X-IPTV-Accept-Gzip",
-            )
-            # Required for Chromium / Tesla Private Network Access (PNA):
-            # public HTTPS page (GitHub Pages) -> HTTPS on local Hotspot IP.
+            origin = self._cors_origin()
+            self.send_header("Access-Control-Allow-Origin", origin)
+            if origin != "*":
+                self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", self._cors_allow_headers())
             self.send_header("Access-Control-Allow-Private-Network", "true")
             self.send_header("Access-Control-Max-Age", "86400")
             self.send_header("Content-Length", "0")
             self.end_headers()
 
-        def end_headers(self):
-            if (self.headers.get("Access-Control-Request-Private-Network") or "").lower() == "true":
-                if self.command != "OPTIONS":
-                    self.send_header("Access-Control-Allow-Private-Network", "true")
-            super().end_headers()
+        def do_HEAD(self):
+            if clean_frontend and self._is_frontend_request():
+                self._handle_frontend_proxy(is_head=True)
+                return
+            super().do_HEAD()
+
+        def do_GET(self):
+            if clean_frontend and self._is_frontend_request():
+                self._handle_frontend_proxy(is_head=False)
+                return
+            super().do_GET()
+
+        def _is_frontend_request(self):
+            pathname = urlparse(self.path or "/").path or "/"
+            return pathname not in WORKER_API_PATHS
+
+        def _fetch_upstream_asset(self, upstream_url):
+            req = Request(
+                upstream_url,
+                method="GET",
+                headers={
+                    "User-Agent": "Mozilla/5.0 TeslaPlayerWorkerProxy/1.0",
+                    "Accept": self.headers.get("Accept") or "*/*",
+                    "Accept-Encoding": "gzip",
+                },
+            )
+            open_kwargs = {"timeout": FRONTEND_PROXY_TIMEOUT}
+            if upstream_url.startswith("https://") and upstream_ssl_ctx is not None:
+                open_kwargs["context"] = upstream_ssl_ctx
+
+            with urlopen(req, **open_kwargs) as resp:
+                raw_body = resp.read()
+                content_type = resp.headers.get("Content-Type") or "application/octet-stream"
+                content_encoding = (resp.headers.get("Content-Encoding") or "").strip().lower()
+                cache_control = resp.headers.get("Cache-Control") or ""
+                return {
+                    "status": resp.status,
+                    "body": raw_body,
+                    "content_type": content_type,
+                    "gzipped": content_encoding == "gzip",
+                    "cache_control": cache_control,
+                }
+
+        def _send_frontend_entry(self, entry, pathname, is_head):
+            body = entry["body"]
+            gzipped = entry["gzipped"]
+            client_accepts_gzip = "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+
+            if gzipped and not client_accepts_gzip:
+                try:
+                    body = gzip.decompress(body)
+                    gzipped = False
+                except OSError:
+                    pass
+
+            is_immutable = pathname.startswith("/assets/")
+            is_html = "text/html" in entry["content_type"].lower() or pathname in ("/", "/index.html", "/pair/", "/pair/index.html")
+
+            self.send_response(entry["status"])
+            self.send_header("Content-Type", entry["content_type"])
+            self.send_header("Content-Length", str(len(body)))
+            if gzipped:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
+
+            if is_immutable:
+                self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+            elif is_html:
+                self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+                self.send_header("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
+            elif entry["cache_control"]:
+                self.send_header("Cache-Control", entry["cache_control"])
+            else:
+                self.send_header("Cache-Control", "public, max-age=3600")
+
+            self.send_header("X-Tesla-Worker-Proxy", "frontend")
+            self.end_headers()
+            if not is_head and body:
+                self.wfile.write(body)
+
+        def _handle_frontend_proxy(self, is_head=False):
+            parsed = urlparse(self.path or "/")
+            pathname = _sanitize_frontend_path(parsed.path or "/")
+            if pathname is None:
+                self.send_json(400, {"error": "Invalid path"})
+                return
+
+            # Ensure relative links inside /pair/index.html resolve correctly.
+            if pathname == "/pair":
+                self.send_response(302)
+                self.send_header("Location", "/pair/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+
+            # If someone appends the repo prefix /tesla-player/ to the worker origin, redirect to /.
+            if pathname == "/tesla-player" or pathname == "/tesla-player/":
+                self.send_response(302)
+                self.send_header("Location", "/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+
+            is_immutable = pathname.startswith("/assets/")
+            cache_key = pathname
+            if is_immutable:
+                cached = asset_cache.get(cache_key)
+                if cached is not None:
+                    self._send_frontend_entry(cached, pathname, is_head=is_head)
+                    return
+
+            upstream_url = f"{clean_frontend}{pathname}"
+            try:
+                entry = self._fetch_upstream_asset(upstream_url)
+                if entry["status"] == 200:
+                    asset_cache.put(cache_key, entry)
+                self._send_frontend_entry(entry, pathname, is_head=is_head)
+            except HTTPError as err:
+                err_body = b""
+                try:
+                    err_body = err.read()
+                except Exception:
+                    pass
+                ctype = err.headers.get("Content-Type") if err.headers else None
+                self.send_response(err.code)
+                self.send_header("Content-Type", ctype or "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(err_body)))
+                self.send_header("X-Tesla-Worker-Proxy", "frontend")
+                self.end_headers()
+                if not is_head and err_body:
+                    self.wfile.write(err_body)
+            except (URLError, OSError, TimeoutError) as err:
+                # Fallback to last cached copy if mobile internet drops briefly.
+                stale = asset_cache.get(cache_key)
+                if stale is not None:
+                    _emit(f"Frontend upstream unreachable ({err}); serving cached {pathname}")
+                    self._send_frontend_entry(stale, pathname, is_head=is_head)
+                    return
+                _emit(f"Frontend proxy error ({pathname}): {err}")
+                self.send_json(
+                    502,
+                    {
+                        "error": "Frontend upstream unavailable",
+                        "upstream": clean_frontend,
+                        "detail": str(err),
+                    },
+                )
 
         def log_message(self, format, *args):  # noqa: A002
             status = str(args[1]) if len(args) > 1 else "-"
@@ -164,6 +436,7 @@ def start_worker(
     proxy_ttl=21600,
     access_log=True,
     log_callback=None,
+    frontend_url=DEFAULT_FRONTEND_URL,
 ):
     """Starts the HTTPS worker in a background daemon thread."""
     global _httpd, _thread, _log_callback
@@ -186,16 +459,26 @@ def start_worker(
         if not public_url.startswith("https://"):
             raise ValueError(f"public_url must start with https:// (got: {public_url!r})")
 
+        clean_frontend = (frontend_url or "").strip().rstrip("/")
+        if clean_frontend and not clean_frontend.startswith(("http://", "https://")):
+            raise ValueError(f"frontend_url must start with http:// or https:// (got: {clean_frontend!r})")
+
         tls_ctx = _build_tls_context(cert_file, key_file)
         server_mod = _load_server_module(host, port, token, int(proxy_ttl))
-        handler_cls, server_cls = _make_server_classes(server_mod, public_url, bool(access_log))
+        handler_cls, server_cls = _make_server_classes(
+            server_mod,
+            public_url,
+            bool(access_log),
+            clean_frontend,
+        )
 
         httpd = server_cls((host, port), handler_cls, tls_ctx)
         _httpd = httpd
 
         def _serve():
             try:
-                _emit(f"HTTPS Worker active at https://{host}:{port} (origin: {public_url})")
+                proxy_note = f", frontend proxy -> {clean_frontend}" if clean_frontend else ""
+                _emit(f"HTTPS Worker active at https://{host}:{port} (origin: {public_url}{proxy_note})")
                 httpd.serve_forever(poll_interval=0.5)
             except Exception as err:
                 _emit(f"Server loop error: {err}")

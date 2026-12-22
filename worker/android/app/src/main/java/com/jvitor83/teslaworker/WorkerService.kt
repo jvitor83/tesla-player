@@ -215,6 +215,7 @@ class WorkerService : Service() {
                 21600,
                 config.accessLog,
                 logBridge,
+                config.resolvedFrontendUrl(),
             )
 
             WorkerRuntimeState.update {

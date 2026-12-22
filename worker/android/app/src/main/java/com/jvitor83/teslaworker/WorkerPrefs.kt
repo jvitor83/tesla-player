@@ -32,9 +32,10 @@ data class WorkerConfig(
     val accessLog: Boolean = true,
     val autoStartOnLaunch: Boolean = false,
     val manualIpOverride: String = "",
+    val frontendUrl: String = DEFAULT_FRONTEND_URL,
     val setupCompleted: Boolean = false,
 ) {
-    /** Normaliza dominio (para DuckDNS adiciona .duckdns.org automaticamente se faltar). */
+    /** Normalizes domain (for DuckDNS appends .duckdns.org automatically when missing). */
     fun normalizedDomain(): String {
         val raw = domain.trim().lowercase()
             .removePrefix("https://")
@@ -56,11 +57,24 @@ data class WorkerConfig(
         return if (port == 443) "https://$host" else "https://$host:$port"
     }
 
+    fun resolvedFrontendUrl(): String {
+        val raw = frontendUrl.trim().trimEnd('/')
+        return if (raw.startsWith("http://") || raw.startsWith("https://")) raw else DEFAULT_FRONTEND_URL
+    }
+
+    /**
+     * Same-origin Tesla setup link: opens the reverse-proxied web app directly on the Worker's
+     * own HTTPS origin (private -> private), avoiding Chromium's silent Local Network Access block.
+     */
     fun magicLink(): String {
         val url = publicUrl()
         val tok = workerToken.trim()
         if (url.isEmpty() || tok.isEmpty()) return ""
-        return "https://jvitor83.github.io/tesla-player/#worker=${Uri.encode(url)}&token=${Uri.encode(tok)}"
+        return "$url/#worker=${Uri.encode(url)}&token=${Uri.encode(tok)}"
+    }
+
+    companion object {
+        const val DEFAULT_FRONTEND_URL = "https://jvitor83.github.io/tesla-player"
     }
 }
 
@@ -97,6 +111,10 @@ class WorkerPrefs(context: Context) {
             accessLog = prefs.getBoolean(KEY_ACCESS_LOG, true),
             autoStartOnLaunch = prefs.getBoolean(KEY_AUTO_START_LAUNCH, false),
             manualIpOverride = prefs.getString(KEY_MANUAL_IP, "")?.trim().orEmpty(),
+            frontendUrl = prefs.getString(KEY_FRONTEND_URL, WorkerConfig.DEFAULT_FRONTEND_URL)
+                ?.trim()
+                .orEmpty()
+                .ifBlank { WorkerConfig.DEFAULT_FRONTEND_URL },
             setupCompleted = prefs.getBoolean(KEY_SETUP_COMPLETED, false),
         )
     }
@@ -116,6 +134,7 @@ class WorkerPrefs(context: Context) {
             .putBoolean(KEY_ACCESS_LOG, config.accessLog)
             .putBoolean(KEY_AUTO_START_LAUNCH, config.autoStartOnLaunch)
             .putString(KEY_MANUAL_IP, config.manualIpOverride.trim())
+            .putString(KEY_FRONTEND_URL, config.resolvedFrontendUrl())
             .putBoolean(KEY_SETUP_COMPLETED, config.setupCompleted)
             .apply()
     }
@@ -151,6 +170,7 @@ class WorkerPrefs(context: Context) {
         private const val KEY_ACCESS_LOG = "access_log"
         private const val KEY_AUTO_START_LAUNCH = "auto_start_launch"
         private const val KEY_MANUAL_IP = "manual_ip"
+        private const val KEY_FRONTEND_URL = "frontend_url"
         private const val KEY_SETUP_COMPLETED = "setup_completed"
         private const val KEY_LAST_SYNCED_DOMAIN = "last_synced_domain"
         private const val KEY_LAST_SYNCED_IP = "last_synced_ip"

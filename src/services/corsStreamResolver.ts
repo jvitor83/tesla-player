@@ -144,6 +144,14 @@ export function applyWorkerConfigFromUrlHash(): {
 
   if (hashWorker) {
     setSavedCloudflareWorkerUrl(hashWorker);
+  } else if (
+    hashToken &&
+    !getSavedCloudflareWorkerUrl() &&
+    window.location.protocol === 'https:' &&
+    !window.location.hostname.endsWith('.github.io')
+  ) {
+    // Same-origin reverse proxy shortcut: https://my-tesla.duckdns.org:8787/#token=...
+    setSavedCloudflareWorkerUrl(window.location.origin);
   }
   if (hashToken) {
     setSavedCloudflareWorkerToken(hashToken);

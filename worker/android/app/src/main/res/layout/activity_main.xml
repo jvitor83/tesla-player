@@ -1108,7 +1108,7 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="4dp"
-                                android:text="Scan the QR code from Tesla Player's Worker settings, or open this magic link once in the car browser:"
+                                android:text="Open this URL directly in your Tesla browser (Same-Origin avoids Tesla's local network block). Use the magic link below or scan the QR code inside Tesla Player:"
                                 android:textColor="@color/text_secondary"
                                 android:textSize="12sp" />
 
