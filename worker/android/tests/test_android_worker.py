@@ -368,7 +368,118 @@ def main():
             mock_srv2.shutdown()
             mock_srv2.server_close()
 
-    print("android_worker.py + server.py HTTPS/Tunnel/Reverse-Proxy/PNA/hot-reload/restart: ALL TESTS PASSED!")
+        # 13. Android YouTube 403 resilience: IP family extraction, DNS IPv4-first, 2AMB clients,
+        #     strict full+tail probe, and transparent chunked-Range fallback when un-ranged GET returns 403!
+        assert android_worker._extract_url_ip_family("https://rr1.googlevideo.com/videoplayback?ip=85.240.1.2&c=ANDROID") == socket.AF_INET
+        assert android_worker._extract_url_ip_family("https://rr1.googlevideo.com/videoplayback?ip=2001%3A8a0%3A%3A1&c=VISIONOS") == socket.AF_INET6
+        assert android_worker._extract_url_ip_family("https://rr1.googlevideo.com/videoplayback?c=VISIONOS") is None
+
+        client_keys = [c["key"] for c in android_worker._server_mod.INNERTUBE_CLIENTS]
+        assert "android_2amb" in client_keys and "ios_2amb" in client_keys, client_keys
+
+        # Mock upstream media server that rejects un-ranged GET with 403 (simulating googlevideo.com),
+        # serves Range requests cleanly, and enforces a cutoff on `/cutoff` after byte 65536!
+        media_payload = bytes((i * 31) % 256 for i in range(300_000))
+        media_calls = []
+
+        class MockGoogleVideoHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                rng = self.headers.get("Range")
+                ua = self.headers.get("User-Agent") or ""
+                media_calls.append((self.path.split("?", 1)[0], rng, ua))
+                if not rng:
+                    self.send_response(403)
+                    self.send_header("Content-Length", "9")
+                    self.end_headers()
+                    self.wfile.write(b"Forbidden")
+                    return
+                parsed_r = android_worker._parse_client_range(rng)
+                assert parsed_r is not None
+                start, end = parsed_r
+                if end is None or end >= len(media_payload):
+                    end = len(media_payload) - 1
+                if self.path.startswith("/cutoff") and end > 100_000:
+                    self.send_response(403)
+                    self.send_header("Content-Length", "9")
+                    self.end_headers()
+                    self.wfile.write(b"Forbidden")
+                    return
+                slice_bytes = media_payload[start : end + 1]
+                self.send_response(206)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Content-Range", f"bytes {start}-{end}/{len(media_payload)}")
+                self.send_header("Content-Length", str(len(slice_bytes)))
+                self.end_headers()
+                self.wfile.write(slice_bytes)
+
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+        media_port = find_free_port()
+        media_srv = HTTPServer(("127.0.0.1", media_port), MockGoogleVideoHandler)
+        threading.Thread(target=media_srv.serve_forever, daemon=True).start()
+
+        orig_allowed = android_worker._server_mod.is_allowed_upstream_url
+        orig_chunk_window = android_worker.PROXY_RANGE_CHUNK_BYTES
+        try:
+            android_worker._server_mod.is_allowed_upstream_url = lambda u: u.startswith(f"http://127.0.0.1:{media_port}/")
+            android_worker.PROXY_RANGE_CHUNK_BYTES = 100_000  # force 3 stitched chunks for 300 KB payload
+
+            range_only_url = f"http://127.0.0.1:{media_port}/rangeonly?c=VISIONOS&itag=134&ip=127.0.0.1&clen={len(media_payload)}"
+            cutoff_url = f"http://127.0.0.1:{media_port}/cutoff?c=VISIONOS&itag=134&ip=127.0.0.1&clen={len(media_payload)}"
+
+            # Cutoff stream (passes bytes=0-65535 but 403s near tail) MUST be rejected by probe!
+            ok_cut, st_cut = android_worker._server_mod.probe_stream_url(cutoff_url, user_agent="Custom-UA/1.0")
+            assert not ok_cut and st_cut == 403, (ok_cut, st_cut)
+
+            # Range-only stream (403 on full GET, 206 on start + tail) MUST be accepted as chunked_range!
+            ok_rng, st_rng = android_worker._server_mod.probe_stream_url(range_only_url, user_agent="Custom-UA/1.0")
+            assert ok_rng and st_rng == 206, (ok_rng, st_rng)
+            meta = android_worker._get_url_meta(range_only_url)
+            assert meta["mode"] == "chunked_range" and meta["ua"] == "Custom-UA/1.0"
+
+            # Start worker and verify GET /proxy (un-ranged!) returns full 200 OK stitched byte-for-byte!
+            android_worker.start_worker(
+                host="127.0.0.1",
+                port=port,
+                token=token2,
+                public_url=f"https://cell.example.com:{port}",
+                cert_file=cert2,
+                key_file=key2,
+                access_log=True,
+                log_callback=logs,
+                frontend_url="",
+            )
+            time.sleep(0.2)
+            signed_proxy = android_worker._server_mod.sign_proxy_url(base, range_only_url)
+            with urlopen(signed_proxy, context=client_ssl, timeout=10) as res:
+                assert res.status == 200, res.status
+                assert int(res.headers.get("Content-Length") or "0") == len(media_payload)
+                got = res.read()
+                assert got == media_payload, f"Stitched length mismatch: {len(got)} vs {len(media_payload)}"
+
+            # Verify partial client Range request (seek) returns 206 with exact slice + Content-Range!
+            seek_req = Request(signed_proxy, headers={"Range": "bytes=150000-"})
+            with urlopen(seek_req, context=client_ssl, timeout=10) as res:
+                assert res.status == 206, res.status
+                assert res.headers.get("Content-Range") == f"bytes 150000-{len(media_payload) - 1}/{len(media_payload)}"
+                assert res.read() == media_payload[150000:]
+
+            # Verify on-the-fly 403 fallback even for an un-probed URL!
+            unprobed_url = f"http://127.0.0.1:{media_port}/rangeonly?c=ANDROID&itag=18&ip=127.0.0.1&fresh=1"
+            signed_unprobed = android_worker._server_mod.sign_proxy_url(base, unprobed_url)
+            with urlopen(signed_unprobed, context=client_ssl, timeout=10) as res:
+                assert res.status == 200, res.status
+                assert res.read() == media_payload
+
+            android_worker.stop_worker()
+        finally:
+            android_worker._server_mod.is_allowed_upstream_url = orig_allowed
+            android_worker.PROXY_RANGE_CHUNK_BYTES = orig_chunk_window
+            media_srv.shutdown()
+            media_srv.server_close()
+
+    print("android_worker.py + server.py HTTPS/Tunnel/Reverse-Proxy/PNA/403-Resilience/hot-reload/restart: ALL TESTS PASSED!")
 
 
 if __name__ == "__main__":

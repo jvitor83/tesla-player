@@ -27,14 +27,18 @@ Asuswrt-Merlin / Entware stays the exact same codebase. This wrapper:
 """
 
 from collections import OrderedDict
+from contextlib import contextmanager
 import gzip
+import json
 import os
 import posixpath
+import re
+import socket
 import ssl
 import sys
 import threading
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 from urllib.request import Request, urlopen
 
 DEFAULT_FRONTEND_URL = "https://jvitor83.github.io/tesla-player"
@@ -50,6 +54,12 @@ CORS_BASE_HEADERS = (
 FRONTEND_PROXY_TIMEOUT = 15.0
 FRONTEND_CACHE_MAX_BYTES = 16 * 1024 * 1024
 FRONTEND_CACHE_MAX_ITEM_BYTES = 4 * 1024 * 1024
+URL_META_MAX_ENTRIES = 256
+PROXY_RANGE_CHUNK_BYTES = 2 * 1024 * 1024  # 2 MiB chunks when googlevideo requires ranged GETs
+
+_YOUTUBE_HOST_SUFFIXES = ("youtube.com", "googlevideo.com", "youtu.be")
+_CONTENT_RANGE_RE = re.compile(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", re.IGNORECASE)
+_REQ_RANGE_RE = re.compile(r"bytes=(\d+)-(\d*)", re.IGNORECASE)
 
 _lock = threading.RLock()
 _httpd = None
@@ -57,6 +67,14 @@ _thread = None
 _log_callback = None
 _server_mod = None
 _public_url_box = [""]
+
+_ORIG_GETADDRINFO = socket.getaddrinfo
+_DNS_PATCHED = False
+_SERVER_PATCHED = False
+_THREAD_STATE = threading.local()
+
+_URL_META_LOCK = threading.Lock()
+_URL_META = OrderedDict()
 
 
 def _emit(msg):
@@ -68,6 +86,365 @@ def _emit(msg):
         except Exception:
             pass
     print(f"[android-worker] {msg}", file=sys.stderr, flush=True)
+
+
+def _is_youtube_or_googlevideo_host(host):
+    if not host or not isinstance(host, str):
+        return False
+    low = host.strip().lower().rstrip(".")
+    return any(low == suffix or low.endswith("." + suffix) for suffix in _YOUTUBE_HOST_SUFFIXES)
+
+
+def _extract_url_ip_family(target_url):
+    """Detects whether a googlevideo URL's signed `ip=` query parameter is IPv4 or IPv6."""
+    if not target_url:
+        return None
+    try:
+        vals = parse_qs(urlparse(target_url).query).get("ip") or []
+        if not vals:
+            return None
+        ip_val = vals[0].strip()
+        if ":" in ip_val:
+            return socket.AF_INET6
+        if "." in ip_val:
+            return socket.AF_INET
+    except Exception:
+        pass
+    return None
+
+
+def _ip_family_label(family):
+    if family == socket.AF_INET:
+        return "ipv4"
+    if family == socket.AF_INET6:
+        return "ipv6"
+    return "auto"
+
+
+def _extract_url_diag(target_url):
+    """Returns sanitized diagnostic metadata (client, itag, ip family, host) without secrets."""
+    try:
+        parsed = urlparse(target_url or "")
+        qs = parse_qs(parsed.query)
+        c_val = (qs.get("c") or ["?"])[0]
+        itag = (qs.get("itag") or ["?"])[0]
+        ip_fam = _ip_family_label(_extract_url_ip_family(target_url))
+        host = parsed.hostname or "?"
+        return c_val, itag, ip_fam, host
+    except Exception:
+        return "?", "?", "auto", "?"
+
+
+def _extract_url_clen(target_url):
+    try:
+        vals = parse_qs(urlparse(target_url or "").query).get("clen") or []
+        if vals:
+            return int(vals[0])
+    except Exception:
+        pass
+    return 0
+
+
+def _save_url_meta(url, ua, mode="direct", ip_family=None):
+    if not url:
+        return
+    with _URL_META_LOCK:
+        _URL_META.pop(url, None)
+        _URL_META[url] = {
+            "ua": ua,
+            "mode": mode,
+            "ip_family": ip_family,
+        }
+        while len(_URL_META) > URL_META_MAX_ENTRIES:
+            _URL_META.popitem(last=False)
+
+
+def _get_url_meta(url):
+    if not url:
+        return None
+    with _URL_META_LOCK:
+        meta = _URL_META.get(url)
+        if meta is not None:
+            _URL_META.move_to_end(url)
+            return dict(meta)
+        return None
+
+
+def _android_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):  # noqa: A002
+    """Ensures consistent IPv4/IPv6 selection for YouTube & GoogleVideo on dual-stack Android networks.
+
+    On dual-stack 4G/5G and Wi-Fi 6 networks, connecting to `www.youtube.com` over IPv6 and
+    subsequently to `*.googlevideo.com` over IPv4 (or vice-versa) causes immediate HTTP 403
+    because YouTube binds the signed stream URL to the exact `ip=` address used in `/info`.
+
+    We reorder (prefer) the target family ahead of the alternate family rather than excluding
+    it, so IPv4-only or IPv6-only/NAT64 networks still fall back seamlessly without failing.
+    """
+    res = _ORIG_GETADDRINFO(host, port, family, type, proto, flags)
+    if family not in (0, socket.AF_UNSPEC):
+        return res
+
+    forced = getattr(_THREAD_STATE, "forced_ip_family", None)
+    preferred = forced if forced in (socket.AF_INET, socket.AF_INET6) else (
+        socket.AF_INET if _is_youtube_or_googlevideo_host(host) else None
+    )
+    if preferred is None:
+        return res
+
+    primary = [item for item in res if item[0] == preferred]
+    secondary = [item for item in res if item[0] != preferred]
+    return primary + secondary if primary else res
+
+
+def _install_android_dns_patch():
+    global _DNS_PATCHED
+    if not _DNS_PATCHED:
+        socket.getaddrinfo = _android_getaddrinfo
+        _DNS_PATCHED = True
+
+
+@contextmanager
+def _with_ip_family(family):
+    prev = getattr(_THREAD_STATE, "forced_ip_family", None)
+    _THREAD_STATE.forced_ip_family = family
+    try:
+        yield
+    finally:
+        _THREAD_STATE.forced_ip_family = prev
+
+
+def _build_android_innertube_clients(orig_clients, server_mod):
+    """Adds 2026 `params='2AMB'` Android/iOS fallback clients while preserving original clients."""
+    android_2amb = {
+        "key": "android_2amb",
+        "client_name": "ANDROID",
+        "client_id": "3",
+        "client_version": "21.26.364",
+        "user_agent": server_mod.ANDROID_USER_AGENT,
+        "needs_sts": False,
+        "params": "2AMB",
+        "client_fields": {
+            "androidSdkVersion": 30,
+            "osName": "Android",
+            "osVersion": "11",
+        },
+    }
+    ios_2amb = {
+        "key": "ios_2amb",
+        "client_name": "IOS",
+        "client_id": "5",
+        "client_version": "21.26.4",
+        "user_agent": server_mod.IOS_USER_AGENT,
+        "needs_sts": False,
+        "params": "2AMB",
+        "client_fields": {
+            "deviceMake": "Apple",
+            "deviceModel": "iPhone16,2",
+            "userAgent": server_mod.IOS_USER_AGENT,
+            "osName": "iPhone",
+            "osVersion": "18.3.2.22D82",
+        },
+    }
+
+    ordered = []
+    inserted_2amb = False
+    for cfg in orig_clients:
+        if cfg.get("key") == "visionos_compat" and not inserted_2amb:
+            ordered.append(android_2amb)
+            ordered.append(ios_2amb)
+            inserted_2amb = True
+        ordered.append(cfg)
+    if not inserted_2amb:
+        ordered.append(android_2amb)
+        ordered.append(ios_2amb)
+    return tuple(ordered)
+
+
+def _install_android_server_patches(server_mod):
+    """Applies Android-only runtime enhancements on top of unmodified `worker/server.py`."""
+    global _SERVER_PATCHED
+    if _SERVER_PATCHED:
+        return
+
+    _install_android_dns_patch()
+
+    orig_call_player = server_mod.call_innertube_player
+    orig_resolve = server_mod.resolve_stream_for_video
+    ssl_ctx = getattr(server_mod, "SSL_CTX", None)
+    reject_codes = getattr(server_mod, "PROBE_REJECT_HTTP_CODES", frozenset((400, 401, 403, 404, 410, 429)))
+
+    server_mod.INNERTUBE_CLIENTS = _build_android_innertube_clients(
+        server_mod.INNERTUBE_CLIENTS, server_mod
+    )
+
+    def _android_call_innertube_player(client_cfg, video_id, visitor_data="", signature_timestamp=None):
+        extra_params = client_cfg.get("params")
+        if not extra_params:
+            return orig_call_player(
+                client_cfg,
+                video_id,
+                visitor_data=visitor_data,
+                signature_timestamp=signature_timestamp,
+            )
+
+        client_ctx = {
+            "clientName": client_cfg["client_name"],
+            "clientVersion": client_cfg["client_version"],
+            "hl": "en",
+            "timeZone": "UTC",
+            "utcOffsetMinutes": 0,
+        }
+        client_ctx.update(client_cfg.get("client_fields") or {})
+        if visitor_data:
+            client_ctx["visitorData"] = visitor_data
+
+        player_req_body = {
+            "context": {"client": client_ctx},
+            "videoId": video_id,
+            "params": extra_params,
+            "contentCheckOk": True,
+            "racyCheckOk": True,
+        }
+        if signature_timestamp:
+            player_req_body["playbackContext"] = {
+                "contentPlaybackContext": {
+                    "html5Preference": "HTML5_PREF_WANTS",
+                    "signatureTimestamp": int(signature_timestamp),
+                }
+            }
+
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": client_cfg["user_agent"],
+            "X-YouTube-Client-Name": str(client_cfg["client_id"]),
+            "X-YouTube-Client-Version": str(client_cfg["client_version"]),
+            "Origin": "https://www.youtube.com",
+        }
+        if visitor_data:
+            headers["X-Goog-Visitor-Id"] = visitor_data
+
+        req = Request(
+            "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+            data=json.dumps(player_req_body).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        open_kwargs = {"timeout": 12}
+        if ssl_ctx is not None:
+            open_kwargs["context"] = ssl_ctx
+        with urlopen(req, **open_kwargs) as player_res:
+            return json.loads(server_mod._read_response_text(player_res))
+
+    def _probe_single_get(url, ua, range_val=None, timeout=6):
+        hdrs = {"User-Agent": ua}
+        if range_val:
+            hdrs["Range"] = range_val
+        req = Request(url, headers=hdrs, method="GET")
+        open_kwargs = {"timeout": timeout}
+        if url.startswith("https://") and ssl_ctx is not None:
+            open_kwargs["context"] = ssl_ctx
+        with urlopen(req, **open_kwargs) as res:
+            status = getattr(res, "status", None) or res.getcode()
+            ctype = (res.headers.get("Content-Type") or "").lower()
+            if status in (200, 206) and "text/html" not in ctype and "application/json" not in ctype:
+                res.read(64)
+                return True, status
+            return False, status
+
+    def _android_probe_stream_url(url, user_agent=None, timeout=6):
+        """Strict Android probe matching real `/proxy` fetches:
+
+        1. Enforces the exact IP family embedded in `ip=` so dual-stack mismatches are caught.
+        2. Verifies an un-ranged GET (what the Tesla player sends at byte 0), plus a tail-byte
+           range check when `clen` is known (catches PO-token mid-stream 403 cutoffs).
+        3. If un-ranged GET returns 403, tests ranged chunks (`bytes=0-65535` + tail) and marks
+           the URL for transparent chunked-Range proxying if both succeed.
+        4. Never silently accepts a URL when the probe fails with a socket/TLS error.
+        """
+        if not url or not server_mod.is_allowed_upstream_url(url):
+            return False, 403
+
+        ua = user_agent or server_mod.user_agent_for_googlevideo_url(url)
+        ip_family = _extract_url_ip_family(url)
+        clen = _extract_url_clen(url)
+        tail_range = f"bytes={clen - 64}-{clen - 1}" if clen > 131072 else None
+
+        with _with_ip_family(ip_family):
+            # Step 1: Test un-ranged GET (identical to browser's initial fetch)
+            try:
+                ok, status = _probe_single_get(url, ua, range_val=None, timeout=timeout)
+                if ok:
+                    if tail_range:
+                        try:
+                            tail_ok, tail_status = _probe_single_get(url, ua, range_val=tail_range, timeout=min(timeout, 5))
+                            if not tail_ok and tail_status in reject_codes:
+                                return False, tail_status
+                        except HTTPError as tail_err:
+                            if tail_err.code in reject_codes:
+                                return False, tail_err.code
+                        except Exception:
+                            pass
+                    _save_url_meta(url, ua=ua, mode="direct", ip_family=ip_family)
+                    return True, status
+                if status in reject_codes:
+                    direct_status = status
+                else:
+                    return False, status
+            except HTTPError as err:
+                direct_status = err.code
+                try:
+                    err.close()
+                except Exception:
+                    pass
+                if direct_status != 403:
+                    return False, direct_status
+            except Exception:
+                return False, None
+
+            # Step 2: Direct un-ranged GET returned 403 -> check if ranged chunk download works
+            if direct_status == 403:
+                try:
+                    r_ok, r_status = _probe_single_get(url, ua, range_val="bytes=0-65535", timeout=min(timeout, 5))
+                    if not r_ok:
+                        return False, r_status or 403
+                    if tail_range:
+                        t_ok, t_status = _probe_single_get(url, ua, range_val=tail_range, timeout=min(timeout, 5))
+                        if not t_ok:
+                            return False, t_status or 403
+                    _save_url_meta(url, ua=ua, mode="chunked_range", ip_family=ip_family)
+                    return True, 206
+                except HTTPError as err:
+                    code = err.code
+                    try:
+                        err.close()
+                    except Exception:
+                        pass
+                    return False, code
+                except Exception:
+                    return False, 403
+
+            return False, direct_status
+
+    def _android_resolve_stream(video_id, origin):
+        try:
+            info = orig_resolve(video_id, origin)
+            raw_mp4 = info.get("rawMp4Url") or ""
+            c_val, itag, ip_fam, _ = _extract_url_diag(raw_mp4)
+            meta = _get_url_meta(raw_mp4) or {}
+            mode = meta.get("mode", "direct")
+            _emit(
+                f"Resolved stream -> source={info.get('source', '?')} c={c_val} itag={itag} ip={ip_fam} mode={mode}"
+            )
+            return info
+        except Exception as err:
+            code = getattr(err, "code", type(err).__name__)
+            _emit(f"Resolve failed ({code}): {err}")
+            raise
+
+    server_mod.call_innertube_player = _android_call_innertube_player
+    server_mod.probe_stream_url = _android_probe_stream_url
+    server_mod.resolve_stream_for_video = _android_resolve_stream
+    _SERVER_PATCHED = True
 
 
 def _build_tls_context(cert_file, key_file):
@@ -99,12 +476,14 @@ def _load_server_module(host, port, token, proxy_ttl):
         import server as srv  # noqa: E402
 
         _server_mod = srv
+        _install_android_server_patches(_server_mod)
     else:
         # Chaquopy keeps the Python process alive across Stop/Start on Android.
         _server_mod.HOST = host
         _server_mod.PORT = int(port)
         _server_mod.WORKER_TOKEN = token
         _server_mod.PROXY_TTL_SECONDS = int(proxy_ttl)
+        _install_android_server_patches(_server_mod)
 
     return _server_mod
 
@@ -159,10 +538,25 @@ def _sanitize_frontend_path(raw_path):
     return normalized
 
 
+def _parse_client_range(range_header):
+    """Parses `Range: bytes=start-end` into `(start, end_or_none)` or `None`."""
+    if not range_header:
+        return None
+    m = _REQ_RANGE_RE.search(range_header.strip())
+    if not m:
+        return None
+    start = int(m.group(1))
+    end = int(m.group(2)) if m.group(2) else None
+    if end is not None and end < start:
+        return None
+    return start, end
+
+
 def _make_server_classes(server_mod, public_url_box, access_log, frontend_url):
     asset_cache = _FrontendAssetCache()
     clean_frontend = (frontend_url or "").strip().rstrip("/")
     upstream_ssl_ctx = getattr(server_mod, "SSL_CTX", None)
+    chunk_size = getattr(server_mod, "CHUNK_SIZE", 65536)
 
     class AndroidWorkerHandler(server_mod.TeslaWorkerHandler):
         def get_origin(self):
@@ -257,6 +651,283 @@ def _make_server_classes(server_mod, public_url_box, access_log, frontend_url):
                 self._handle_frontend_proxy(is_head=False)
                 return
             super().do_GET()
+
+        def _send_upstream_response(self, upstream_res):
+            status = getattr(upstream_res, "status", None) or upstream_res.getcode()
+            self.send_response(status)
+
+            hop_by_hop = {
+                "transfer-encoding",
+                "connection",
+                "keep-alive",
+                "proxy-authenticate",
+                "proxy-authorization",
+                "te",
+                "trailers",
+                "upgrade",
+                "access-control-allow-origin",
+                "access-control-allow-methods",
+                "access-control-allow-headers",
+                "access-control-expose-headers",
+                "cache-control",
+            }
+            has_content_length = False
+            for k, v in upstream_res.headers.items():
+                kl = k.lower()
+                if kl not in hop_by_hop:
+                    if kl == "content-length":
+                        has_content_length = True
+                    self.send_header(k, v)
+
+            if not has_content_length and self.command != "HEAD" and status not in (204, 304):
+                self.close_connection = True
+                self.send_header("Connection", "close")
+
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+            self.send_header(
+                "Access-Control-Allow-Headers",
+                "Range, Content-Type, Authorization, X-IPTV-User-Agent, X-IPTV-Referer",
+            )
+            self.send_header("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges")
+            self.send_header("Cache-Control", "private, max-age=3600")
+            self.end_headers()
+
+            if self.command == "HEAD":
+                return
+
+            while True:
+                chunk = upstream_res.read(chunk_size)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+
+        def _proxy_chunked_range(self, target_url, ua, range_header, ip_family):
+            """Streams media via bounded 2 MiB Range GETs stitched into a single 200/206 response."""
+            parsed_range = _parse_client_range(range_header)
+            client_requested_range = parsed_range is not None
+            req_start = parsed_range[0] if parsed_range else 0
+            req_end = parsed_range[1] if parsed_range else None
+
+            first_end = (
+                min(req_start + PROXY_RANGE_CHUNK_BYTES - 1, req_end)
+                if req_end is not None
+                else (req_start + PROXY_RANGE_CHUNK_BYTES - 1)
+            )
+
+            open_kwargs = {"timeout": 25}
+            if target_url.startswith("https://") and upstream_ssl_ctx is not None:
+                open_kwargs["context"] = upstream_ssl_ctx
+
+            first_req = Request(
+                target_url,
+                headers={"User-Agent": ua, "Range": f"bytes={req_start}-{first_end}"},
+                method="GET",
+            )
+            with _with_ip_family(ip_family):
+                try:
+                    first_res = urlopen(first_req, **open_kwargs)
+                except HTTPError as err:
+                    return False, err
+
+            try:
+                first_status = getattr(first_res, "status", None) or first_res.getcode()
+                if first_status != 206:
+                    # Server returned full 200 or non-206 — stream directly.
+                    self._send_upstream_response(first_res)
+                    return True, None
+
+                cr_header = first_res.headers.get("Content-Range") or ""
+                cr_match = _CONTENT_RANGE_RE.search(cr_header)
+                if not cr_match or cr_match.group(3) == "*":
+                    self._send_upstream_response(first_res)
+                    return True, None
+
+                chunk_start = int(cr_match.group(1))
+                chunk_end = int(cr_match.group(2))
+                total_size = int(cr_match.group(3))
+                effective_end = min(req_end, total_size - 1) if req_end is not None else (total_size - 1)
+                total_to_send = max(0, effective_end - chunk_start + 1)
+
+                out_status = 206 if client_requested_range else 200
+                self.send_response(out_status)
+
+                skip_hdrs = {
+                    "transfer-encoding",
+                    "connection",
+                    "keep-alive",
+                    "proxy-authenticate",
+                    "proxy-authorization",
+                    "te",
+                    "trailers",
+                    "upgrade",
+                    "content-length",
+                    "content-range",
+                    "accept-ranges",
+                    "access-control-allow-origin",
+                    "access-control-allow-methods",
+                    "access-control-allow-headers",
+                    "access-control-expose-headers",
+                    "cache-control",
+                }
+                for k, v in first_res.headers.items():
+                    if k.lower() not in skip_hdrs:
+                        self.send_header(k, v)
+
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(total_to_send))
+                if client_requested_range:
+                    self.send_header("Content-Range", f"bytes {chunk_start}-{effective_end}/{total_size}")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+                self.send_header(
+                    "Access-Control-Allow-Headers",
+                    "Range, Content-Type, Authorization, X-IPTV-User-Agent, X-IPTV-Referer",
+                )
+                self.send_header("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges")
+                self.send_header("Cache-Control", "private, max-age=3600")
+                self.end_headers()
+
+                if self.command == "HEAD":
+                    return True, None
+
+                bytes_written = 0
+                while True:
+                    buf = first_res.read(chunk_size)
+                    if not buf:
+                        break
+                    self.wfile.write(buf)
+                    bytes_written += len(buf)
+            finally:
+                try:
+                    first_res.close()
+                except Exception:
+                    pass
+
+            next_pos = chunk_start + bytes_written
+            if next_pos <= chunk_end:
+                next_pos = chunk_end + 1
+
+            while next_pos <= effective_end:
+                seg_end = min(next_pos + PROXY_RANGE_CHUNK_BYTES - 1, effective_end)
+                seg_req = Request(
+                    target_url,
+                    headers={"User-Agent": ua, "Range": f"bytes={next_pos}-{seg_end}"},
+                    method="GET",
+                )
+                seg_res = None
+                try:
+                    with _with_ip_family(ip_family):
+                        seg_res = urlopen(seg_req, **open_kwargs)
+                    seg_written = 0
+                    while True:
+                        buf = seg_res.read(chunk_size)
+                        if not buf:
+                            break
+                        self.wfile.write(buf)
+                        seg_written += len(buf)
+                    if seg_written <= 0:
+                        break
+                    next_pos += seg_written
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    self.close_connection = True
+                    return True, None
+                except Exception as err:
+                    _emit(f"Chunked /proxy interrupted at byte {next_pos}/{total_size}: {err}")
+                    self.close_connection = True
+                    return True, None
+                finally:
+                    if seg_res is not None:
+                        try:
+                            seg_res.close()
+                        except Exception:
+                            pass
+            return True, None
+
+        def proxy_upstream(self, target_url):
+            meta = _get_url_meta(target_url) or {}
+            ua = meta.get("ua") or server_mod.user_agent_for_googlevideo_url(target_url)
+            ip_family = meta.get("ip_family") or _extract_url_ip_family(target_url)
+            preferred_mode = meta.get("mode") or "direct"
+            range_header = self.headers.get("Range")
+
+            if preferred_mode == "chunked_range":
+                try:
+                    handled, err_res = self._proxy_chunked_range(target_url, ua, range_header, ip_family)
+                    if handled:
+                        return
+                    upstream_res = err_res
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    self.close_connection = True
+                    return
+                except Exception as err:
+                    self.send_json(502, {"error": "Failed to proxy media bytes", "message": str(err)})
+                    return
+            else:
+                req_headers = {"User-Agent": ua}
+                if range_header:
+                    req_headers["Range"] = range_header
+                upstream_req = Request(target_url, headers=req_headers, method="GET")
+                open_kwargs = {"timeout": 25}
+                if target_url.startswith("https://") and upstream_ssl_ctx is not None:
+                    open_kwargs["context"] = upstream_ssl_ctx
+
+                try:
+                    with _with_ip_family(ip_family):
+                        upstream_res = urlopen(upstream_req, **open_kwargs)
+                except HTTPError as err:
+                    if err.code == 403:
+                        # Fallback to bounded 2 MiB Range chunks before giving up with 403!
+                        try:
+                            handled, fallback_err = self._proxy_chunked_range(
+                                target_url, ua, range_header, ip_family
+                            )
+                            if handled:
+                                try:
+                                    err.close()
+                                except Exception:
+                                    pass
+                                _save_url_meta(target_url, ua=ua, mode="chunked_range", ip_family=ip_family)
+                                return
+                            if fallback_err is not None:
+                                try:
+                                    err.close()
+                                except Exception:
+                                    pass
+                                upstream_res = fallback_err
+                            else:
+                                upstream_res = err
+                        except (BrokenPipeError, ConnectionResetError, OSError):
+                            try:
+                                err.close()
+                            except Exception:
+                                pass
+                            self.close_connection = True
+                            return
+                        except Exception:
+                            upstream_res = err
+                    else:
+                        upstream_res = err
+                except (URLError, Exception) as err:
+                    self.send_json(502, {"error": "Failed to proxy media bytes", "message": str(err)})
+                    return
+
+            try:
+                status = getattr(upstream_res, "status", None) or upstream_res.getcode()
+                if status >= 400:
+                    c_val, itag, ip_fam, host = _extract_url_diag(target_url)
+                    _emit(
+                        f"Proxy upstream HTTP {status} (c={c_val}, itag={itag}, ip={ip_fam}, "
+                        f"range={'yes' if range_header else 'no'}, mode={preferred_mode}, host={host})"
+                    )
+                self._send_upstream_response(upstream_res)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                self.close_connection = True
+            finally:
+                try:
+                    upstream_res.close()
+                except Exception:
+                    pass
 
         def _is_frontend_request(self):
             pathname = urlparse(self.path or "/").path or "/"
