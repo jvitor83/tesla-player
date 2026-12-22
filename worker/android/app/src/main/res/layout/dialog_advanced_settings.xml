@@ -90,11 +90,42 @@
         </com.google.android.material.textfield.TextInputLayout>
 
         <com.google.android.material.materialswitch.MaterialSwitch
-            android:id="@+id/advSwitchAutoSyncDns"
+            android:id="@+id/advSwitchVirtualIpVpn"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            android:text="Auto-update DNS when Hotspot IP changes"
+            android:text="Tesla Virtual Public IP VPN (Local HTTPS modes · no root)"
+            android:textSize="13sp" />
+
+        <com.google.android.material.textfield.TextInputLayout
+            android:id="@+id/advLayoutVirtualIp"
+            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:hint="Virtual Public IP (default 7.7.7.7 — e.g. 7.7.7.7, 6.6.6.6, 198.18.0.1)">
+
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/advEditVirtualIp"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:inputType="text"
+                android:singleLine="true" />
+        </com.google.android.material.textfield.TextInputLayout>
+
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/advSwitchVpnDualTun"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Android 14+ Dual-TUN Hotspot compatibility (recommended)"
+            android:textSize="13sp" />
+
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/advSwitchAutoSyncDns"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="Auto-update DNS A record (Virtual IP or Hotspot IP)"
             android:textSize="13sp" />
 
         <com.google.android.material.materialswitch.MaterialSwitch

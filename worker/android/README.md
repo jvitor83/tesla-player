@@ -1,21 +1,25 @@
-# Tesla Player Worker — APK Android (Cloudflare Tunnel + HTTPS Local)
+# Tesla Player Worker — APK Android (Cloudflare Tunnel + HTTPS Local com IP Virtual VPN)
 
 Aplicativo Android (APK) focado **exclusivamente no worker** do Tesla Player ([`worker/server.py`](../server.py)).
-Ele roda no celular com **Cloudflare Tunnel (`cloudflared`) embutido** (sem root!), expondo o worker em uma **URL HTTPS pública na porta 443** que funciona em **qualquer navegador Tesla** sem bloqueio de IP privado — e mantém o modo **HTTPS Local (Let's Encrypt DNS-01)** para testes em rede local.
+Ele roda no celular **sem root**, oferecendo duas formas de contornar o bloqueio de IPs privados (`10.x` / `172.16.x` / `192.168.x`) do navegador do Tesla:
+
+1. **Cloudflare Tunnel (`cloudflared`) embutido:** URL HTTPS pública na porta `443`, funcionando pelo **4G/LTE do carro** ou pelo **Hotspot**.
+2. **HTTPS Local + VPN de IP Público Virtual (`7.7.7.7/32`, sem root):** tráfego 100% direto no Wi-Fi do **Hotspot** (~2 ms, 1x consumo de dados móveis), mantendo seu domínio DuckDNS / Cloudflare e certificado Let's Encrypt válido!
 
 ## Por que essa arquitetura?
 
-- **Funciona em qualquer Tesla (sem bloqueio RFC 1918):** o navegador do Tesla bloqueia IPs privados (`10.x`, `172.16.x`, `192.168.x`) mesmo com domínio HTTPS. Com o **Cloudflare Tunnel embutido**, o domínio resolve para um IP público da Cloudflare na porta `443`, funcionando tanto pelo **4G/LTE do carro** quanto pelo **Hotspot do celular**.
-- **Dois modos de Cloudflare Tunnel integrados no APK:**
+- **Funciona em qualquer Tesla (sem bloqueio RFC 1918):**
   1. **Cloudflare Quick Tunnel (1-Clique · Grátis):** zero conta, zero domínio e zero certificado. Toque em **Start** e receba na hora uma URL `https://*.trycloudflare.com` (envie ao carro pelo QR Code).
-  2. **Cloudflare Tunnel Fixo (Token · Grátis):** cole o comando/token de um túnel gratuito no Cloudflare Zero Trust (`one.dash.cloudflare.com`) apontando para `HTTP` → `127.0.0.1:8787` e tenha uma URL permanente (`https://tesla.seudominio.com`) para salvar nos favoritos do carro.
+  2. **Cloudflare Tunnel Fixo (Token · Grátis):** cole o comando/token de um túnel gratuito no Cloudflare Zero Trust (`one.dash.cloudflare.com`) apontando para `HTTP` → `127.0.0.1:8787` e tenha uma URL permanente (`https://tesla.seudominio.com`).
+  3. **HTTPS Local + Virtual Public IP VPN (`7.7.7.7/32`, sem root):** cria uma interface `tun` local apenas com `/32` (sem rota padrão `0.0.0.0/0`, mantendo a internet do celular intacta), aponta o registro `A` do seu DuckDNS / Cloudflare para `7.7.7.7` (configurável em **Options**) e inclui o modo **Dual-TUN (Android 14/15/16)** para que clientes do Hotspot alcancem o servidor HTTPS em `0.0.0.0:8787` diretamente!
 - **IP móvel (4G/5G) real:** YouTube não bloqueia com `YOUTUBE_BOT_CHECK` e provedores IPTV não bloqueiam IP de datacenter.
 - **Mesmo `worker/server.py` do roteador Asuswrt-Merlin e do Docker:** o projeto usa **Chaquopy (Python 3.12)** e copia automaticamente `../server.py` durante o build do Gradle — zero duplicação e zero alterações no script do roteador.
 
 ```mermaid
 flowchart LR
-  Tesla["Navegador do Tesla (LTE / Wi-Fi / Hotspot)"] -->|"HTTPS :443 (IP publico Cloudflare)"| CF["Cloudflare Edge (TLS)"]
-  CF -->|"Tunnel HTTP/2 (libcloudflared.so)"| APK["APK Android: cloudflared -> 127.0.0.1:8787 (server.py)"]
+  Tesla["Navegador do Tesla"] -->|"Modo Tunnel: HTTPS :443 (LTE/Hotspot)"| CF["Cloudflare Edge"]
+  CF -->|"libcloudflared.so"| APK["APK Android (server.py)"]
+  Tesla -->|"Modo Local VPN: HTTPS :8787 -> 7.7.7.7 (Hotspot Wi-Fi)"| APK
   APK -->|"4G / 5G (IP movel)"| Net["YouTube / Provedores IPTV"]
 ```
 
@@ -47,7 +51,7 @@ cd worker/android
 
 Ao abrir o app pela primeira vez, o **Setup Wizard** guia até ficar tudo verde (e pode ser reaberto pelo botão **Setup Wizard** no painel):
 
-1. **Cloudflare Quick Tunnel (1-Click · Recomendado):**
+1. **Cloudflare Quick Tunnel (1-Click):**
    - Escolha **Cloudflare Quick Tunnel** → toque em **Next** → toque em **Start**!
    - Em ~10 segundos o app gera uma URL pública `https://*.trycloudflare.com` (já pronta para abrir no Tesla ou enviar pelo QR Code).
 2. **Cloudflare Tunnel (Fixed URL):**
@@ -55,8 +59,11 @@ Ao abrir o app pela primeira vez, o **Setup Wizard** guia até ficar tudo verde 
      - **Service Type:** `HTTP`
      - **URL:** `127.0.0.1:8787` *(use `127.0.0.1`, não `localhost`)*
    - No app, cole o comando/token (o app extrai e valida o Tunnel ID automaticamente) e informe o **Public Hostname** → toque em **Start**.
-3. **Modos Local HTTPS (DuckDNS / Cloudflare DNS / Manual PEM):**
-   - Mantidos como opção para uso em rede local (PC/tablet ou firmwares sem bloqueio RFC 1918), com cliente ACME DNS-01 (Let's Encrypt) e atualização automática do registro `A` para o IP do Hotspot.
+3. **Direct Hotspot HTTPS + Virtual Public IP VPN (DuckDNS / Cloudflare DNS / Manual PEM):**
+   - Escolha **DuckDNS**, **Cloudflare DNS** ou **Manual**, mantenha ativa a opção **Tesla Virtual Public IP VPN (`7.7.7.7`)** e conclua o certificado Let's Encrypt (DNS-01).
+   - Ao tocar em **Start**, aceite a permissão de VPN local do Android (uma única vez): o app sobe o túnel local `/32` (`7.7.7.7` + compatibilidade Dual-TUN Android 14+), aponta seu domínio automaticamente para `7.7.7.7` e abre o HTTPS em `0.0.0.0:8787`.
+   - Conecte o Wi-Fi do Tesla ao Hotspot do celular e abra `https://seu-dominio:8787/` no navegador do carro!
+   - *(Observação: ocupa o slot único de VPN do Android enquanto ativo; o IP virtual e o modo Dual-TUN/Single-TUN podem ser ajustados em **Options**.)*
 
 ---
 

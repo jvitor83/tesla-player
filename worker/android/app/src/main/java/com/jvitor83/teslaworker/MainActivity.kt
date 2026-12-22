@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.net.Uri
+import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
@@ -35,6 +36,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.URL
 
 class MainActivity : AppCompatActivity() {
@@ -49,11 +51,39 @@ class MainActivity : AppCompatActivity() {
     private var dashLogsExpanded: Boolean = false
     private var initialAutoStartChecked: Boolean = false
     private var autoSendPairingOnceRunning: Boolean = false
+    private var pendingStartAfterVpnConsent: Boolean = false
 
     private val notificationPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) {
         updateStep1PermissionCards()
+    }
+
+    private val vpnConsentLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val shouldStart = pendingStartAfterVpnConsent
+        pendingStartAfterVpnConsent = false
+        if (result.resultCode == RESULT_OK) {
+            WorkerRuntimeState.appendLog("Android VPN permission granted.")
+            if (shouldStart) {
+                WorkerService.start(this)
+            }
+        } else {
+            WorkerRuntimeState.appendLog("Android VPN permission was denied by user.")
+            WorkerRuntimeState.update {
+                it.copy(
+                    vpnActive = false,
+                    vpnVirtualIp = "",
+                    vpnSummary = "VPN permission denied — tap Start to grant",
+                )
+            }
+            Toast.makeText(
+                this,
+                "VPN permission is required for Virtual Public IP mode (or turn it off in Options).",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
     }
 
     private val pickFullchainLauncher = registerForActivityResult(
@@ -101,7 +131,7 @@ class MainActivity : AppCompatActivity() {
                 WorkerRuntimeState.state.value.status == WorkerRunStatus.STOPPED
             ) {
                 WorkerRuntimeState.appendLog("Auto-start enabled: starting worker on app launch...")
-                WorkerService.start(this)
+                startWorkerWithVpnCheck(cfg)
             }
         }
 
@@ -231,17 +261,27 @@ class MainActivity : AppCompatActivity() {
         binding.wizEditAcmeEmail.setText(cfg.acmeEmail)
         binding.wizEditCfHostname.setText(cfg.cfTunnelHostname)
         binding.wizEditCfToken.setText(cfg.cfTunnelToken)
+        binding.wizSwitchVirtualIpVpn.isChecked = cfg.useVirtualIpVpn
+        binding.wizEditVirtualIp.setText(cfg.normalizedVirtualPublicIp())
         binding.wizSwitchStaging.isChecked = cfg.useStaging
         binding.wizSwitchAutoStart.isChecked = cfg.autoStartOnLaunch
         updateProviderCardsUi()
         updateStep3DomainPreview()
         updateStep3CfNamedValidation()
+        updateStep3VpnUi()
     }
 
     private fun saveWizardFields(markCompleted: Boolean? = null): WorkerConfig {
         val current = prefs.load()
         val rawCfToken = binding.wizEditCfToken.text?.toString()?.trim().orEmpty()
         val cleanedCfToken = CloudflareTunnelTokenParser.tryParse(rawCfToken)?.rawToken ?: rawCfToken
+        val rawVirtualIp = binding.wizEditVirtualIp.text?.toString()?.trim().orEmpty()
+        val virtualIpCheck = VirtualIpValidator.validate(rawVirtualIp)
+        val savedVirtualIp = if (virtualIpCheck.valid) {
+            virtualIpCheck.normalized
+        } else {
+            current.normalizedVirtualPublicIp()
+        }
         val updated = current.copy(
             dnsProvider = selectedProvider,
             domain = binding.wizEditDomain.text?.toString()?.trim().orEmpty(),
@@ -250,6 +290,8 @@ class MainActivity : AppCompatActivity() {
             acmeEmail = binding.wizEditAcmeEmail.text?.toString()?.trim().orEmpty(),
             cfTunnelToken = cleanedCfToken,
             cfTunnelHostname = binding.wizEditCfHostname.text?.toString()?.trim().orEmpty(),
+            useVirtualIpVpn = binding.wizSwitchVirtualIpVpn.isChecked,
+            virtualPublicIp = savedVirtualIp,
             useStaging = binding.wizSwitchStaging.isChecked,
             autoStartOnLaunch = binding.wizSwitchAutoStart.isChecked,
             setupCompleted = markCompleted ?: current.setupCompleted,
@@ -337,6 +379,26 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
+        binding.wizSwitchVirtualIpVpn.setOnCheckedChangeListener { _, _ ->
+            step3DnsTestedOk = false
+            updateStep3VpnUi()
+            if (selectedProvider == DnsProvider.MANUAL) {
+                updateStep3ManualGuideBody()
+            }
+        }
+
+        binding.wizEditVirtualIp.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                step3DnsTestedOk = false
+                updateStep3VpnUi()
+                if (selectedProvider == DnsProvider.MANUAL) {
+                    updateStep3ManualGuideBody()
+                }
+            }
+        })
+
         binding.btnStep3TestDns.setOnClickListener { testDnsConnectionInStep3() }
 
         // Step 4 (HTTPS certificate — Local TLS modes only)
@@ -377,6 +439,14 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             3 -> {
+                if (selectedProvider.isLocalTlsMode && binding.wizSwitchVirtualIpVpn.isChecked) {
+                    val rawIp = binding.wizEditVirtualIp.text?.toString().orEmpty()
+                    val ipCheck = VirtualIpValidator.validate(rawIp)
+                    if (!ipCheck.valid) {
+                        Toast.makeText(this, ipCheck.error ?: "Enter a valid Virtual Public IP.", Toast.LENGTH_LONG).show()
+                        return
+                    }
+                }
                 val cfg = saveWizardFields()
                 if (selectedProvider.isNamedTunnel) {
                     val parsed = runCatching { CloudflareTunnelTokenParser.parse(cfg.cfTunnelToken) }
@@ -503,6 +573,43 @@ class MainActivity : AppCompatActivity() {
         binding.btnStep1Battery.isEnabled = !batteryOk
     }
 
+    private fun updateStep3ManualGuideBody() {
+        val useVpn = binding.wizSwitchVirtualIpVpn.isChecked
+        val rawIp = binding.wizEditVirtualIp.text?.toString()?.trim().orEmpty()
+        val ipLabel = VirtualIpValidator.validate(rawIp).let {
+            if (it.valid) it.normalized else VirtualIpValidator.DEFAULT_VIRTUAL_IP
+        }
+        binding.txtStep3GuideBody.text = if (useVpn) {
+            "1. In your DNS provider panel, create an A record pointing to your Virtual Public IP ($ipLabel).\n" +
+                "2. Issue an SSL/TLS certificate (fullchain.pem + privkey.pem) via DNS-01 (Certbot or acme.sh).\n" +
+                "3. Enter the domain below and import both PEM files in the next step."
+        } else {
+            "1. In your DNS provider panel, create an A record pointing to your Hotspot local IP.\n" +
+                "2. Issue an SSL/TLS certificate (fullchain.pem + privkey.pem) via DNS-01 (Certbot or acme.sh).\n" +
+                "3. Enter the domain below and import both PEM files in the next step."
+        }
+    }
+
+    private fun updateStep3VpnUi() {
+        val enabled = binding.wizSwitchVirtualIpVpn.isChecked
+        binding.wizLayoutVirtualIp.visibility = if (enabled) View.VISIBLE else View.GONE
+        if (!enabled) {
+            binding.wizLayoutVirtualIp.error = null
+            binding.txtStep3VpnNote.text =
+                "Points DNS directly to your phone's private Hotspot IP (10.x / 192.168.x). " +
+                    "Works for PC/tablet browsers, but most Tesla firmwares block RFC 1918 private IPs."
+            return
+        }
+        val rawIp = binding.wizEditVirtualIp.text?.toString().orEmpty()
+        val check = VirtualIpValidator.validate(rawIp)
+        binding.wizLayoutVirtualIp.error = if (rawIp.isBlank() || check.valid) null else check.error
+        val ipLabel = if (check.valid) check.normalized else VirtualIpValidator.DEFAULT_VIRTUAL_IP
+        binding.txtStep3VpnNote.text =
+            "Creates a local-only /32 TUN ($ipLabel) without routing your phone's internet (no 0.0.0.0/0), " +
+                "and points your DNS A record to $ipLabel so Tesla doesn't block RFC 1918 IPs. " +
+                "Uses Android 14+ Dual-TUN mode (customizable in Options)."
+    }
+
     private fun updateStep3ForProvider() {
         val isCfNamed = selectedProvider == DnsProvider.CF_NAMED
         binding.step3CfNamedBox.visibility = if (isCfNamed) View.VISIBLE else View.GONE
@@ -561,10 +668,7 @@ class MainActivity : AppCompatActivity() {
             }
             DnsProvider.MANUAL -> {
                 binding.txtStep3GuideTitle.text = "How to set up Manual mode"
-                binding.txtStep3GuideBody.text =
-                    "1. In your DNS provider panel, create an A record pointing to your Hotspot local IP.\n" +
-                        "2. Issue an SSL/TLS certificate (fullchain.pem + privkey.pem) via DNS-01 (Certbot or acme.sh).\n" +
-                        "3. Enter the domain below and import both PEM files in the next step."
+                updateStep3ManualGuideBody()
                 binding.btnOpenDnsPortal.text = "Read Let's Encrypt DNS-01 docs ↗"
                 binding.wizLayoutDomain.hint = "Certificate domain (e.g. phone.yourdomain.com)"
                 binding.wizLayoutDnsToken.visibility = View.GONE
@@ -574,6 +678,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         updateStep3DomainPreview()
+        updateStep3VpnUi()
         if (!step3DnsTestedOk) {
             binding.dotStep3Test.setBackgroundResource(R.drawable.bg_dot_gray)
             binding.txtStep3TestStatus.text = "Fill in the fields above and tap Test Connection."
@@ -651,6 +756,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun testDnsConnectionInStep3() {
+        if (binding.wizSwitchVirtualIpVpn.isChecked) {
+            val check = VirtualIpValidator.validate(binding.wizEditVirtualIp.text?.toString().orEmpty())
+            if (!check.valid) {
+                Toast.makeText(this, check.error ?: "Enter a valid Virtual Public IP first.", Toast.LENGTH_LONG).show()
+                return
+            }
+        }
         val cfg = saveWizardFields()
         val domain = cfg.normalizedDomain()
         if (domain.isBlank() || cfg.dnsApiToken.isBlank()) {
@@ -663,12 +775,13 @@ class MainActivity : AppCompatActivity() {
         binding.txtStep3TestStatus.text = "Testing connection to ${selectedProvider.label}..."
         binding.txtStep3TestStatus.setTextColor(ContextCompat.getColor(this, R.color.text_warn))
 
-        val localIp = WorkerRuntimeState.state.value.detectedIp.ifBlank { null }
+        val hotspotIp = WorkerRuntimeState.state.value.detectedIp
+        val targetIp = cfg.effectiveLocalDnsTargetIp(hotspotIp).ifBlank { null }
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val client = DnsProviderFactory.create(cfg)
-                    client.testConnection(domain, localIp) { WorkerRuntimeState.appendLog(it) }
+                    client.testConnection(domain, targetIp) { WorkerRuntimeState.appendLog(it) }
                 }
             }
             binding.btnStep3TestDns.isEnabled = true
@@ -677,10 +790,11 @@ class MainActivity : AppCompatActivity() {
                 binding.dotStep3Test.setBackgroundResource(R.drawable.bg_dot_green)
                 binding.txtStep3TestStatus.text = msg
                 binding.txtStep3TestStatus.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_success))
-                if (!localIp.isNullOrBlank()) {
-                    prefs.saveLastSyncedDns(domain, localIp)
+                if (!targetIp.isNullOrBlank()) {
+                    prefs.saveLastSyncedDns(domain, targetIp)
+                    val tag = if (cfg.useVirtualIpVpn) "Virtual IP · synced" else "synced"
                     WorkerRuntimeState.update {
-                        it.copy(dnsSyncSummary = "$domain -> $localIp (synced)", dnsSynced = true)
+                        it.copy(dnsSyncSummary = "$domain -> $targetIp ($tag)", dnsSynced = true)
                     }
                 }
             }.onFailure { err ->
@@ -755,11 +869,23 @@ class MainActivity : AppCompatActivity() {
         dlgBinding.advEditFrontendUrl.setText(
             if (cfg.resolvedFrontendUrl() == WorkerConfig.DEFAULT_FRONTEND_URL) "" else cfg.resolvedFrontendUrl(),
         )
+        dlgBinding.advSwitchVirtualIpVpn.isChecked = cfg.useVirtualIpVpn
+        dlgBinding.advEditVirtualIp.setText(cfg.normalizedVirtualPublicIp())
+        dlgBinding.advSwitchVpnDualTun.isChecked = cfg.vpnDualTunBypass
         dlgBinding.advSwitchAutoSyncDns.isChecked = cfg.autoSyncDns
         dlgBinding.advSwitchAutoRenewCert.isChecked = cfg.autoRenewCert
         dlgBinding.advSwitchAutoStart.isChecked = cfg.autoStartOnLaunch
         dlgBinding.advSwitchAccessLog.isChecked = cfg.accessLog
         dlgBinding.advSwitchStaging.isChecked = cfg.useStaging
+
+        fun syncAdvVpnVisibility(enabled: Boolean) {
+            dlgBinding.advLayoutVirtualIp.visibility = if (enabled) View.VISIBLE else View.GONE
+            dlgBinding.advSwitchVpnDualTun.visibility = if (enabled) View.VISIBLE else View.GONE
+        }
+        syncAdvVpnVisibility(cfg.useVirtualIpVpn)
+        dlgBinding.advSwitchVirtualIpVpn.setOnCheckedChangeListener { _, isChecked ->
+            syncAdvVpnVisibility(isChecked)
+        }
 
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         val ignoring = pm.isIgnoringBatteryOptimizations(packageName)
@@ -787,11 +913,30 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this, "WORKER_TOKEN must be at least 16 characters long.", Toast.LENGTH_LONG).show()
                     return@setPositiveButton
                 }
+                val useVpn = dlgBinding.advSwitchVirtualIpVpn.isChecked
+                val rawVirtualIp = dlgBinding.advEditVirtualIp.text?.toString()?.trim().orEmpty()
+                val virtualIp = if (useVpn) {
+                    val check = VirtualIpValidator.validate(rawVirtualIp)
+                    if (!check.valid) {
+                        Toast.makeText(this, check.error ?: "Invalid Virtual Public IP.", Toast.LENGTH_LONG).show()
+                        return@setPositiveButton
+                    }
+                    check.normalized
+                } else {
+                    cfg.normalizedVirtualPublicIp()
+                }
+                val dualTun = dlgBinding.advSwitchVpnDualTun.isChecked
                 val rawFrontend = dlgBinding.advEditFrontendUrl.text?.toString()?.trim().orEmpty()
+                val vpnSettingsChanged = useVpn != cfg.useVirtualIpVpn ||
+                    virtualIp != cfg.normalizedVirtualPublicIp() ||
+                    dualTun != cfg.vpnDualTunBypass
                 val updated = cfg.copy(
                     port = portNum.coerceIn(1024, 65535),
                     workerToken = tok,
                     manualIpOverride = dlgBinding.advEditManualIp.text?.toString()?.trim().orEmpty(),
+                    useVirtualIpVpn = useVpn,
+                    virtualPublicIp = virtualIp,
+                    vpnDualTunBypass = dualTun,
                     frontendUrl = rawFrontend.ifBlank { WorkerConfig.DEFAULT_FRONTEND_URL },
                     autoSyncDns = dlgBinding.advSwitchAutoSyncDns.isChecked,
                     autoRenewCert = dlgBinding.advSwitchAutoRenewCert.isChecked,
@@ -800,8 +945,15 @@ class MainActivity : AppCompatActivity() {
                     useStaging = dlgBinding.advSwitchStaging.isChecked,
                 )
                 prefs.save(updated)
+                populateWizardFromConfig(updated)
                 refreshLocalDiagnostics()
-                Toast.makeText(this, "Settings saved.", Toast.LENGTH_SHORT).show()
+                val isRunning = WorkerRuntimeState.state.value.status == WorkerRunStatus.RUNNING
+                val toastMsg = if (isRunning && updated.dnsProvider.isLocalTlsMode && vpnSettingsChanged) {
+                    "Settings saved. Stop & Start the Worker to apply Virtual IP VPN changes."
+                } else {
+                    "Settings saved."
+                }
+                Toast.makeText(this, toastMsg, Toast.LENGTH_LONG).show()
             }
             .show()
     }
@@ -824,6 +976,8 @@ class MainActivity : AppCompatActivity() {
         val cfg = prefs.load()
         val isTunnel = cfg.dnsProvider.isTunnelMode
         val isQuick = cfg.dnsProvider.isQuickTunnel
+        val usesVpn = !isTunnel && cfg.useVirtualIpVpn
+        val virtualIp = cfg.normalizedVirtualPublicIp()
         val domain = cfg.normalizedDomain()
         val activeUrl = cfg.activePublicUrl(snap.publicUrl)
         val urlText = when {
@@ -843,9 +997,10 @@ class MainActivity : AppCompatActivity() {
             snap.dnsSynced || (cfg.dnsProvider == DnsProvider.MANUAL && domain.isNotBlank())
         }
         val workerOk = snap.status == WorkerRunStatus.RUNNING
+        val vpnOk = !usesVpn || (snap.vpnActive && workerOk)
         val healthOk = snap.lastHealthOk && workerOk
-        val allGreenStep5 = networkOk && dnsOrTunnelOk && certOk && workerOk && healthOk
-        val allGreenDash = networkOk && dnsOrTunnelOk && certOk && workerOk
+        val allGreenStep5 = networkOk && dnsOrTunnelOk && certOk && workerOk && vpnOk && healthOk
+        val allGreenDash = networkOk && dnsOrTunnelOk && certOk && workerOk && vpnOk
 
         val hotspotText = if (isTunnel) {
             if (hotspotOk) {
@@ -899,15 +1054,15 @@ class MainActivity : AppCompatActivity() {
 
         // --- Update Step 5 (All Green Checklist) ---
         binding.bannerStep5AllGreen.visibility = if (allGreenStep5) View.VISIBLE else View.GONE
-        binding.txtStep5AllGreenBody.text = if (isTunnel) {
-            "Cloudflare Tunnel is live over public HTTPS! Open the URL below in your Tesla browser or scan the QR code in Tesla Player."
-        } else {
-            "Hotspot, DNS, HTTPS certificate, and /health check are all green. Scan the QR code in Tesla Player or open the magic link in the car browser!"
+        binding.txtStep5AllGreenBody.text = when {
+            isTunnel -> "Cloudflare Tunnel is live over public HTTPS! Open the URL below in your Tesla browser or scan the QR code in Tesla Player."
+            usesVpn -> "Hotspot, Virtual IP VPN ($virtualIp/32), DNS, HTTPS certificate, and /health check are all green. Connect Tesla Wi-Fi to your Hotspot and open the URL below!"
+            else -> "Hotspot, DNS, HTTPS certificate, and /health check are all green. Scan the QR code in Tesla Player or open the magic link in the car browser!"
         }
-        binding.txtStep5ConnectHint.text = if (isTunnel) {
-            "Open this public HTTPS URL directly in your Tesla browser (works over car LTE or Hotspot — no private IP block!), or scan the QR code inside Tesla Player:"
-        } else {
-            "Open this URL directly in your Tesla browser (Same-Origin avoids local network block). Use the magic link below or scan the QR code inside Tesla Player:"
+        binding.txtStep5ConnectHint.text = when {
+            isTunnel -> "Open this public HTTPS URL directly in your Tesla browser (works over car LTE or Hotspot — no private IP block!), or scan the QR code inside Tesla Player:"
+            usesVpn -> "Connect your Tesla Wi-Fi to this phone's Hotspot and open this URL directly in the Tesla browser ($virtualIp/32 bypasses Tesla's private IP block):"
+            else -> "Open this URL directly in your Tesla browser (Same-Origin avoids local network block). Use the magic link below or scan the QR code inside Tesla Player:"
         }
 
         binding.txtCheckTitleHotspot.text = if (isTunnel) "1. Internet (Hotspot optional)" else "1. Wi-Fi Hotspot"
@@ -916,7 +1071,11 @@ class MainActivity : AppCompatActivity() {
         )
         binding.txtCheckHotspot.text = hotspotText
 
-        binding.txtCheckTitleDns.text = if (isTunnel) "2. Cloudflare Tunnel" else "2. DNS pointed to local IP"
+        binding.txtCheckTitleDns.text = when {
+            isTunnel -> "2. Cloudflare Tunnel"
+            usesVpn -> "2. DNS pointed to Virtual IP ($virtualIp)"
+            else -> "2. DNS pointed to local IP"
+        }
         binding.btnStep5SyncDns.visibility = if (isTunnel) View.GONE else View.VISIBLE
         val dnsOrTunnelDotRes = if (isTunnel) {
             when {
@@ -931,20 +1090,27 @@ class MainActivity : AppCompatActivity() {
         binding.dotCheckDns.setBackgroundResource(dnsOrTunnelDotRes)
         binding.txtCheckDns.text = if (isTunnel) snap.tunnelSummary else snap.dnsSyncSummary
 
-        binding.txtCheckTitleWorker.text = if (isTunnel) {
-            if (isQuick) "3. Worker + Quick Tunnel" else "3. Worker + Fixed Tunnel"
-        } else {
-            "3. HTTPS Worker running"
+        binding.txtCheckTitleWorker.text = when {
+            isTunnel && isQuick -> "3. Worker + Quick Tunnel"
+            isTunnel -> "3. Worker + Fixed Tunnel"
+            usesVpn -> "3. HTTPS Worker + Virtual IP VPN"
+            else -> "3. HTTPS Worker running"
         }
+        val vpnRevokedWhileRunning = usesVpn && workerOk && !snap.vpnActive
         binding.dotCheckWorker.setBackgroundResource(
-            when (snap.status) {
-                WorkerRunStatus.RUNNING -> R.drawable.bg_dot_green
-                WorkerRunStatus.STARTING -> R.drawable.bg_dot_yellow
-                WorkerRunStatus.ERROR -> R.drawable.bg_dot_red
-                WorkerRunStatus.STOPPED -> R.drawable.bg_dot_gray
+            when {
+                vpnRevokedWhileRunning -> R.drawable.bg_dot_red
+                snap.status == WorkerRunStatus.RUNNING -> R.drawable.bg_dot_green
+                snap.status == WorkerRunStatus.STARTING -> R.drawable.bg_dot_yellow
+                snap.status == WorkerRunStatus.ERROR -> R.drawable.bg_dot_red
+                else -> R.drawable.bg_dot_gray
             },
         )
-        binding.txtCheckWorker.text = snap.busyAction ?: snap.statusDetail
+        binding.txtCheckWorker.text = if (vpnRevokedWhileRunning) {
+            snap.vpnSummary
+        } else {
+            snap.busyAction ?: snap.statusDetail
+        }
         binding.btnStep5StartWorker.text = if (workerOk || snap.status == WorkerRunStatus.STARTING) "Stop" else "Start"
 
         binding.dotCheckHealth.setBackgroundResource(
@@ -961,14 +1127,16 @@ class MainActivity : AppCompatActivity() {
         val startStoppedLabel = when {
             isQuick -> "Start Quick Tunnel"
             cfg.dnsProvider.isNamedTunnel -> "Start Cloudflare Tunnel"
+            usesVpn -> "Start Worker + Virtual IP VPN"
             else -> "Start HTTPS Worker"
         }
         val (badgeText, badgeColor, startLabel) = when (snap.status) {
-            WorkerRunStatus.RUNNING -> Triple(
-                if (isTunnel) "TUNNEL ACTIVE" else "ACTIVE (HTTPS)",
-                R.color.status_ok,
-                if (isTunnel) "Stop Tunnel" else "Stop Worker",
-            )
+            WorkerRunStatus.RUNNING -> when {
+                isTunnel -> Triple("TUNNEL ACTIVE", R.color.status_ok, "Stop Tunnel")
+                vpnRevokedWhileRunning -> Triple("VPN REVOKED", R.color.status_error, "Stop Worker")
+                usesVpn -> Triple("VPN + HTTPS", R.color.status_ok, "Stop Worker")
+                else -> Triple("ACTIVE (HTTPS)", R.color.status_ok, "Stop Worker")
+            }
             WorkerRunStatus.STARTING -> Triple("STARTING...", R.color.status_warn, "Cancel / Stop")
             WorkerRunStatus.ERROR -> Triple("ERROR", R.color.status_error, "Retry Start")
             WorkerRunStatus.STOPPED -> Triple("STOPPED", R.color.status_muted, startStoppedLabel)
@@ -977,17 +1145,21 @@ class MainActivity : AppCompatActivity() {
         binding.dashStatusBadge.backgroundTintList =
             ColorStateList.valueOf(ContextCompat.getColor(this, badgeColor))
         binding.dashPublicUrl.text = urlText
-        binding.dashStatusDetail.text = snap.busyAction ?: snap.statusDetail
-        binding.dashAllGreenBanner.visibility = if (allGreenDash) View.VISIBLE else View.GONE
-        binding.dashAllGreenTitle.text = if (isTunnel) {
-            "All green — Cloudflare Tunnel is live!"
+        binding.dashStatusDetail.text = if (vpnRevokedWhileRunning) {
+            snap.vpnSummary
         } else {
-            "All green and running over HTTPS!"
+            snap.busyAction ?: snap.statusDetail
         }
-        binding.dashAllGreenBody.text = if (isTunnel) {
-            "Open the URL above in your Tesla browser (works on Tesla LTE or Hotspot) or pair via QR code."
-        } else {
-            "Connect your Tesla Wi-Fi to this phone's Hotspot and open Tesla Player."
+        binding.dashAllGreenBanner.visibility = if (allGreenDash) View.VISIBLE else View.GONE
+        binding.dashAllGreenTitle.text = when {
+            isTunnel -> "All green — Cloudflare Tunnel is live!"
+            usesVpn -> "All green — Direct Hotspot HTTPS + Virtual IP ($virtualIp)!"
+            else -> "All green and running over HTTPS!"
+        }
+        binding.dashAllGreenBody.text = when {
+            isTunnel -> "Open the URL above in your Tesla browser (works on Tesla LTE or Hotspot) or pair via QR code."
+            usesVpn -> "Connect your Tesla Wi-Fi to this phone's Hotspot and open the URL above directly in the car browser."
+            else -> "Connect your Tesla Wi-Fi to this phone's Hotspot and open Tesla Player."
         }
 
         binding.dashLabelRow1.text = if (isTunnel) "Network" else "Hotspot"
@@ -995,6 +1167,26 @@ class MainActivity : AppCompatActivity() {
             if (networkOk) R.drawable.bg_dot_green else R.drawable.bg_dot_yellow,
         )
         binding.dashTxtHotspot.text = hotspotText
+
+        binding.dashRowVpn.visibility = if (usesVpn) View.VISIBLE else View.GONE
+        if (usesVpn) {
+            val vpnDotRes = when {
+                snap.vpnActive -> R.drawable.bg_dot_green
+                vpnRevokedWhileRunning || snap.vpnSummary.contains("error", ignoreCase = true) ||
+                    snap.vpnSummary.contains("revoked", ignoreCase = true) ||
+                    snap.vpnSummary.contains("denied", ignoreCase = true) -> R.drawable.bg_dot_red
+                snap.status == WorkerRunStatus.STARTING -> R.drawable.bg_dot_yellow
+                else -> R.drawable.bg_dot_gray
+            }
+            binding.dashDotVpn.setBackgroundResource(vpnDotRes)
+            val modeTag = if (cfg.vpnDualTunBypass) "Dual-TUN" else "Single-TUN"
+            binding.dashTxtVpn.text = when {
+                snap.vpnActive -> snap.vpnSummary
+                snap.status == WorkerRunStatus.STOPPED && snap.vpnSummary == "Off" ->
+                    "Ready ($virtualIp/32 · $modeTag · tap Start)"
+                else -> snap.vpnSummary
+            }
+        }
 
         binding.dashLabelRow2.text = if (isTunnel) "Tunnel" else "DNS"
         binding.dashDotDns.setBackgroundResource(dnsOrTunnelDotRes)
@@ -1049,10 +1241,31 @@ class MainActivity : AppCompatActivity() {
     // SHARED ACTIONS
     // =========================================================================
 
+    private fun startWorkerWithVpnCheck(cfg: WorkerConfig) {
+        if (cfg.dnsProvider.isLocalTlsMode && cfg.useVirtualIpVpn) {
+            val validation = VirtualIpValidator.validate(cfg.virtualPublicIp)
+            if (!validation.valid) {
+                Toast.makeText(this, validation.error ?: "Invalid Virtual Public IP.", Toast.LENGTH_LONG).show()
+                return
+            }
+            val vpnIntent = VpnService.prepare(this)
+            if (vpnIntent != null) {
+                pendingStartAfterVpnConsent = true
+                WorkerRuntimeState.appendLog(
+                    "Requesting Android VPN permission for Virtual Public IP (${validation.normalized}/32)...",
+                )
+                vpnConsentLauncher.launch(vpnIntent)
+                return
+            }
+        }
+        WorkerService.start(this)
+    }
+
     private fun toggleStartStopWorker() {
         val status = WorkerRuntimeState.state.value.status
         if (status == WorkerRunStatus.RUNNING || status == WorkerRunStatus.STARTING) {
             autoSendPairingOnceRunning = false
+            pendingStartAfterVpnConsent = false
             WorkerService.stop(this)
             WorkerRuntimeState.update { it.copy(lastHealthOk = false, lastHealthDetail = "Worker stopped") }
             return
@@ -1071,7 +1284,7 @@ class MainActivity : AppCompatActivity() {
             showWizard(startStep = if (cfg.dnsProvider.isNamedTunnel) 3 else 2)
             return
         }
-        WorkerService.start(this)
+        startWorkerWithVpnCheck(cfg)
     }
 
     private fun refreshLocalDiagnostics() {
@@ -1088,19 +1301,29 @@ class MainActivity : AppCompatActivity() {
         val isHotspot = overrideIp.isNotEmpty() || (det.selected?.likelyHotspot == true)
         val cert = CertInspector.inspect(prefs.fullchainFile, prefs.privkeyFile, domain)
 
+        val expectedDnsIp = cfg.effectiveLocalDnsTargetIp(ip)
         val savedDnsDomain = prefs.lastSyncedDomain()
         val savedDnsIp = prefs.lastSyncedIp()
-        val dnsMatchesNow = savedDnsDomain == domain && savedDnsIp.isNotBlank() && (ip.isBlank() || savedDnsIp == ip)
-        val dnsFallback = if (savedDnsDomain.isNotBlank() && savedDnsIp.isNotBlank()) {
-            "$savedDnsDomain -> $savedDnsIp"
-        } else {
-            "Not synced yet"
+        val dnsMatchesNow = savedDnsDomain == domain &&
+            savedDnsIp.isNotBlank() &&
+            (expectedDnsIp.isBlank() || savedDnsIp == expectedDnsIp)
+        val dnsFallback = when {
+            savedDnsDomain.isNotBlank() && savedDnsIp.isNotBlank() && dnsMatchesNow ->
+                "$savedDnsDomain -> $savedDnsIp"
+            savedDnsDomain == domain && savedDnsIp.isNotBlank() && expectedDnsIp.isNotBlank() ->
+                "$savedDnsDomain -> $savedDnsIp (tap Sync to update to $expectedDnsIp)"
+            else -> "Not synced yet"
         }
 
         WorkerRuntimeState.update { current ->
             val preserveLiveQuickUrl = cfg.dnsProvider.isQuickTunnel &&
                 (current.status == WorkerRunStatus.RUNNING || current.status == WorkerRunStatus.STARTING)
             val nextUrl = if (preserveLiveQuickUrl) current.publicUrl else cfg.publicUrl()
+            val nextDnsSummary = if (dnsMatchesNow) {
+                if (current.dnsSyncSummary == "Not synced yet") dnsFallback else current.dnsSyncSummary
+            } else {
+                dnsFallback
+            }
             current.copy(
                 publicUrl = nextUrl,
                 detectedIp = ip,
@@ -1108,8 +1331,8 @@ class MainActivity : AppCompatActivity() {
                 isHotspotInterface = isHotspot,
                 allInterfacesSummary = det.summary(),
                 certStatus = cert,
-                dnsSyncSummary = if (current.dnsSyncSummary == "Not synced yet") dnsFallback else current.dnsSyncSummary,
-                dnsSynced = current.dnsSynced || dnsMatchesNow,
+                dnsSyncSummary = nextDnsSummary,
+                dnsSynced = dnsMatchesNow,
             )
         }
     }
@@ -1126,12 +1349,19 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, hint, Toast.LENGTH_SHORT).show()
             return
         }
-        WorkerRuntimeState.appendLog("Testing $baseUrl/health (verifying public HTTPS + worker)...")
+        WorkerRuntimeState.appendLog("Testing $baseUrl/health (verifying HTTPS + worker)...")
         WorkerRuntimeState.update { it.copy(lastHealthOk = false, lastHealthDetail = "Testing $baseUrl/health...") }
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val conn = (URL("$baseUrl/health").openConnection() as HttpURLConnection).apply {
+                    val targetUrl = URL("$baseUrl/health")
+                    val resolvedIp = runCatching {
+                        InetAddress.getByName(targetUrl.host).hostAddress
+                    }.getOrNull().orEmpty()
+                    if (resolvedIp.isNotBlank()) {
+                        WorkerRuntimeState.appendLog("DNS resolved ${targetUrl.host} -> $resolvedIp")
+                    }
+                    val conn = (targetUrl.openConnection() as HttpURLConnection).apply {
                         requestMethod = "GET"
                         connectTimeout = 10_000
                         readTimeout = 10_000
@@ -1141,7 +1371,11 @@ class MainActivity : AppCompatActivity() {
                         val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
                             ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
                         if (code != 200) throw IllegalStateException("HTTP $code: $body")
-                        "HTTPS OK (HTTP 200 · public TLS)"
+                        if (resolvedIp.isNotBlank()) {
+                            "HTTPS OK (HTTP 200 · resolved $resolvedIp)"
+                        } else {
+                            "HTTPS OK (HTTP 200 · valid TLS)"
+                        }
                     } finally {
                         conn.disconnect()
                     }

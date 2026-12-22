@@ -14,6 +14,7 @@ import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkRequest
+import android.net.VpnService
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
@@ -53,6 +54,10 @@ class WorkerService : Service() {
     private var lastSyncedDomainInSession: String? = null
     @Volatile
     private var activeTunnelMode: Boolean = false
+    @Volatile
+    private var activeVirtualIpVpnMode: Boolean = false
+    @Volatile
+    private var vpnRevokeNotifiedInSession: Boolean = false
 
     private val logBridge = object : WorkerLogCallback {
         override fun onLog(message: String) {
@@ -79,7 +84,7 @@ class WorkerService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_SYNC_DNS -> {
-                if (!isPythonRunning()) promoteToForeground("Syncing Hotspot DNS...")
+                if (!isPythonRunning()) promoteToForeground("Syncing DNS...")
                 scope.launch {
                     syncDnsNow(force = true)
                     if (!isPythonRunning()) {
@@ -114,12 +119,15 @@ class WorkerService : Service() {
         unregisterNetworkWatchers()
         monitorJob?.cancel()
         runCatching { tunnelManager.stop() }
+        runCatching { VirtualIpVpnService.stop(applicationContext) }
         runCatching {
             if (Python.isStarted()) {
                 Python.getInstance().getModule("android_worker").callAttr("stop_worker")
             }
         }
         activeTunnelMode = false
+        activeVirtualIpVpnMode = false
+        vpnRevokeNotifiedInSession = false
         releaseLocks()
         val cfg = runCatching { prefs.load() }.getOrNull()
         WorkerRuntimeState.update {
@@ -131,6 +139,9 @@ class WorkerService : Service() {
                     publicUrl = resetUrl,
                     tunnelConnected = false,
                     tunnelSummary = "Not connected",
+                    vpnActive = false,
+                    vpnVirtualIp = "",
+                    vpnSummary = "Off",
                     busyAction = null,
                 )
             } else {
@@ -138,6 +149,8 @@ class WorkerService : Service() {
                     publicUrl = resetUrl,
                     tunnelConnected = false,
                     tunnelSummary = "Not connected",
+                    vpnActive = false,
+                    vpnVirtualIp = "",
                     busyAction = null,
                 )
             }
@@ -192,6 +205,9 @@ class WorkerService : Service() {
                 publicUrl = initialPublicUrl,
                 tunnelConnected = false,
                 tunnelSummary = "Connecting...",
+                vpnActive = false,
+                vpnVirtualIp = "",
+                vpnSummary = "Not used (Cloudflare Tunnel)",
                 lastHealthOk = false,
                 lastHealthDetail = "Not tested yet",
                 busyAction = if (isQuick) "Creating Quick Tunnel..." else "Connecting Tunnel...",
@@ -201,6 +217,9 @@ class WorkerService : Service() {
 
         try {
             tunnelManager.stop()
+            VirtualIpVpnService.stop(applicationContext)
+            activeVirtualIpVpnMode = false
+            vpnRevokeNotifiedInSession = false
             refreshDetectedIp(config)
             acquireLocks()
 
@@ -304,13 +323,38 @@ class WorkerService : Service() {
             return
         }
 
+        val validatedVirtualIp = if (config.useVirtualIpVpn) {
+            val res = VirtualIpValidator.validate(config.virtualPublicIp)
+            if (!res.valid) {
+                failStart(res.error ?: "Invalid Virtual Public IP configured.")
+                return
+            }
+            if (VpnService.prepare(this) != null) {
+                failStart(
+                    "Android VPN permission is required for Virtual Public IP (${res.normalized}/32). " +
+                        "Open Tesla Worker and tap Start to accept the VPN prompt.",
+                )
+                return
+            }
+            res.normalized
+        } else {
+            ""
+        }
+
         WorkerRuntimeState.update {
             it.copy(
                 status = WorkerRunStatus.STARTING,
-                statusDetail = "Preparing DNS, certificate, and Python...",
+                statusDetail = if (config.useVirtualIpVpn) {
+                    "Preparing Virtual IP VPN ($validatedVirtualIp), certificate, and HTTPS..."
+                } else {
+                    "Preparing DNS, certificate, and Python..."
+                },
                 publicUrl = publicUrl,
                 tunnelConnected = false,
                 tunnelSummary = "Not used (Local HTTPS mode)",
+                vpnActive = false,
+                vpnVirtualIp = "",
+                vpnSummary = if (config.useVirtualIpVpn) "Starting $validatedVirtualIp/32..." else "Disabled",
                 busyAction = "Starting...",
             )
         }
@@ -319,6 +363,11 @@ class WorkerService : Service() {
         try {
             tunnelManager.stop()
             activeTunnelMode = false
+            if (!config.useVirtualIpVpn) {
+                VirtualIpVpnService.stop(applicationContext)
+                activeVirtualIpVpnMode = false
+                vpnRevokeNotifiedInSession = false
+            }
 
             // 1. Inspect / issue valid TLS certificate
             var certStatus = CertInspector.inspect(prefs.fullchainFile, prefs.privkeyFile, domain)
@@ -344,9 +393,25 @@ class WorkerService : Service() {
                 }
             }
 
-            // 2. Detect Hotspot IP and sync DNS A record (if configured)
+            // 2. Start non-root Virtual Public IP VPN (7.7.7.7/32) when enabled
+            if (config.useVirtualIpVpn) {
+                updateForegroundNotification("Starting Virtual IP VPN ($validatedVirtualIp/32)...")
+                WorkerRuntimeState.update {
+                    it.copy(busyAction = "Starting Virtual IP VPN ($validatedVirtualIp/32)...")
+                }
+                VirtualIpVpnService.startAndAwait(
+                    context = applicationContext,
+                    virtualIp = validatedVirtualIp,
+                    dualTunBypass = config.vpnDualTunBypass,
+                )
+                activeVirtualIpVpnMode = true
+                vpnRevokeNotifiedInSession = false
+            }
+
+            // 3. Detect Hotspot IP and sync DNS A record (points to 7.7.7.7 when Virtual IP VPN is on)
             if (config.autoSyncDns && config.dnsProvider != DnsProvider.MANUAL) {
-                updateForegroundNotification("Syncing DNS ($domain) to Hotspot IP...")
+                val targetLabel = if (config.useVirtualIpVpn) "Virtual IP $validatedVirtualIp" else "Hotspot IP"
+                updateForegroundNotification("Syncing DNS ($domain) to $targetLabel...")
                 runCatching { performDnsSync(config, domain, force = false) }
                     .onFailure { err ->
                         WorkerRuntimeState.appendLog("Warning syncing DNS on startup: ${err.message}")
@@ -355,7 +420,7 @@ class WorkerService : Service() {
                 refreshDetectedIp(config)
             }
 
-            // 3. Start HTTPS server wrapping worker/server.py
+            // 4. Start HTTPS server wrapping worker/server.py on 0.0.0.0:<port>
             updateForegroundNotification("Starting HTTPS server on port ${config.port}...")
             acquireLocks()
             val pyMod = ensurePython()
@@ -373,17 +438,27 @@ class WorkerService : Service() {
                 config.resolvedFrontendUrl(),
             )
 
+            val detail = if (config.useVirtualIpVpn) {
+                "HTTPS + Virtual IP VPN ($validatedVirtualIp/32) active"
+            } else {
+                "HTTPS active at $publicUrl"
+            }
             WorkerRuntimeState.update {
                 it.copy(
                     status = WorkerRunStatus.RUNNING,
-                    statusDetail = "HTTPS active at $publicUrl",
+                    statusDetail = detail,
                     publicUrl = publicUrl,
                     tunnelConnected = false,
                     busyAction = null,
                 )
             }
             val ipNow = WorkerRuntimeState.state.value.detectedIp.ifBlank { "waiting for Hotspot" }
-            updateForegroundNotification("Active: $publicUrl ($ipNow)")
+            val notifText = if (config.useVirtualIpVpn) {
+                "Active: $publicUrl (VPN $validatedVirtualIp · Hotspot $ipNow)"
+            } else {
+                "Active: $publicUrl ($ipNow)"
+            }
+            updateForegroundNotification(notifText)
             startWatchers()
             requestTileRefresh()
         } catch (err: Exception) {
@@ -394,7 +469,10 @@ class WorkerService : Service() {
     private fun failStart(reason: String) {
         WorkerRuntimeState.appendLog("START ERROR: $reason")
         runCatching { tunnelManager.stop() }
+        runCatching { VirtualIpVpnService.stop(applicationContext) }
         activeTunnelMode = false
+        activeVirtualIpVpnMode = false
+        vpnRevokeNotifiedInSession = false
         releaseLocks()
         val cfg = runCatching { prefs.load() }.getOrNull()
         WorkerRuntimeState.update {
@@ -404,6 +482,13 @@ class WorkerService : Service() {
                 publicUrl = if (cfg?.dnsProvider?.isQuickTunnel == true) "" else it.publicUrl,
                 tunnelConnected = false,
                 tunnelSummary = "Failed: $reason",
+                vpnActive = false,
+                vpnVirtualIp = "",
+                vpnSummary = if (cfg?.dnsProvider?.isLocalTlsMode == true && cfg.useVirtualIpVpn) {
+                    "Stopped ($reason)"
+                } else {
+                    "Off"
+                },
                 busyAction = null,
             )
         }
@@ -417,12 +502,15 @@ class WorkerService : Service() {
         monitorJob?.cancel()
         monitorJob = null
         runCatching { tunnelManager.stop() }
+        runCatching { VirtualIpVpnService.stop(applicationContext) }
         runCatching {
             if (Python.isStarted()) {
                 Python.getInstance().getModule("android_worker").callAttr("stop_worker")
             }
         }
         activeTunnelMode = false
+        activeVirtualIpVpnMode = false
+        vpnRevokeNotifiedInSession = false
         releaseLocks()
         lastSyncedIpInSession = null
         val cfg = runCatching { prefs.load() }.getOrNull()
@@ -433,6 +521,9 @@ class WorkerService : Service() {
                 publicUrl = if (cfg?.dnsProvider?.isQuickTunnel == true) "" else cfg?.publicUrl().orEmpty(),
                 tunnelConnected = false,
                 tunnelSummary = "Not connected",
+                vpnActive = false,
+                vpnVirtualIp = "",
+                vpnSummary = "Off",
                 lastHealthOk = false,
                 lastHealthDetail = "Worker stopped",
                 busyAction = null,
@@ -455,8 +546,11 @@ class WorkerService : Service() {
             return
         }
         if (config.dnsProvider == DnsProvider.MANUAL) {
-            refreshDetectedIp(config)
-            WorkerRuntimeState.appendLog("Manual mode: point your DNS A record to ${WorkerRuntimeState.state.value.detectedIp}.")
+            val hotspotIp = refreshDetectedIp(config)
+            val targetIp = config.effectiveLocalDnsTargetIp(hotspotIp)
+            WorkerRuntimeState.appendLog(
+                "Manual mode: point your DNS A record to ${targetIp.ifBlank { "<your IP>" }}.",
+            )
             return
         }
         WorkerRuntimeState.update { it.copy(busyAction = "Syncing DNS...") }
@@ -549,8 +643,9 @@ class WorkerService : Service() {
     }
 
     private fun performDnsSync(config: WorkerConfig, domain: String, force: Boolean) {
-        val ip = refreshDetectedIp(config)
-        if (ip.isBlank()) {
+        val hotspotIp = refreshDetectedIp(config)
+        val targetIp = config.effectiveLocalDnsTargetIp(hotspotIp)
+        if (targetIp.isBlank()) {
             WorkerRuntimeState.appendLog(
                 "No local Hotspot IP detected yet. Turn on Android Mobile Hotspot."
             )
@@ -559,20 +654,31 @@ class WorkerService : Service() {
             }
             return
         }
-        if (!force && ip == lastSyncedIpInSession && domain == lastSyncedDomainInSession) {
+        if (!force && targetIp == lastSyncedIpInSession && domain == lastSyncedDomainInSession) {
             return
         }
         val provider = DnsProviderFactory.create(config)
-        provider.updateARecord(domain, ip) { WorkerRuntimeState.appendLog(it) }
-        lastSyncedIpInSession = ip
+        provider.updateARecord(domain, targetIp) { WorkerRuntimeState.appendLog(it) }
+        lastSyncedIpInSession = targetIp
         lastSyncedDomainInSession = domain
-        prefs.saveLastSyncedDns(domain, ip)
+        prefs.saveLastSyncedDns(domain, targetIp)
         val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        val summary = if (config.useVirtualIpVpn) {
+            "$domain -> $targetIp (Virtual IP · updated at $ts)"
+        } else {
+            "$domain -> $targetIp (updated at $ts)"
+        }
         WorkerRuntimeState.update {
-            it.copy(dnsSyncSummary = "$domain -> $ip (updated at $ts)", dnsSynced = true)
+            it.copy(dnsSyncSummary = summary, dnsSynced = true)
         }
         if (isPythonRunning()) {
-            updateForegroundNotification("Active: ${config.publicUrl()} ($ip)")
+            val notifText = if (config.useVirtualIpVpn) {
+                val hs = hotspotIp.ifBlank { "waiting for Hotspot" }
+                "Active: ${config.publicUrl()} (VPN $targetIp · Hotspot $hs)"
+            } else {
+                "Active: ${config.publicUrl()} ($targetIp)"
+            }
+            updateForegroundNotification(notifText)
         }
     }
 
@@ -620,7 +726,7 @@ class WorkerService : Service() {
             }
         }
 
-        // 3. Lightweight periodic check (15s liveness + Hotspot IP + 12h cert renewal in Local TLS mode)
+        // 3. Lightweight periodic check (15s liveness + Hotspot IP + VPN state + 12h cert renewal)
         monitorJob?.cancel()
         monitorJob = scope.launch {
             var lastCertCheckAt = System.currentTimeMillis()
@@ -644,6 +750,16 @@ class WorkerService : Service() {
                     stopSelf()
                     break
                 }
+                if (!activeTunnelMode && activeVirtualIpVpnMode && !VirtualIpVpnService.isRunning() &&
+                    !vpnRevokeNotifiedInSession
+                ) {
+                    vpnRevokeNotifiedInSession = true
+                    WorkerRuntimeState.appendLog(
+                        "Virtual IP VPN is no longer active. Tap Stop & Start in Tesla Worker to restore it.",
+                    )
+                    updateForegroundNotification("Virtual IP VPN stopped — restart Worker in app")
+                    requestTileRefresh()
+                }
                 checkHotspotAndSync()
                 val now = System.currentTimeMillis()
                 if (!activeTunnelMode && now - lastCertCheckAt > 12L * 60 * 60 * 1000) {
@@ -659,11 +775,12 @@ class WorkerService : Service() {
 
     private suspend fun checkHotspotAndSync() {
         val cfg = prefs.load()
-        val ip = refreshDetectedIp(cfg)
+        val hotspotIp = refreshDetectedIp(cfg)
         if (cfg.dnsProvider.isTunnelMode) return
         val domain = cfg.normalizedDomain()
-        if (cfg.autoSyncDns && cfg.dnsProvider != DnsProvider.MANUAL && ip.isNotBlank() && domain.isNotBlank()) {
-            if (ip != lastSyncedIpInSession || domain != lastSyncedDomainInSession) {
+        val targetIp = cfg.effectiveLocalDnsTargetIp(hotspotIp)
+        if (cfg.autoSyncDns && cfg.dnsProvider != DnsProvider.MANUAL && targetIp.isNotBlank() && domain.isNotBlank()) {
+            if (targetIp != lastSyncedIpInSession || domain != lastSyncedDomainInSession) {
                 opMutex.withLock {
                     runCatching { performDnsSync(cfg, domain, force = false) }
                         .onFailure { WorkerRuntimeState.appendLog("Auto-DNS warning: ${it.message}") }

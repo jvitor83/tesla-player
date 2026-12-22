@@ -159,7 +159,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:lineSpacingMultiplier="1.25"
-                        android:text="This wizard sets up your phone as a private Tesla Player Worker with a real public HTTPS address (via built-in Cloudflare Tunnel) or local Wi-Fi HTTPS."
+                        android:text="This wizard sets up your phone as a private Tesla Player Worker using either built-in Cloudflare Tunnel (public HTTPS) or Direct Hotspot HTTPS with Virtual Public IP VPN (no root)."
                         android:textColor="@color/text_primary"
                         android:textSize="15sp" />
 
@@ -184,7 +184,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="6dp"
                             android:lineSpacingMultiplier="1.25"
-                            android:text="• Uses your real mobile carrier IP (avoids YouTube/IPTV datacenter blocks).\n• Built-in Cloudflare Tunnel gives a public HTTPS URL (port 443) that bypasses Tesla's private IP block.\n• Works over Tesla LTE/Wi-Fi or your phone's Hotspot — no router setup or root needed."
+                            android:text="• Uses your real mobile carrier IP (avoids YouTube/IPTV datacenter blocks).\n• Built-in Cloudflare Tunnel gives a public HTTPS URL (port 443) over car LTE or Hotspot.\n• Or use Direct Hotspot HTTPS + No-Root Virtual IP VPN (7.7.7.7) to bypass Tesla's private IP block at local Wi-Fi speed (~2ms, 1x data)."
                             android:textColor="@color/text_secondary"
                             android:textSize="13sp" />
                     </LinearLayout>
@@ -325,7 +325,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:lineSpacingMultiplier="1.25"
-                        android:text="Tesla's browser blocks private local IPs (10.x / 192.168.x). Use Cloudflare Tunnel below for a real public HTTPS URL that works in every Tesla:"
+                        android:text="Tesla's browser blocks RFC 1918 private IPs (10.x / 192.168.x). Choose Cloudflare Tunnel (works on LTE or Hotspot) or Direct Hotspot HTTPS with Virtual Public IP VPN (7.7.7.7):"
                         android:textColor="@color/text_secondary"
                         android:textSize="14sp" />
 
@@ -333,7 +333,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="14dp"
-                        android:text="CLOUDFLARE TUNNEL (RECOMMENDED FOR TESLA)"
+                        android:text="CLOUDFLARE TUNNEL (PUBLIC HTTPS · LTE OR HOTSPOT)"
                         android:textColor="@color/text_success"
                         android:textSize="11sp"
                         android:textStyle="bold" />
@@ -456,8 +456,8 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="18dp"
-                        android:text="LOCAL HTTPS OVER WI-FI / HOTSPOT (DIRECT LAN)"
-                        android:textColor="@color/text_secondary"
+                        android:text="DIRECT HOTSPOT HTTPS + VIRTUAL IP VPN (NO ROOT)"
+                        android:textColor="@color/accent_blue"
                         android:textSize="11sp"
                         android:textStyle="bold" />
 
@@ -499,10 +499,10 @@
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
                                     android:background="@drawable/bg_pill_badge"
-                                    android:backgroundTint="@color/status_muted"
+                                    android:backgroundTint="@color/accent_blue"
                                     android:paddingHorizontal="10dp"
                                     android:paddingVertical="3dp"
-                                    android:text="LOCAL LAN"
+                                    android:text="DIRECT WI-FI"
                                     android:textColor="#FFFFFF"
                                     android:textSize="10sp"
                                     android:textStyle="bold" />
@@ -512,7 +512,7 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="6dp"
-                                android:text="Free Let's Encrypt cert over local Hotspot IP. Best for PC/tablet browsers (most Tesla firmwares block private Hotspot IPs)."
+                                android:text="Free Let's Encrypt cert + built-in No-Root Virtual IP VPN (7.7.7.7/32) to bypass Tesla's private IP block. Direct Hotspot speed (~2ms, 1x mobile data)."
                                 android:textColor="@color/text_secondary"
                                 android:textSize="12sp" />
                         </LinearLayout>
@@ -556,10 +556,10 @@
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
                                     android:background="@drawable/bg_pill_badge"
-                                    android:backgroundTint="@color/status_muted"
+                                    android:backgroundTint="@color/accent_blue"
                                     android:paddingHorizontal="10dp"
                                     android:paddingVertical="3dp"
-                                    android:text="LOCAL LAN"
+                                    android:text="DIRECT WI-FI"
                                     android:textColor="#FFFFFF"
                                     android:textSize="10sp"
                                     android:textStyle="bold" />
@@ -569,7 +569,7 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="6dp"
-                                android:text="Updates a local A record on your Cloudflare domain and issues Let's Encrypt DNS-01 locally."
+                                android:text="Points your Cloudflare A record to the Virtual IP (7.7.7.7/32) + Let's Encrypt DNS-01 for direct Hotspot Wi-Fi streaming."
                                 android:textColor="@color/text_secondary"
                                 android:textSize="12sp" />
                         </LinearLayout>
@@ -626,7 +626,7 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="6dp"
-                                android:text="Import existing fullchain.pem and privkey.pem files for local HTTPS."
+                                android:text="Import existing fullchain.pem and privkey.pem files for local HTTPS (supports Virtual IP VPN 7.7.7.7/32)."
                                 android:textColor="@color/text_secondary"
                                 android:textSize="12sp" />
                         </LinearLayout>
@@ -842,6 +842,52 @@
                                 android:inputType="text"
                                 android:singleLine="true" />
                         </com.google.android.material.textfield.TextInputLayout>
+
+                        <!-- Tesla Virtual Public IP VPN (No-Root RFC 1918 Bypass) -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp"
+                            android:background="@drawable/bg_info_box"
+                            android:orientation="vertical"
+                            android:padding="12dp">
+
+                            <com.google.android.material.materialswitch.MaterialSwitch
+                                android:id="@+id/wizSwitchVirtualIpVpn"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:checked="true"
+                                android:text="Tesla Virtual Public IP VPN (no root · recommended)"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
+
+                            <com.google.android.material.textfield.TextInputLayout
+                                android:id="@+id/wizLayoutVirtualIp"
+                                style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:hint="Virtual Public IP (default 7.7.7.7 — e.g. 7.7.7.7, 6.6.6.6, 198.18.0.1)">
+
+                                <com.google.android.material.textfield.TextInputEditText
+                                    android:id="@+id/wizEditVirtualIp"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:inputType="text"
+                                    android:singleLine="true"
+                                    android:text="7.7.7.7" />
+                            </com.google.android.material.textfield.TextInputLayout>
+
+                            <TextView
+                                android:id="@+id/txtStep3VpnNote"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:lineSpacingMultiplier="1.2"
+                                android:text="Creates a local-only /32 TUN (no 0.0.0.0/0 route — normal internet stays untouched) and points your DNS A record to 7.7.7.7 so Tesla's browser doesn't block private RFC 1918 IPs. Uses Android 14+ Dual-TUN mode (customizable in Options)."
+                                android:textColor="@color/text_secondary"
+                                android:textSize="12sp" />
+                        </LinearLayout>
 
                         <!-- DNS Connection Test -->
                         <com.google.android.material.button.MaterialButton
@@ -1660,6 +1706,41 @@
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
                             android:text="Detecting..."
+                            android:textColor="@color/text_primary"
+                            android:textSize="12sp"
+                            android:typeface="monospace" />
+                    </LinearLayout>
+
+                    <!-- Virtual IP VPN Row (Local HTTPS + Virtual IP VPN mode) -->
+                    <LinearLayout
+                        android:id="@+id/dashRowVpn"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:visibility="gone">
+
+                        <View
+                            android:id="@+id/dashDotVpn"
+                            android:layout_width="11dp"
+                            android:layout_height="11dp"
+                            android:background="@drawable/bg_dot_gray" />
+
+                        <TextView
+                            android:layout_width="86dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="10dp"
+                            android:text="Virtual IP"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:id="@+id/dashTxtVpn"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Off"
                             android:textColor="@color/text_primary"
                             android:textSize="12sp"
                             android:typeface="monospace" />

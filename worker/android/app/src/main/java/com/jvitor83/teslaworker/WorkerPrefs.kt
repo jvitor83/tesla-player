@@ -41,6 +41,9 @@ data class WorkerConfig(
     val accessLog: Boolean = true,
     val autoStartOnLaunch: Boolean = false,
     val manualIpOverride: String = "",
+    val useVirtualIpVpn: Boolean = true,
+    val virtualPublicIp: String = VirtualIpValidator.DEFAULT_VIRTUAL_IP,
+    val vpnDualTunBypass: Boolean = true,
     val frontendUrl: String = DEFAULT_FRONTEND_URL,
     val setupCompleted: Boolean = false,
 ) {
@@ -63,6 +66,26 @@ data class WorkerConfig(
     /** Normalizes the configured Cloudflare Zero Trust Public Hostname for Named Tunnel mode. */
     fun normalizedTunnelHostname(): String =
         CloudflareTunnelTokenParser.normalizeTunnelHostname(cfTunnelHostname)
+
+    /** Returns the validated virtual public IPv4 address (falls back to 7.7.7.7 if invalid). */
+    fun normalizedVirtualPublicIp(): String =
+        VirtualIpValidator.validate(virtualPublicIp).let {
+            if (it.valid) it.normalized else VirtualIpValidator.DEFAULT_VIRTUAL_IP
+        }
+
+    /**
+     * Returns the IPv4 address that Local HTTPS DNS A-records should point to:
+     * - When Virtual Public IP VPN is enabled: the virtual public IP (e.g. `7.7.7.7`), bypassing Tesla's RFC 1918 block.
+     * - Otherwise: the detected private Hotspot IP (or manual override).
+     */
+    fun effectiveLocalDnsTargetIp(detectedHotspotIp: String): String {
+        if (!dnsProvider.isLocalTlsMode) return ""
+        return if (useVirtualIpVpn) {
+            normalizedVirtualPublicIp()
+        } else {
+            detectedHotspotIp.trim()
+        }
+    }
 
     /** Static configured HTTPS URL (blank for Quick Tunnel because its URL is assigned at runtime). */
     fun publicUrl(): String = when (dnsProvider) {
@@ -139,6 +162,10 @@ class WorkerPrefs(context: Context) {
             token = generateStrongToken()
             prefs.edit().putString(KEY_WORKER_TOKEN, token).apply()
         }
+        val savedVirtualIp = prefs.getString(KEY_VIRTUAL_PUBLIC_IP, VirtualIpValidator.DEFAULT_VIRTUAL_IP)
+            ?.trim()
+            .orEmpty()
+            .ifBlank { VirtualIpValidator.DEFAULT_VIRTUAL_IP }
         return WorkerConfig(
             dnsProvider = DnsProvider.fromId(prefs.getString(KEY_DNS_PROVIDER, DnsProvider.CF_QUICK.id)),
             domain = prefs.getString(KEY_DOMAIN, "")?.trim().orEmpty(),
@@ -155,6 +182,9 @@ class WorkerPrefs(context: Context) {
             accessLog = prefs.getBoolean(KEY_ACCESS_LOG, true),
             autoStartOnLaunch = prefs.getBoolean(KEY_AUTO_START_LAUNCH, false),
             manualIpOverride = prefs.getString(KEY_MANUAL_IP, "")?.trim().orEmpty(),
+            useVirtualIpVpn = prefs.getBoolean(KEY_USE_VIRTUAL_IP_VPN, true),
+            virtualPublicIp = savedVirtualIp,
+            vpnDualTunBypass = prefs.getBoolean(KEY_VPN_DUAL_TUN_BYPASS, true),
             frontendUrl = prefs.getString(KEY_FRONTEND_URL, WorkerConfig.DEFAULT_FRONTEND_URL)
                 ?.trim()
                 .orEmpty()
@@ -180,6 +210,9 @@ class WorkerPrefs(context: Context) {
             .putBoolean(KEY_ACCESS_LOG, config.accessLog)
             .putBoolean(KEY_AUTO_START_LAUNCH, config.autoStartOnLaunch)
             .putString(KEY_MANUAL_IP, config.manualIpOverride.trim())
+            .putBoolean(KEY_USE_VIRTUAL_IP_VPN, config.useVirtualIpVpn)
+            .putString(KEY_VIRTUAL_PUBLIC_IP, config.normalizedVirtualPublicIp())
+            .putBoolean(KEY_VPN_DUAL_TUN_BYPASS, config.vpnDualTunBypass)
             .putString(KEY_FRONTEND_URL, config.resolvedFrontendUrl())
             .putBoolean(KEY_SETUP_COMPLETED, config.setupCompleted)
             .apply()
@@ -218,6 +251,9 @@ class WorkerPrefs(context: Context) {
         private const val KEY_ACCESS_LOG = "access_log"
         private const val KEY_AUTO_START_LAUNCH = "auto_start_launch"
         private const val KEY_MANUAL_IP = "manual_ip"
+        private const val KEY_USE_VIRTUAL_IP_VPN = "use_virtual_ip_vpn"
+        private const val KEY_VIRTUAL_PUBLIC_IP = "virtual_public_ip"
+        private const val KEY_VPN_DUAL_TUN_BYPASS = "vpn_dual_tun_bypass"
         private const val KEY_FRONTEND_URL = "frontend_url"
         private const val KEY_SETUP_COMPLETED = "setup_completed"
         private const val KEY_LAST_SYNCED_DOMAIN = "last_synced_domain"
