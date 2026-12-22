@@ -29,6 +29,11 @@ interface DnsProviderClient {
 
 object DnsProviderFactory {
     fun create(config: WorkerConfig): DnsProviderClient = when (config.dnsProvider) {
+        DnsProvider.CF_QUICK, DnsProvider.CF_NAMED -> {
+            throw IllegalStateException(
+                "Cloudflare Tunnel handles public DNS and HTTPS automatically — DNS A-record sync is not used."
+            )
+        }
         DnsProvider.DUCKDNS -> {
             require(config.dnsApiToken.isNotBlank()) {
                 "Enter your DuckDNS Token in settings."

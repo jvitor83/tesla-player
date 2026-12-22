@@ -1,28 +1,23 @@
-# Tesla Player Worker — APK Android (Hotspot + HTTPS Local)
+# Tesla Player Worker — APK Android (Cloudflare Tunnel + HTTPS Local)
 
 Aplicativo Android (APK) focado **exclusivamente no worker** do Tesla Player ([`worker/server.py`](../server.py)).
-Ele roda no celular **junto com o Hotspot Wi-Fi nativo do Android**, servindo o worker em **HTTPS local com certificado Let's Encrypt válido** direto pela rede do Hotspot.
+Ele roda no celular com **Cloudflare Tunnel (`cloudflared`) embutido** (sem root!), expondo o worker em uma **URL HTTPS pública na porta 443** que funciona em **qualquer navegador Tesla** sem bloqueio de IP privado — e mantém o modo **HTTPS Local (Let's Encrypt DNS-01)** para testes em rede local.
 
 ## Por que essa arquitetura?
 
+- **Funciona em qualquer Tesla (sem bloqueio RFC 1918):** o navegador do Tesla bloqueia IPs privados (`10.x`, `172.16.x`, `192.168.x`) mesmo com domínio HTTPS. Com o **Cloudflare Tunnel embutido**, o domínio resolve para um IP público da Cloudflare na porta `443`, funcionando tanto pelo **4G/LTE do carro** quanto pelo **Hotspot do celular**.
+- **Dois modos de Cloudflare Tunnel integrados no APK:**
+  1. **Cloudflare Quick Tunnel (1-Clique · Grátis):** zero conta, zero domínio e zero certificado. Toque em **Start** e receba na hora uma URL `https://*.trycloudflare.com` (envie ao carro pelo QR Code).
+  2. **Cloudflare Tunnel Fixo (Token · Grátis):** cole o comando/token de um túnel gratuito no Cloudflare Zero Trust (`one.dash.cloudflare.com`) apontando para `HTTP` → `127.0.0.1:8787` e tenha uma URL permanente (`https://tesla.seudominio.com`) para salvar nos favoritos do carro.
 - **IP móvel (4G/5G) real:** YouTube não bloqueia com `YOUTUBE_BOT_CHECK` e provedores IPTV não bloqueiam IP de datacenter.
-- **Zero dados móveis extras (1x franquia):** diferente de túneis (Cloudflare Tunnel / Tailscale Funnel), os bytes de vídeo trafegam do celular para o Tesla **pelo Wi-Fi local do Hotspot** (latência ~2 ms).
-- **HTTPS válido de verdade (Let's Encrypt via DNS-01):** funciona direto com `https://jvitor83.github.io/tesla-player/`, mantendo **WebCodecs (`VideoDecoder`) por hardware** e **Google OAuth 2.0** 100% funcionais (inclui cabeçalho `Access-Control-Allow-Private-Network: true`).
 - **Mesmo `worker/server.py` do roteador Asuswrt-Merlin e do Docker:** o projeto usa **Chaquopy (Python 3.12)** e copia automaticamente `../server.py` durante o build do Gradle — zero duplicação e zero alterações no script do roteador.
 
 ```mermaid
 flowchart LR
-  Tesla["Navegador do Tesla (https://jvitor83.github.io/tesla-player)"] -->|"HTTPS local :8787 (Wi-Fi do Hotspot · ~2ms)"| APK["Celular Android: Hotspot Wi-Fi + APK Tesla Worker (TLS + server.py)"]
-  APK -->|"4G / 5G (IP movel · 1x dados)"| Net["YouTube / Provedores IPTV"]
+  Tesla["Navegador do Tesla (LTE / Wi-Fi / Hotspot)"] -->|"HTTPS :443 (IP publico Cloudflare)"| CF["Cloudflare Edge (TLS)"]
+  CF -->|"Tunnel HTTP/2 (libcloudflared.so)"| APK["APK Android: cloudflared -> 127.0.0.1:8787 (server.py)"]
+  APK -->|"4G / 5G (IP movel)"| Net["YouTube / Provedores IPTV"]
 ```
-
----
-
-## O que o APK faz (e o limite do Android)
-
-- **Hotspot Wi-Fi:** no Android moderno (8+) sem root, apps comuns não podem ligar o Hotspot de internet sozinhos. O APK traz um botão **"Abrir Hotspot"**, um bloco **"Tesla Worker"** nas **Configurações Rápidas** (para ficar lado a lado com o botão nativo de Hotspot) e suporte a **auto-start ao abrir o app** (para automatizar 100% com **Modos e Rotinas da Samsung** ou **MacroDroid** ao conectar no Bluetooth do Tesla).
-- **IP dinâmico do Hotspot:** no Android 11+, o IP do Hotspot (`192.168.x.1`) muda quando você religa o roteador. O APK detecta automaticamente o IP da interface do Hotspot (`ap0`, `swlan0`, `wlan1`, `wlan0`...) e **atualiza o registro DNS `A`** (DuckDNS ou Cloudflare) sozinho sempre que o IP mudar.
-- **Certificado Let's Encrypt automático:** cliente **ACME v2 (DNS-01)** embutido no app (EC P-256), emite e renova o certificado automaticamente sem abrir nenhuma porta e recarrega o TLS a quente.
 
 ---
 
@@ -44,27 +39,24 @@ cd worker/android
 # worker/android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-*(Por padrão gera apenas `arm64-v8a` para manter o APK leve; para emulador x86_64 passe `-PincludeX86_64=true`.)*
+*(O Gradle baixa e verifica via SHA-256 automaticamente o binário oficial `cloudflared-linux-arm64` e o empacota em `jniLibs/arm64-v8a/libcloudflared.so`. Para emulador x86_64 passe `-PincludeX86_64=true`.)*
 
 ---
 
-## 2. Configuração guiada no app (Assistente em 5 passos)
+## 2. Configuração guiada no app (Setup Wizard)
 
-Ao abrir o app pela primeira vez, o **Assistente de Configuração** guia passo a passo até ficar tudo verde (e pode ser reaberto a qualquer momento pelo botão **Assistente** no painel):
+Ao abrir o app pela primeira vez, o **Setup Wizard** guia até ficar tudo verde (e pode ser reaberto pelo botão **Setup Wizard** no painel):
 
-1. **Passo 1 — Preparar o Android:** libera notificações em segundo plano e desativa a otimização de bateria (com indicadores verdes de status).
-2. **Passo 2 — Escolher provedor DNS:** escolha entre **DuckDNS (grátis, recomendado)**, **Cloudflare DNS (domínio próprio)** ou **Manual (importar PEM)**.
-3. **Passo 3 — Configurar provedor DNS:** o app mostra um guia numerado **"Como configurar"**, um botão que abre direto a página do provedor no navegador (`duckdns.org` ou `Cloudflare > API Tokens`) e um botão **Testar conexão** para validar domínio + token na hora.
-4. **Passo 4 — Certificado HTTPS (Let's Encrypt):** emite o certificado SSL/TLS real via DNS-01 (ou importa `fullchain.pem` + `privkey.pem` no modo Manual) com barra de progresso e log ao vivo.
-5. **Passo 5 — Checklist "Tudo Verde" e Link do Tesla:** valida os 4 itens (Hotspot Wi-Fi, DNS sincronizado, Worker HTTPS ativo e Teste `/health`) e entrega os botões **Copiar Link Tesla** e **Compartilhar**.
-
-Depois de concluído, o app abre direto no **Painel Principal** enxuto (com o resumo dos 4 indicadores verdes, botão grande de Iniciar/Parar, ações rápidas e diálogo **Opções** para porta, `WORKER_TOKEN` e opções avançadas).
-
-### Resumo dos provedores DNS
-
-- **DuckDNS (100% gratuito, sem comprar domínio):** faça login em <https://www.duckdns.org>, copie o **token** no topo e crie um subdomínio (ex.: `meu-tesla-worker` → `meu-tesla-worker.duckdns.org`).
-- **Cloudflare DNS (domínio próprio no plano grátis):** em <https://dash.cloudflare.com/profile/api-tokens> → **Create Token → Edit zone DNS**, deixe `Zone → DNS → Edit` e adicione `Zone → Zone → Read` na sua zona. *(O app cria/atualiza o registro `A` com `proxied: false` e `TTL: 60s`.)*
-- **Manual:** importe `fullchain.pem` e `privkey.pem` pelo app e aponte o registro `A` do seu domínio para o IP local do Hotspot.
+1. **Cloudflare Quick Tunnel (1-Click · Recomendado):**
+   - Escolha **Cloudflare Quick Tunnel** → toque em **Next** → toque em **Start**!
+   - Em ~10 segundos o app gera uma URL pública `https://*.trycloudflare.com` (já pronta para abrir no Tesla ou enviar pelo QR Code).
+2. **Cloudflare Tunnel (Fixed URL):**
+   - No [Cloudflare Zero Trust](https://one.dash.cloudflare.com/) → **Networks → Tunnels → Create a tunnel → Cloudflared**, copie o comando de instalação (ou token) e configure o **Public Hostname** apontando para:
+     - **Service Type:** `HTTP`
+     - **URL:** `127.0.0.1:8787` *(use `127.0.0.1`, não `localhost`)*
+   - No app, cole o comando/token (o app extrai e valida o Tunnel ID automaticamente) e informe o **Public Hostname** → toque em **Start**.
+3. **Modos Local HTTPS (DuckDNS / Cloudflare DNS / Manual PEM):**
+   - Mantidos como opção para uso em rede local (PC/tablet ou firmwares sem bloqueio RFC 1918), com cliente ACME DNS-01 (Let's Encrypt) e atualização automática do registro `A` para o IP do Hotspot.
 
 ---
 

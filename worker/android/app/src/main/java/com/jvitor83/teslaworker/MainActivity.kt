@@ -44,10 +44,11 @@ class MainActivity : AppCompatActivity() {
 
     private var isWizardMode: Boolean = true
     private var currentStep: Int = 1
-    private var selectedProvider: DnsProvider = DnsProvider.DUCKDNS
+    private var selectedProvider: DnsProvider = DnsProvider.CF_QUICK
     private var step3DnsTestedOk: Boolean = false
     private var dashLogsExpanded: Boolean = false
     private var initialAutoStartChecked: Boolean = false
+    private var autoSendPairingOnceRunning: Boolean = false
 
     private val notificationPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -84,7 +85,8 @@ class MainActivity : AppCompatActivity() {
         refreshLocalDiagnostics()
 
         val cert = CertInspector.inspect(prefs.fullchainFile, prefs.privkeyFile, cfg.normalizedDomain())
-        val alreadyReady = cfg.setupCompleted && cfg.normalizedDomain().isNotBlank() && cert.valid
+        val alreadyReady = cfg.setupCompleted && cfg.isConfiguredForStart() &&
+            (cfg.dnsProvider.isTunnelMode || cert.valid)
         if (alreadyReady) {
             showDashboard()
         } else {
@@ -94,8 +96,8 @@ class MainActivity : AppCompatActivity() {
         if (!initialAutoStartChecked) {
             initialAutoStartChecked = true
             if (cfg.autoStartOnLaunch &&
-                cfg.normalizedDomain().isNotBlank() &&
-                cert.valid &&
+                cfg.isConfiguredForStart() &&
+                (cfg.dnsProvider.isTunnelMode || cert.valid) &&
                 WorkerRuntimeState.state.value.status == WorkerRunStatus.STOPPED
             ) {
                 WorkerRuntimeState.appendLog("Auto-start enabled: starting worker on app launch...")
@@ -120,13 +122,28 @@ class MainActivity : AppCompatActivity() {
         updatePairingBanners()
     }
 
+    private fun previousWizardStep(fromStep: Int): Int = when (fromStep) {
+        5 -> when (selectedProvider) {
+            DnsProvider.CF_QUICK -> 2
+            DnsProvider.CF_NAMED -> 3
+            else -> 4
+        }
+        else -> (fromStep - 1).coerceAtLeast(1)
+    }
+
+    private fun wizardStepsForProvider(): List<Int> = when (selectedProvider) {
+        DnsProvider.CF_QUICK -> listOf(1, 2, 5)
+        DnsProvider.CF_NAMED -> listOf(1, 2, 3, 5)
+        else -> listOf(1, 2, 3, 4, 5)
+    }
+
     private fun setupBackNavigation() {
         onBackPressedDispatcher.addCallback(
             this,
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
                     if (isWizardMode && currentStep > 1) {
-                        goToStep(currentStep - 1)
+                        goToStep(previousWizardStep(currentStep))
                     } else if (isWizardMode && prefs.load().setupCompleted) {
                         showDashboard()
                     } else {
@@ -149,7 +166,7 @@ class MainActivity : AppCompatActivity() {
         binding.wizardContainer.visibility = View.VISIBLE
         binding.dashboardContainer.visibility = View.GONE
         binding.btnWizardExitToDash.visibility =
-            if (cfg.setupCompleted || cfg.normalizedDomain().isNotBlank()) View.VISIBLE else View.GONE
+            if (cfg.setupCompleted || cfg.isConfiguredForStart()) View.VISIBLE else View.GONE
         goToStep(startStep)
     }
 
@@ -163,12 +180,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun goToStep(step: Int) {
         currentStep = step.coerceIn(1, TOTAL_STEPS)
-        binding.wizardProgress.progress = currentStep
-        binding.txtWizardStepCounter.text = "STEP $currentStep OF $TOTAL_STEPS"
+        val steps = wizardStepsForProvider()
+        val displayIdx = (steps.indexOf(currentStep).takeIf { it >= 0 } ?: 0) + 1
+        binding.wizardProgress.max = steps.size
+        binding.wizardProgress.progress = displayIdx
+        binding.txtWizardStepCounter.text = "STEP $displayIdx OF ${steps.size}"
 
         val title = when (currentStep) {
             1 -> "Prepare Android"
-            2 -> "Choose DNS Provider"
+            2 -> "Choose Connection Mode"
             3 -> "Configure ${selectedProvider.label}"
             4 -> "HTTPS Certificate (TLS)"
             else -> "All Set & All Green!"
@@ -209,20 +229,27 @@ class MainActivity : AppCompatActivity() {
         binding.wizEditDnsToken.setText(cfg.dnsApiToken)
         binding.wizEditZoneId.setText(cfg.cloudflareZoneId)
         binding.wizEditAcmeEmail.setText(cfg.acmeEmail)
+        binding.wizEditCfHostname.setText(cfg.cfTunnelHostname)
+        binding.wizEditCfToken.setText(cfg.cfTunnelToken)
         binding.wizSwitchStaging.isChecked = cfg.useStaging
         binding.wizSwitchAutoStart.isChecked = cfg.autoStartOnLaunch
         updateProviderCardsUi()
         updateStep3DomainPreview()
+        updateStep3CfNamedValidation()
     }
 
     private fun saveWizardFields(markCompleted: Boolean? = null): WorkerConfig {
         val current = prefs.load()
+        val rawCfToken = binding.wizEditCfToken.text?.toString()?.trim().orEmpty()
+        val cleanedCfToken = CloudflareTunnelTokenParser.tryParse(rawCfToken)?.rawToken ?: rawCfToken
         val updated = current.copy(
             dnsProvider = selectedProvider,
             domain = binding.wizEditDomain.text?.toString()?.trim().orEmpty(),
             dnsApiToken = binding.wizEditDnsToken.text?.toString()?.trim().orEmpty(),
             cloudflareZoneId = binding.wizEditZoneId.text?.toString()?.trim().orEmpty(),
             acmeEmail = binding.wizEditAcmeEmail.text?.toString()?.trim().orEmpty(),
+            cfTunnelToken = cleanedCfToken,
+            cfTunnelHostname = binding.wizEditCfHostname.text?.toString()?.trim().orEmpty(),
             useStaging = binding.wizSwitchStaging.isChecked,
             autoStartOnLaunch = binding.wizSwitchAutoStart.isChecked,
             setupCompleted = markCompleted ?: current.setupCompleted,
@@ -244,7 +271,7 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnWizardBack.setOnClickListener {
             saveWizardFields()
-            goToStep(currentStep - 1)
+            goToStep(previousWizardStep(currentStep))
         }
 
         binding.btnWizardNext.setOnClickListener {
@@ -253,6 +280,7 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnWizardPairingDismiss.setOnClickListener {
             PairingStore.pending = null
+            autoSendPairingOnceRunning = false
             updatePairingBanners()
         }
         binding.btnWizardPairingSend.setOnClickListener {
@@ -264,13 +292,33 @@ class MainActivity : AppCompatActivity() {
         binding.btnStep1Notif.setOnClickListener { requestNotificationPermissionIfNeeded() }
         binding.btnStep1Battery.setOnClickListener { requestBatteryExemption() }
 
-        // Step 2 (provider cards)
+        // Step 2 (connection mode cards)
+        binding.cardProviderCfQuick.setOnClickListener { selectProvider(DnsProvider.CF_QUICK) }
+        binding.cardProviderCfNamed.setOnClickListener { selectProvider(DnsProvider.CF_NAMED) }
         binding.cardProviderDuckDns.setOnClickListener { selectProvider(DnsProvider.DUCKDNS) }
         binding.cardProviderCloudflare.setOnClickListener { selectProvider(DnsProvider.CLOUDFLARE) }
         binding.cardProviderManual.setOnClickListener { selectProvider(DnsProvider.MANUAL) }
 
-        // Step 3 (DNS settings + guide + external link)
+        // Step 3 (Tunnel / DNS settings + guide + external link)
         binding.btnOpenDnsPortal.setOnClickListener { openDnsProviderPortal() }
+
+        binding.wizEditCfHostname.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                updateStep3CfNamedValidation()
+            }
+        })
+
+        binding.wizEditCfToken.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                updateStep3CfNamedValidation()
+            }
+        })
+
+        binding.btnStep3PasteCfToken.setOnClickListener { pasteCloudflareTunnelToken() }
 
         binding.wizEditDomain.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -291,7 +339,7 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnStep3TestDns.setOnClickListener { testDnsConnectionInStep3() }
 
-        // Step 4 (HTTPS certificate)
+        // Step 4 (HTTPS certificate — Local TLS modes only)
         binding.btnStep4IssueCert.setOnClickListener {
             val cfg = saveWizardFields()
             if (cfg.normalizedDomain().isBlank()) {
@@ -321,10 +369,37 @@ class MainActivity : AppCompatActivity() {
             1 -> goToStep(2)
             2 -> {
                 saveWizardFields()
-                goToStep(3)
+                if (selectedProvider.isQuickTunnel) {
+                    // Quick Tunnel requires zero DNS or cert configuration — jump straight to Start!
+                    goToStep(5)
+                } else {
+                    goToStep(3)
+                }
             }
             3 -> {
                 val cfg = saveWizardFields()
+                if (selectedProvider.isNamedTunnel) {
+                    val parsed = runCatching { CloudflareTunnelTokenParser.parse(cfg.cfTunnelToken) }
+                    if (parsed.isFailure) {
+                        Toast.makeText(
+                            this,
+                            parsed.exceptionOrNull()?.message ?: "Paste a valid Cloudflare Tunnel token first.",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                        return
+                    }
+                    if (cfg.normalizedTunnelHostname().isBlank()) {
+                        Toast.makeText(
+                            this,
+                            "Enter the Public Hostname configured in Cloudflare Zero Trust (e.g. tesla.yourdomain.com).",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                        return
+                    }
+                    // Cloudflare terminates HTTPS at the edge — skip local certificate step!
+                    goToStep(5)
+                    return
+                }
                 if (cfg.normalizedDomain().isBlank()) {
                     Toast.makeText(this, "Enter your domain before continuing.", Toast.LENGTH_LONG).show()
                     return
@@ -369,6 +444,11 @@ class MainActivity : AppCompatActivity() {
             step3DnsTestedOk = false
         }
         updateProviderCardsUi()
+        if (currentStep == 2) {
+            val steps = wizardStepsForProvider()
+            binding.wizardProgress.max = steps.size
+            binding.txtWizardStepCounter.text = "STEP 2 OF ${steps.size}"
+        }
     }
 
     private fun updateProviderCardsUi() {
@@ -381,6 +461,8 @@ class MainActivity : AppCompatActivity() {
             card.strokeWidth = ((if (selected) 2 else 1) * dp).toInt()
         }
 
+        styleCard(binding.cardProviderCfQuick, selectedProvider == DnsProvider.CF_QUICK)
+        styleCard(binding.cardProviderCfNamed, selectedProvider == DnsProvider.CF_NAMED)
         styleCard(binding.cardProviderDuckDns, selectedProvider == DnsProvider.DUCKDNS)
         styleCard(binding.cardProviderCloudflare, selectedProvider == DnsProvider.CLOUDFLARE)
         styleCard(binding.cardProviderManual, selectedProvider == DnsProvider.MANUAL)
@@ -422,7 +504,30 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateStep3ForProvider() {
+        val isCfNamed = selectedProvider == DnsProvider.CF_NAMED
+        binding.step3CfNamedBox.visibility = if (isCfNamed) View.VISIBLE else View.GONE
+        binding.step3LocalDnsBox.visibility = if (isCfNamed || selectedProvider == DnsProvider.CF_QUICK) View.GONE else View.VISIBLE
+
         when (selectedProvider) {
+            DnsProvider.CF_QUICK -> {
+                binding.txtStep3GuideTitle.text = "Cloudflare Quick Tunnel (1-Click)"
+                binding.txtStep3GuideBody.text =
+                    "No configuration is needed for Quick Tunnel. Tap Next to start your free public HTTPS tunnel!"
+                binding.btnOpenDnsPortal.text = "Learn about Cloudflare Tunnels ↗"
+            }
+            DnsProvider.CF_NAMED -> {
+                val localPort = prefs.load().port
+                binding.txtStep3GuideTitle.text = "How to set up Cloudflare Tunnel (Fixed URL · free)"
+                binding.txtStep3GuideBody.text =
+                    "1. Tap below to open Cloudflare Zero Trust (free account + your domain on Cloudflare).\n" +
+                        "2. Go to Networks -> Tunnels -> Create a tunnel -> Cloudflared and copy the install command (or token).\n" +
+                        "3. Under Public Hostname, add your subdomain (e.g. tesla.yourdomain.com) pointing to:\n" +
+                        "   • Service Type: HTTP\n" +
+                        "   • URL: 127.0.0.1:$localPort  (use 127.0.0.1, NOT localhost)\n" +
+                        "4. Come back here, enter that Public Hostname and paste your token below."
+                binding.btnOpenDnsPortal.text = "Open Cloudflare Zero Trust ↗"
+                updateStep3CfNamedValidation()
+            }
             DnsProvider.DUCKDNS -> {
                 binding.txtStep3GuideTitle.text = "How to set up DuckDNS (1 minute · free)"
                 binding.txtStep3GuideBody.text =
@@ -476,6 +581,49 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun updateStep3CfNamedValidation() {
+        val rawHost = binding.wizEditCfHostname.text?.toString()?.trim().orEmpty()
+        val host = CloudflareTunnelTokenParser.normalizeTunnelHostname(rawHost)
+        binding.txtStep3CfUrlPreview.text = if (host.isNotEmpty()) {
+            "Final Worker URL: https://$host"
+        } else {
+            ""
+        }
+
+        val rawToken = binding.wizEditCfToken.text?.toString()?.trim().orEmpty()
+        if (rawToken.isEmpty()) {
+            binding.dotStep3CfToken.setBackgroundResource(R.drawable.bg_dot_gray)
+            binding.txtStep3CfTokenStatus.text = "Paste your Cloudflare Tunnel token (or full install command) above."
+            binding.txtStep3CfTokenStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+            return
+        }
+        val parsed = runCatching { CloudflareTunnelTokenParser.parse(rawToken) }
+        parsed.onSuccess { token ->
+            binding.dotStep3CfToken.setBackgroundResource(R.drawable.bg_dot_green)
+            binding.txtStep3CfTokenStatus.text = "Valid Cloudflare token ✓ (Tunnel: ${token.shortTunnelId()})"
+            binding.txtStep3CfTokenStatus.setTextColor(ContextCompat.getColor(this, R.color.text_success))
+        }.onFailure { err ->
+            binding.dotStep3CfToken.setBackgroundResource(R.drawable.bg_dot_red)
+            binding.txtStep3CfTokenStatus.text = err.message ?: "Invalid Cloudflare Tunnel token."
+            binding.txtStep3CfTokenStatus.setTextColor(ContextCompat.getColor(this, R.color.text_error))
+        }
+    }
+
+    private fun pasteCloudflareTunnelToken() {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val text = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
+        if (text.isEmpty()) {
+            Toast.makeText(this, "Clipboard is empty.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val extracted = CloudflareTunnelTokenParser.tryParse(text)?.rawToken ?: text
+        binding.wizEditCfToken.setText(extracted)
+        updateStep3CfNamedValidation()
+        if (CloudflareTunnelTokenParser.tryParse(extracted) != null) {
+            Toast.makeText(this, "Valid Cloudflare Tunnel token extracted!", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun updateStep3DomainPreview() {
         val raw = binding.wizEditDomain.text?.toString()?.trim().orEmpty()
         val tempCfg = prefs.load().copy(dnsProvider = selectedProvider, domain = raw)
@@ -489,6 +637,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun openDnsProviderPortal() {
         val url = when (selectedProvider) {
+            DnsProvider.CF_QUICK -> "https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/"
+            DnsProvider.CF_NAMED -> "https://one.dash.cloudflare.com/"
             DnsProvider.DUCKDNS -> "https://www.duckdns.org/"
             DnsProvider.CLOUDFLARE -> "https://dash.cloudflare.com/profile/api-tokens"
             DnsProvider.MANUAL -> "https://letsencrypt.org/docs/challenge-types/#dns-01-challenge"
@@ -672,22 +822,45 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderSnapshot(snap: WorkerUiSnapshot) {
         val cfg = prefs.load()
+        val isTunnel = cfg.dnsProvider.isTunnelMode
+        val isQuick = cfg.dnsProvider.isQuickTunnel
         val domain = cfg.normalizedDomain()
-        val urlText = snap.publicUrl.ifBlank { cfg.publicUrl().ifBlank { "Configure a domain" } }
+        val activeUrl = cfg.activePublicUrl(snap.publicUrl)
+        val urlText = when {
+            activeUrl.isNotBlank() -> activeUrl
+            isQuick -> "Tap Start to generate https://*.trycloudflare.com"
+            cfg.dnsProvider.isNamedTunnel -> "Configure Public Hostname in Setup Wizard"
+            else -> "Configure a domain"
+        }
         val cert = snap.certStatus ?: CertInspector.inspect(prefs.fullchainFile, prefs.privkeyFile, domain)
 
-        val certOk = cert.exists && cert.valid && cert.matchesDomain && !cert.isStaging
+        val certOk = isTunnel || (cert.exists && cert.valid && cert.matchesDomain && !cert.isStaging)
         val hotspotOk = snap.detectedIp.isNotBlank()
-        val dnsOk = snap.dnsSynced || (cfg.dnsProvider == DnsProvider.MANUAL && domain.isNotBlank())
+        val networkOk = isTunnel || hotspotOk
+        val dnsOrTunnelOk = if (isTunnel) {
+            snap.tunnelConnected && snap.status == WorkerRunStatus.RUNNING
+        } else {
+            snap.dnsSynced || (cfg.dnsProvider == DnsProvider.MANUAL && domain.isNotBlank())
+        }
         val workerOk = snap.status == WorkerRunStatus.RUNNING
         val healthOk = snap.lastHealthOk && workerOk
-        val allGreen = hotspotOk && dnsOk && certOk && workerOk && healthOk
+        val allGreenStep5 = networkOk && dnsOrTunnelOk && certOk && workerOk && healthOk
+        val allGreenDash = networkOk && dnsOrTunnelOk && certOk && workerOk
 
-        val hotspotText = if (hotspotOk) {
-            val tag = if (snap.isHotspotInterface) "Hotspot" else "Local Wi-Fi"
-            "${snap.detectedIp} (${snap.detectedInterface} · $tag)"
+        val hotspotText = if (isTunnel) {
+            if (hotspotOk) {
+                val tag = if (snap.isHotspotInterface) "Hotspot" else "Wi-Fi"
+                "Phone internet ready ($tag: ${snap.detectedIp})"
+            } else {
+                "Phone internet ready (Hotspot optional)"
+            }
         } else {
-            "Turn on Android Wi-Fi Hotspot"
+            if (hotspotOk) {
+                val tag = if (snap.isHotspotInterface) "Hotspot" else "Local Wi-Fi"
+                "${snap.detectedIp} (${snap.detectedInterface} · $tag)"
+            } else {
+                "Turn on Android Wi-Fi Hotspot"
+            }
         }
 
         val logsText = if (snap.logs.isEmpty()) {
@@ -696,13 +869,14 @@ class MainActivity : AppCompatActivity() {
             snap.logs.joinToString("\n")
         }
 
-        // --- Update Step 4 (Certificate) ---
+        // --- Update Step 4 (Certificate — Local TLS only) ---
         val certIssuing = snap.busyAction?.contains("certificate", ignoreCase = true) == true
         binding.step4CertProgress.visibility = if (certIssuing) View.VISIBLE else View.GONE
         binding.btnStep4IssueCert.isEnabled = !certIssuing
         binding.txtStep4CertStatus.text = if (certIssuing) snap.busyAction else cert.formatSummary(domain)
 
         val certDotRes = when {
+            isTunnel -> R.drawable.bg_dot_green
             certIssuing -> R.drawable.bg_dot_yellow
             certOk -> R.drawable.bg_dot_green
             cert.exists && (!cert.valid || cert.isStaging) -> R.drawable.bg_dot_red
@@ -724,17 +898,44 @@ class MainActivity : AppCompatActivity() {
         binding.scrollStep4Logs.post { binding.scrollStep4Logs.fullScroll(View.FOCUS_DOWN) }
 
         // --- Update Step 5 (All Green Checklist) ---
-        binding.bannerStep5AllGreen.visibility = if (allGreen) View.VISIBLE else View.GONE
+        binding.bannerStep5AllGreen.visibility = if (allGreenStep5) View.VISIBLE else View.GONE
+        binding.txtStep5AllGreenBody.text = if (isTunnel) {
+            "Cloudflare Tunnel is live over public HTTPS! Open the URL below in your Tesla browser or scan the QR code in Tesla Player."
+        } else {
+            "Hotspot, DNS, HTTPS certificate, and /health check are all green. Scan the QR code in Tesla Player or open the magic link in the car browser!"
+        }
+        binding.txtStep5ConnectHint.text = if (isTunnel) {
+            "Open this public HTTPS URL directly in your Tesla browser (works over car LTE or Hotspot — no private IP block!), or scan the QR code inside Tesla Player:"
+        } else {
+            "Open this URL directly in your Tesla browser (Same-Origin avoids local network block). Use the magic link below or scan the QR code inside Tesla Player:"
+        }
+
+        binding.txtCheckTitleHotspot.text = if (isTunnel) "1. Internet (Hotspot optional)" else "1. Wi-Fi Hotspot"
         binding.dotCheckHotspot.setBackgroundResource(
-            if (hotspotOk) R.drawable.bg_dot_green else R.drawable.bg_dot_yellow,
+            if (networkOk) R.drawable.bg_dot_green else R.drawable.bg_dot_yellow,
         )
         binding.txtCheckHotspot.text = hotspotText
 
-        binding.dotCheckDns.setBackgroundResource(
-            if (dnsOk) R.drawable.bg_dot_green else R.drawable.bg_dot_yellow,
-        )
-        binding.txtCheckDns.text = snap.dnsSyncSummary
+        binding.txtCheckTitleDns.text = if (isTunnel) "2. Cloudflare Tunnel" else "2. DNS pointed to local IP"
+        binding.btnStep5SyncDns.visibility = if (isTunnel) View.GONE else View.VISIBLE
+        val dnsOrTunnelDotRes = if (isTunnel) {
+            when {
+                dnsOrTunnelOk -> R.drawable.bg_dot_green
+                snap.status == WorkerRunStatus.STARTING -> R.drawable.bg_dot_yellow
+                snap.status == WorkerRunStatus.ERROR -> R.drawable.bg_dot_red
+                else -> R.drawable.bg_dot_gray
+            }
+        } else {
+            if (dnsOrTunnelOk) R.drawable.bg_dot_green else R.drawable.bg_dot_yellow
+        }
+        binding.dotCheckDns.setBackgroundResource(dnsOrTunnelDotRes)
+        binding.txtCheckDns.text = if (isTunnel) snap.tunnelSummary else snap.dnsSyncSummary
 
+        binding.txtCheckTitleWorker.text = if (isTunnel) {
+            if (isQuick) "3. Worker + Quick Tunnel" else "3. Worker + Fixed Tunnel"
+        } else {
+            "3. HTTPS Worker running"
+        }
         binding.dotCheckWorker.setBackgroundResource(
             when (snap.status) {
                 WorkerRunStatus.RUNNING -> R.drawable.bg_dot_green
@@ -757,32 +958,55 @@ class MainActivity : AppCompatActivity() {
         binding.txtStep5Url.text = urlText
 
         // --- Update Main Dashboard ---
+        val startStoppedLabel = when {
+            isQuick -> "Start Quick Tunnel"
+            cfg.dnsProvider.isNamedTunnel -> "Start Cloudflare Tunnel"
+            else -> "Start HTTPS Worker"
+        }
         val (badgeText, badgeColor, startLabel) = when (snap.status) {
-            WorkerRunStatus.RUNNING -> Triple("ACTIVE (HTTPS)", R.color.status_ok, "Stop Worker")
+            WorkerRunStatus.RUNNING -> Triple(
+                if (isTunnel) "TUNNEL ACTIVE" else "ACTIVE (HTTPS)",
+                R.color.status_ok,
+                if (isTunnel) "Stop Tunnel" else "Stop Worker",
+            )
             WorkerRunStatus.STARTING -> Triple("STARTING...", R.color.status_warn, "Cancel / Stop")
             WorkerRunStatus.ERROR -> Triple("ERROR", R.color.status_error, "Retry Start")
-            WorkerRunStatus.STOPPED -> Triple("STOPPED", R.color.status_muted, "Start HTTPS Worker")
+            WorkerRunStatus.STOPPED -> Triple("STOPPED", R.color.status_muted, startStoppedLabel)
         }
         binding.dashStatusBadge.text = badgeText
         binding.dashStatusBadge.backgroundTintList =
             ColorStateList.valueOf(ContextCompat.getColor(this, badgeColor))
         binding.dashPublicUrl.text = urlText
         binding.dashStatusDetail.text = snap.busyAction ?: snap.statusDetail
-        binding.dashAllGreenBanner.visibility =
-            if (hotspotOk && dnsOk && certOk && workerOk) View.VISIBLE else View.GONE
+        binding.dashAllGreenBanner.visibility = if (allGreenDash) View.VISIBLE else View.GONE
+        binding.dashAllGreenTitle.text = if (isTunnel) {
+            "All green — Cloudflare Tunnel is live!"
+        } else {
+            "All green and running over HTTPS!"
+        }
+        binding.dashAllGreenBody.text = if (isTunnel) {
+            "Open the URL above in your Tesla browser (works on Tesla LTE or Hotspot) or pair via QR code."
+        } else {
+            "Connect your Tesla Wi-Fi to this phone's Hotspot and open Tesla Player."
+        }
 
+        binding.dashLabelRow1.text = if (isTunnel) "Network" else "Hotspot"
         binding.dashDotHotspot.setBackgroundResource(
-            if (hotspotOk) R.drawable.bg_dot_green else R.drawable.bg_dot_yellow,
+            if (networkOk) R.drawable.bg_dot_green else R.drawable.bg_dot_yellow,
         )
         binding.dashTxtHotspot.text = hotspotText
 
-        binding.dashDotDns.setBackgroundResource(
-            if (dnsOk) R.drawable.bg_dot_green else R.drawable.bg_dot_yellow,
-        )
-        binding.dashTxtDns.text = snap.dnsSyncSummary
+        binding.dashLabelRow2.text = if (isTunnel) "Tunnel" else "DNS"
+        binding.dashDotDns.setBackgroundResource(dnsOrTunnelDotRes)
+        binding.dashTxtDns.text = if (isTunnel) snap.tunnelSummary else snap.dnsSyncSummary
 
+        binding.dashLabelRow3.text = if (isTunnel) "TLS" else "Certificate"
         binding.dashDotCert.setBackgroundResource(certDotRes)
-        binding.dashTxtCert.text = cert.formatSummary(domain)
+        binding.dashTxtCert.text = if (isTunnel) {
+            "Cloudflare Edge HTTPS (automatic)"
+        } else {
+            cert.formatSummary(domain)
+        }
 
         binding.dashDotHealth.setBackgroundResource(
             when {
@@ -798,6 +1022,8 @@ class MainActivity : AppCompatActivity() {
 
         binding.dashBtnStartStop.text = startLabel
         val isBusy = snap.busyAction != null && snap.status != WorkerRunStatus.RUNNING
+        binding.dashBtnSyncDns.visibility = if (isTunnel) View.GONE else View.VISIBLE
+        binding.dashBtnRenewCert.visibility = if (isTunnel) View.GONE else View.VISIBLE
         binding.dashBtnSyncDns.isEnabled = !isBusy
         binding.dashBtnRenewCert.isEnabled = !isBusy
 
@@ -806,6 +1032,17 @@ class MainActivity : AppCompatActivity() {
             binding.dashScrollLogs.post { binding.dashScrollLogs.fullScroll(View.FOCUS_DOWN) }
         }
         updatePairingBanners()
+
+        // If the user triggered "Start Tunnel & Send" from a QR code while Quick Tunnel was stopped,
+        // automatically deliver the fresh public URL + token the moment the tunnel becomes RUNNING.
+        if (autoSendPairingOnceRunning && snap.status == WorkerRunStatus.RUNNING && activeUrl.isNotBlank()) {
+            autoSendPairingOnceRunning = false
+            PairingStore.pending?.let { pending ->
+                if (!pending.isExpired()) sendPairing(pending)
+            }
+        } else if (autoSendPairingOnceRunning && snap.status == WorkerRunStatus.ERROR) {
+            autoSendPairingOnceRunning = false
+        }
     }
 
     // =========================================================================
@@ -815,18 +1052,23 @@ class MainActivity : AppCompatActivity() {
     private fun toggleStartStopWorker() {
         val status = WorkerRuntimeState.state.value.status
         if (status == WorkerRunStatus.RUNNING || status == WorkerRunStatus.STARTING) {
+            autoSendPairingOnceRunning = false
             WorkerService.stop(this)
             WorkerRuntimeState.update { it.copy(lastHealthOk = false, lastHealthDetail = "Worker stopped") }
             return
         }
         val cfg = if (isWizardMode) saveWizardFields() else prefs.load()
-        if (cfg.normalizedDomain().isBlank()) {
-            Toast.makeText(this, "Configure a domain first.", Toast.LENGTH_LONG).show()
-            showWizard(startStep = 2)
-            return
-        }
         if (cfg.workerToken.length < 16) {
             Toast.makeText(this, "WORKER_TOKEN must be at least 16 characters long.", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!cfg.isConfiguredForStart()) {
+            val msg = when (cfg.dnsProvider) {
+                DnsProvider.CF_NAMED -> "Paste your Cloudflare Tunnel token first."
+                else -> "Configure a domain first."
+            }
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            showWizard(startStep = if (cfg.dnsProvider.isNamedTunnel) 3 else 2)
             return
         }
         WorkerService.start(this)
@@ -856,8 +1098,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         WorkerRuntimeState.update { current ->
+            val preserveLiveQuickUrl = cfg.dnsProvider.isQuickTunnel &&
+                (current.status == WorkerRunStatus.RUNNING || current.status == WorkerRunStatus.STARTING)
+            val nextUrl = if (preserveLiveQuickUrl) current.publicUrl else cfg.publicUrl()
             current.copy(
-                publicUrl = cfg.publicUrl(),
+                publicUrl = nextUrl,
                 detectedIp = ip,
                 detectedInterface = iface,
                 isHotspotInterface = isHotspot,
@@ -871,27 +1116,32 @@ class MainActivity : AppCompatActivity() {
 
     private fun testHttpsHealth() {
         val cfg = if (isWizardMode) saveWizardFields() else prefs.load()
-        val baseUrl = cfg.publicUrl()
+        val baseUrl = cfg.activePublicUrl(WorkerRuntimeState.state.value.publicUrl)
         if (baseUrl.isBlank()) {
-            Toast.makeText(this, "Configure your domain first.", Toast.LENGTH_SHORT).show()
+            val hint = if (cfg.dnsProvider.isQuickTunnel) {
+                "Start the Quick Tunnel first to get its public URL."
+            } else {
+                "Configure your Public Hostname / domain first."
+            }
+            Toast.makeText(this, hint, Toast.LENGTH_SHORT).show()
             return
         }
-        WorkerRuntimeState.appendLog("Testing $baseUrl/health (verifying DNS + TLS certificate)...")
+        WorkerRuntimeState.appendLog("Testing $baseUrl/health (verifying public HTTPS + worker)...")
         WorkerRuntimeState.update { it.copy(lastHealthOk = false, lastHealthDetail = "Testing $baseUrl/health...") }
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val conn = (URL("$baseUrl/health").openConnection() as HttpURLConnection).apply {
                         requestMethod = "GET"
-                        connectTimeout = 8_000
-                        readTimeout = 8_000
+                        connectTimeout = 10_000
+                        readTimeout = 10_000
                     }
                     try {
                         val code = conn.responseCode
                         val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
                             ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
                         if (code != 200) throw IllegalStateException("HTTP $code: $body")
-                        "HTTPS OK (HTTP 200 · valid TLS)"
+                        "HTTPS OK (HTTP 200 · public TLS)"
                     } finally {
                         conn.disconnect()
                     }
@@ -912,9 +1162,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun copyTeslaMagicLink() {
         val cfg = if (isWizardMode) saveWizardFields() else prefs.load()
-        val link = cfg.magicLink()
+        val link = cfg.magicLink(WorkerRuntimeState.state.value.publicUrl)
         if (link.isBlank()) {
-            Toast.makeText(this, "Configure domain and token first.", Toast.LENGTH_SHORT).show()
+            val msg = if (cfg.dnsProvider.isQuickTunnel) {
+                "Start the Quick Tunnel first to get its public link."
+            } else {
+                "Configure domain and token first."
+            }
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
             return
         }
         copyToClipboard("Tesla Player Worker Link", link)
@@ -923,9 +1178,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun shareTeslaMagicLink() {
         val cfg = if (isWizardMode) saveWizardFields() else prefs.load()
-        val link = cfg.magicLink()
+        val link = cfg.magicLink(WorkerRuntimeState.state.value.publicUrl)
         if (link.isBlank()) {
-            Toast.makeText(this, "Configure domain and token first.", Toast.LENGTH_SHORT).show()
+            val msg = if (cfg.dnsProvider.isQuickTunnel) {
+                "Start the Quick Tunnel first to get its public link."
+            } else {
+                "Configure domain and token first."
+            }
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
             return
         }
         val intent = Intent(Intent.ACTION_SEND).apply {
@@ -944,28 +1204,30 @@ class MainActivity : AppCompatActivity() {
         val pending = PairingStore.pending
         if (pending == null || pending.isExpired()) {
             if (pending != null) PairingStore.pending = null
+            autoSendPairingOnceRunning = false
             binding.bannerWizardPairing.visibility = View.GONE
             binding.bannerDashPairing.visibility = View.GONE
             return
         }
 
         val cfg = prefs.load()
-        val ready = cfg.publicUrl().isNotBlank() && cfg.workerToken.trim().length >= 16
+        val activeUrl = cfg.activePublicUrl(WorkerRuntimeState.state.value.publicUrl)
+        val ready = activeUrl.isNotBlank() && cfg.workerToken.trim().length >= 16
 
         binding.bannerWizardPairing.visibility = View.VISIBLE
         binding.btnWizardPairingSend.visibility = if (ready) View.VISIBLE else View.GONE
-        binding.txtWizardPairingDetail.text = if (ready) {
-            "Address ready (${cfg.publicUrl()}). Tap Send or finish the wizard to send to the player."
-        } else {
-            "Finish the wizard (domain + certificate). When you tap Finish, settings will be sent automatically."
+        binding.txtWizardPairingDetail.text = when {
+            ready -> "Address ready ($activeUrl). Tap Send or finish the wizard to send to the player."
+            cfg.dnsProvider.isQuickTunnel -> "Start Quick Tunnel on the final step — its URL will be sent to Tesla Player."
+            else -> "Finish the wizard. When you tap Finish, settings will be sent automatically."
         }
 
         binding.bannerDashPairing.visibility = View.VISIBLE
         binding.btnDashPairingSend.visibility = if (ready) View.VISIBLE else View.GONE
-        binding.txtDashPairingDetail.text = if (ready) {
-            "Tap Send to Player to push ${cfg.publicUrl()} + encrypted token."
-        } else {
-            "Finish setup in the Wizard to send the Worker settings."
+        binding.txtDashPairingDetail.text = when {
+            ready -> "Tap Send to Player to push $activeUrl + encrypted token."
+            cfg.dnsProvider.isQuickTunnel -> "Tap Start Quick Tunnel first to generate a URL, then send to Tesla Player."
+            else -> "Finish setup in the Wizard to send the Worker settings."
         }
     }
 
@@ -990,15 +1252,36 @@ class MainActivity : AppCompatActivity() {
     private fun promptPairing(req: PairingRequest) {
         if (isFinishing || isDestroyed) return
         val cfg = prefs.load()
-        val url = cfg.publicUrl()
+        val url = cfg.activePublicUrl(WorkerRuntimeState.state.value.publicUrl)
         val token = cfg.workerToken.trim()
 
         if (url.isBlank() || token.length < 16) {
+            if (cfg.dnsProvider.isQuickTunnel && token.length >= 16) {
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("Start Quick Tunnel & pair?")
+                    .setMessage(
+                        "Quick Tunnel generates a fresh public HTTPS address each time it starts.\n\n" +
+                            "Tap \"Start & Send\" to start the tunnel now and automatically send its address + token to Tesla Player.",
+                    )
+                    .setPositiveButton("Start & Send") { _, _ ->
+                        autoSendPairingOnceRunning = true
+                        if (isWizardMode) saveWizardFields(markCompleted = true)
+                        showDashboard()
+                        WorkerService.start(this)
+                    }
+                    .setNegativeButton("Cancel") { _, _ ->
+                        autoSendPairingOnceRunning = false
+                        PairingStore.pending = null
+                        updatePairingBanners()
+                    }
+                    .show()
+                return
+            }
             MaterialAlertDialogBuilder(this)
                 .setTitle("Tesla Player is waiting")
                 .setMessage(
                     "We received the pairing QR code, but the Worker is not configured on this phone yet.\n\n" +
-                        "Complete the setup wizard (domain + certificate). When you tap \"Finish\" on the last step, " +
+                        "Complete the setup wizard. When you tap \"Finish\" on the last step, " +
                         "your settings will be sent automatically.\n\n" +
                         "The QR code stays valid for 30 minutes.",
                 )
@@ -1013,13 +1296,17 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val cert = CertInspector.inspect(prefs.fullchainFile, prefs.privkeyFile, cfg.normalizedDomain())
-        val certOk = cert.exists && cert.valid && cert.matchesDomain && !cert.isStaging
-        val certWarning = if (certOk) {
+        val certWarning = if (cfg.dnsProvider.isTunnelMode) {
             ""
         } else {
-            "\n\n⚠ The HTTPS certificate is not valid yet. Tesla Player will receive the settings, " +
-                "but will only connect once the certificate is valid (wizard step 4)."
+            val cert = CertInspector.inspect(prefs.fullchainFile, prefs.privkeyFile, cfg.normalizedDomain())
+            val certOk = cert.exists && cert.valid && cert.matchesDomain && !cert.isStaging
+            if (certOk) {
+                ""
+            } else {
+                "\n\n⚠ The HTTPS certificate is not valid yet. Tesla Player will receive the settings, " +
+                    "but will only connect once the certificate is valid (wizard step 4)."
+            }
         }
 
         MaterialAlertDialogBuilder(this)
@@ -1037,6 +1324,7 @@ class MainActivity : AppCompatActivity() {
     private fun sendPairing(req: PairingRequest) {
         if (req.isExpired()) {
             PairingStore.pending = null
+            autoSendPairingOnceRunning = false
             updatePairingBanners()
             MaterialAlertDialogBuilder(this)
                 .setTitle("QR Code expired")
@@ -1046,7 +1334,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val cfg = prefs.load()
-        val url = cfg.publicUrl()
+        val url = cfg.activePublicUrl(WorkerRuntimeState.state.value.publicUrl)
         val token = cfg.workerToken.trim()
         if (url.isBlank() || token.length < 16) {
             promptPairing(req)
@@ -1061,6 +1349,7 @@ class MainActivity : AppCompatActivity() {
             result.onSuccess {
                 PairingStore.markConsumed(req.topic)
                 PairingStore.pending = null
+                autoSendPairingOnceRunning = false
                 updatePairingBanners()
                 WorkerRuntimeState.appendLog("Settings sent to Tesla Player via QR code (encrypted).")
                 showPairingSuccessDialog()
@@ -1082,12 +1371,17 @@ class MainActivity : AppCompatActivity() {
 
     private fun showPairingSuccessDialog() {
         if (isFinishing || isDestroyed) return
+        val cfg = prefs.load()
         val snap = WorkerRuntimeState.state.value
         val workerRunning = snap.status == WorkerRunStatus.RUNNING || snap.status == WorkerRunStatus.STARTING
         val hotspotOn = snap.detectedIp.isNotBlank()
         val next = buildList {
-            if (!hotspotOn) add("• Turn on Mobile Hotspot and connect your Tesla Wi-Fi to it.")
-            if (!workerRunning) add("• Start the Worker in this app.")
+            if (cfg.dnsProvider.isLocalTlsMode && !hotspotOn) {
+                add("• Turn on Mobile Hotspot and connect your Tesla Wi-Fi to it.")
+            }
+            if (!workerRunning) {
+                add(if (cfg.dnsProvider.isTunnelMode) "• Start the Cloudflare Tunnel in this app." else "• Start the Worker in this app.")
+            }
         }
         val message = buildString {
             append("Tesla Player received your Worker address and token and is now configured.")
@@ -1105,7 +1399,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             builder.setPositiveButton("OK", null)
         }
-        if (!hotspotOn) {
+        if (cfg.dnsProvider.isLocalTlsMode && !hotspotOn) {
             builder.setNeutralButton("Open Hotspot") { _, _ -> openHotspotSettings() }
         }
         builder.show()

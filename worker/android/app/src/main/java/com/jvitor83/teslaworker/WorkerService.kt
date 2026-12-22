@@ -42,6 +42,7 @@ class WorkerService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val opMutex = Mutex()
     private lateinit var prefs: WorkerPrefs
+    private lateinit var tunnelManager: CloudflareTunnelManager
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -50,6 +51,8 @@ class WorkerService : Service() {
     private var apReceiver: BroadcastReceiver? = null
     private var lastSyncedIpInSession: String? = null
     private var lastSyncedDomainInSession: String? = null
+    @Volatile
+    private var activeTunnelMode: Boolean = false
 
     private val logBridge = object : WorkerLogCallback {
         override fun onLog(message: String) {
@@ -60,6 +63,7 @@ class WorkerService : Service() {
     override fun onCreate() {
         super.onCreate()
         prefs = WorkerPrefs(this)
+        tunnelManager = CloudflareTunnelManager(applicationContext)
         ensureNotificationChannel()
     }
 
@@ -97,7 +101,7 @@ class WorkerService : Service() {
                 return START_NOT_STICKY
             }
             else -> {
-                promoteToForeground("Starting Tesla Worker HTTPS...")
+                promoteToForeground("Starting Tesla Worker...")
                 scope.launch {
                     startWorkerInternal()
                 }
@@ -109,17 +113,33 @@ class WorkerService : Service() {
     override fun onDestroy() {
         unregisterNetworkWatchers()
         monitorJob?.cancel()
+        runCatching { tunnelManager.stop() }
         runCatching {
             if (Python.isStarted()) {
                 Python.getInstance().getModule("android_worker").callAttr("stop_worker")
             }
         }
+        activeTunnelMode = false
         releaseLocks()
+        val cfg = runCatching { prefs.load() }.getOrNull()
         WorkerRuntimeState.update {
+            val resetUrl = if (cfg?.dnsProvider?.isQuickTunnel == true) "" else it.publicUrl
             if (it.status != WorkerRunStatus.ERROR) {
-                it.copy(status = WorkerRunStatus.STOPPED, statusDetail = "Stopped", busyAction = null)
+                it.copy(
+                    status = WorkerRunStatus.STOPPED,
+                    statusDetail = "Stopped",
+                    publicUrl = resetUrl,
+                    tunnelConnected = false,
+                    tunnelSummary = "Not connected",
+                    busyAction = null,
+                )
             } else {
-                it.copy(busyAction = null)
+                it.copy(
+                    publicUrl = resetUrl,
+                    tunnelConnected = false,
+                    tunnelSummary = "Not connected",
+                    busyAction = null,
+                )
             }
         }
         requestTileRefresh()
@@ -142,15 +162,145 @@ class WorkerService : Service() {
 
     private suspend fun startWorkerInternal() = opMutex.withLock {
         val config = prefs.load()
+        if (config.workerToken.trim().length < 16) {
+            failStart("WORKER_TOKEN must be at least 16 characters long.")
+            return
+        }
+        if (config.dnsProvider.isTunnelMode) {
+            startTunnelWorkerInternal(config)
+        } else {
+            startLocalTlsWorkerInternal(config)
+        }
+    }
+
+    private suspend fun startTunnelWorkerInternal(config: WorkerConfig) {
+        val isQuick = config.dnsProvider.isQuickTunnel
+        val parsedNamedToken = if (!isQuick) {
+            runCatching { CloudflareTunnelTokenParser.parse(config.cfTunnelToken) }.getOrElse { err ->
+                failStart(err.message ?: "Configure a valid Cloudflare Tunnel token first.")
+                return
+            }
+        } else {
+            null
+        }
+
+        val initialPublicUrl = if (isQuick) "" else config.publicUrl()
+        WorkerRuntimeState.update {
+            it.copy(
+                status = WorkerRunStatus.STARTING,
+                statusDetail = if (isQuick) "Creating Cloudflare Quick Tunnel..." else "Connecting Cloudflare Tunnel...",
+                publicUrl = initialPublicUrl,
+                tunnelConnected = false,
+                tunnelSummary = "Connecting...",
+                lastHealthOk = false,
+                lastHealthDetail = "Not tested yet",
+                busyAction = if (isQuick) "Creating Quick Tunnel..." else "Connecting Tunnel...",
+            )
+        }
+        requestTileRefresh()
+
+        try {
+            tunnelManager.stop()
+            refreshDetectedIp(config)
+            acquireLocks()
+
+            val quickLease = if (isQuick) {
+                updateForegroundNotification("Requesting Cloudflare Quick Tunnel...")
+                tunnelManager.leaseQuickTunnel { WorkerRuntimeState.appendLog(it) }
+            } else {
+                null
+            }
+
+            val activePublicUrl = quickLease?.publicUrl ?: initialPublicUrl
+            if (activePublicUrl.isNotBlank()) {
+                WorkerRuntimeState.update { it.copy(publicUrl = activePublicUrl) }
+            }
+
+            // Start local Python backend bound strictly to 127.0.0.1 (Cloudflare terminates HTTPS).
+            updateForegroundNotification("Starting local Worker backend...")
+            WorkerRuntimeState.update { it.copy(busyAction = "Starting Python backend...") }
+            val pyMod = ensurePython()
+            pyMod.callAttr(
+                "start_worker",
+                "127.0.0.1",
+                config.port,
+                config.workerToken.trim(),
+                activePublicUrl,
+                "",
+                "",
+                21600,
+                config.accessLog,
+                logBridge,
+                config.resolvedFrontendUrl(),
+            )
+
+            // Launch bundled libcloudflared.so with Java-resolved edge IPs (zero Go DNS).
+            updateForegroundNotification("Connecting to Cloudflare Edge...")
+            WorkerRuntimeState.update {
+                it.copy(
+                    busyAction = "Connecting to Cloudflare Edge...",
+                    tunnelSummary = "Connecting to Cloudflare Edge...",
+                )
+            }
+            val connInfo = if (quickLease != null) {
+                tunnelManager.startQuickTunnel(quickLease, config.port) {
+                    WorkerRuntimeState.appendLog(it)
+                }
+            } else {
+                tunnelManager.startNamedTunnel(parsedNamedToken!!, activePublicUrl) {
+                    WorkerRuntimeState.appendLog(it)
+                }
+            }
+
+            if (isQuick) {
+                // Brief grace period so *.trycloudflare.com DNS finishes publishing before first open.
+                WorkerRuntimeState.appendLog(
+                    "Waiting ${CloudflareTunnelManager.QUICK_DNS_GRACE_MS / 1000}s for Cloudflare DNS propagation..."
+                )
+                WorkerRuntimeState.update {
+                    it.copy(
+                        busyAction = "Publishing public URL...",
+                        tunnelSummary = "Connected (${connInfo.edgeLocation}) · publishing DNS...",
+                    )
+                }
+                delay(CloudflareTunnelManager.QUICK_DNS_GRACE_MS)
+            }
+
+            activeTunnelMode = true
+            val finalUrl = connInfo.publicUrl.ifBlank { activePublicUrl }
+            val labelUrl = finalUrl.ifBlank { "Configured Cloudflare hostname" }
+            val summary = "Connected (${connInfo.edgeLocation} · HTTP/2)"
+            WorkerRuntimeState.update {
+                it.copy(
+                    status = WorkerRunStatus.RUNNING,
+                    statusDetail = "Cloudflare Tunnel active ($summary)",
+                    publicUrl = finalUrl,
+                    tunnelConnected = true,
+                    tunnelSummary = summary,
+                    busyAction = null,
+                )
+            }
+            updateForegroundNotification("Tunnel active: $labelUrl")
+            startWatchers()
+            requestTileRefresh()
+        } catch (err: Exception) {
+            runCatching { tunnelManager.stop() }
+            runCatching {
+                if (Python.isStarted()) {
+                    Python.getInstance().getModule("android_worker").callAttr("stop_worker")
+                }
+            }
+            activeTunnelMode = false
+            failStart(err.message ?: err.javaClass.simpleName)
+        }
+    }
+
+    private suspend fun startLocalTlsWorkerInternal(config: WorkerConfig) {
         val domain = config.normalizedDomain()
         val publicUrl = config.publicUrl()
 
         if (domain.isBlank()) {
             failStart("Configure a domain (DuckDNS, Cloudflare, or Manual) before starting.")
-            return
-        }
-        if (config.workerToken.trim().length < 16) {
-            failStart("WORKER_TOKEN must be at least 16 characters long.")
             return
         }
 
@@ -159,12 +309,17 @@ class WorkerService : Service() {
                 status = WorkerRunStatus.STARTING,
                 statusDetail = "Preparing DNS, certificate, and Python...",
                 publicUrl = publicUrl,
+                tunnelConnected = false,
+                tunnelSummary = "Not used (Local HTTPS mode)",
                 busyAction = "Starting...",
             )
         }
         requestTileRefresh()
 
         try {
+            tunnelManager.stop()
+            activeTunnelMode = false
+
             // 1. Inspect / issue valid TLS certificate
             var certStatus = CertInspector.inspect(prefs.fullchainFile, prefs.privkeyFile, domain)
             WorkerRuntimeState.update { it.copy(certStatus = certStatus) }
@@ -223,6 +378,7 @@ class WorkerService : Service() {
                     status = WorkerRunStatus.RUNNING,
                     statusDetail = "HTTPS active at $publicUrl",
                     publicUrl = publicUrl,
+                    tunnelConnected = false,
                     busyAction = null,
                 )
             }
@@ -237,11 +393,17 @@ class WorkerService : Service() {
 
     private fun failStart(reason: String) {
         WorkerRuntimeState.appendLog("START ERROR: $reason")
+        runCatching { tunnelManager.stop() }
+        activeTunnelMode = false
         releaseLocks()
+        val cfg = runCatching { prefs.load() }.getOrNull()
         WorkerRuntimeState.update {
             it.copy(
                 status = WorkerRunStatus.ERROR,
                 statusDetail = reason,
+                publicUrl = if (cfg?.dnsProvider?.isQuickTunnel == true) "" else it.publicUrl,
+                tunnelConnected = false,
+                tunnelSummary = "Failed: $reason",
                 busyAction = null,
             )
         }
@@ -254,15 +416,27 @@ class WorkerService : Service() {
         unregisterNetworkWatchers()
         monitorJob?.cancel()
         monitorJob = null
+        runCatching { tunnelManager.stop() }
         runCatching {
             if (Python.isStarted()) {
                 Python.getInstance().getModule("android_worker").callAttr("stop_worker")
             }
         }
+        activeTunnelMode = false
         releaseLocks()
         lastSyncedIpInSession = null
+        val cfg = runCatching { prefs.load() }.getOrNull()
         WorkerRuntimeState.update {
-            it.copy(status = WorkerRunStatus.STOPPED, statusDetail = "Stopped", busyAction = null)
+            it.copy(
+                status = WorkerRunStatus.STOPPED,
+                statusDetail = "Stopped",
+                publicUrl = if (cfg?.dnsProvider?.isQuickTunnel == true) "" else cfg?.publicUrl().orEmpty(),
+                tunnelConnected = false,
+                tunnelSummary = "Not connected",
+                lastHealthOk = false,
+                lastHealthDetail = "Worker stopped",
+                busyAction = null,
+            )
         }
         requestTileRefresh()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -270,6 +444,11 @@ class WorkerService : Service() {
 
     private suspend fun syncDnsNow(force: Boolean) = opMutex.withLock {
         val config = prefs.load()
+        if (config.dnsProvider.isTunnelMode) {
+            refreshDetectedIp(config)
+            WorkerRuntimeState.appendLog("Cloudflare Tunnel handles public DNS automatically — no manual sync needed.")
+            return
+        }
         val domain = config.normalizedDomain()
         if (domain.isBlank()) {
             WorkerRuntimeState.appendLog("Configure a domain before syncing DNS.")
@@ -293,6 +472,10 @@ class WorkerService : Service() {
 
     private suspend fun issueOrRenewCertNow(force: Boolean) = opMutex.withLock {
         val config = prefs.load()
+        if (config.dnsProvider.isTunnelMode) {
+            WorkerRuntimeState.appendLog("Cloudflare Tunnel terminates HTTPS automatically — no local certificate needed.")
+            return
+        }
         val domain = config.normalizedDomain()
         if (domain.isBlank()) {
             WorkerRuntimeState.appendLog("Configure a domain before issuing a certificate.")
@@ -437,7 +620,7 @@ class WorkerService : Service() {
             }
         }
 
-        // 3. Lightweight periodic check (15s for Hotspot IP + 12h cert renewal check)
+        // 3. Lightweight periodic check (15s liveness + Hotspot IP + 12h cert renewal in Local TLS mode)
         monitorJob?.cancel()
         monitorJob = scope.launch {
             var lastCertCheckAt = System.currentTimeMillis()
@@ -448,12 +631,25 @@ class WorkerService : Service() {
                     stopSelf()
                     break
                 }
+                if (activeTunnelMode && !tunnelManager.isRunning()) {
+                    WorkerRuntimeState.appendLog("Cloudflare Tunnel process exited unexpectedly.")
+                    WorkerRuntimeState.update {
+                        it.copy(
+                            status = WorkerRunStatus.ERROR,
+                            statusDetail = "Cloudflare Tunnel stopped unexpectedly",
+                            tunnelConnected = false,
+                            tunnelSummary = "Disconnected",
+                        )
+                    }
+                    stopSelf()
+                    break
+                }
                 checkHotspotAndSync()
                 val now = System.currentTimeMillis()
-                if (now - lastCertCheckAt > 12L * 60 * 60 * 1000) {
+                if (!activeTunnelMode && now - lastCertCheckAt > 12L * 60 * 60 * 1000) {
                     lastCertCheckAt = now
                     val cfg = prefs.load()
-                    if (cfg.autoRenewCert && cfg.dnsProvider != DnsProvider.MANUAL) {
+                    if (cfg.autoRenewCert && cfg.dnsProvider.isLocalTlsMode && cfg.dnsProvider != DnsProvider.MANUAL) {
                         issueOrRenewCertNow(force = false)
                     }
                 }
@@ -463,8 +659,9 @@ class WorkerService : Service() {
 
     private suspend fun checkHotspotAndSync() {
         val cfg = prefs.load()
-        val domain = cfg.normalizedDomain()
         val ip = refreshDetectedIp(cfg)
+        if (cfg.dnsProvider.isTunnelMode) return
+        val domain = cfg.normalizedDomain()
         if (cfg.autoSyncDns && cfg.dnsProvider != DnsProvider.MANUAL && ip.isNotBlank() && domain.isNotBlank()) {
             if (ip != lastSyncedIpInSession || domain != lastSyncedDomainInSession) {
                 opMutex.withLock {
@@ -522,7 +719,7 @@ class WorkerService : Service() {
             "Tesla Player Worker",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Keeps the Tesla Player HTTPS gateway running while your Hotspot shares internet."
+            description = "Keeps the Tesla Player gateway and Cloudflare Tunnel running in the background."
             setShowBadge(false)
         }
         nm.createNotificationChannel(ch)
@@ -543,13 +740,7 @@ class WorkerService : Service() {
             Intent(this, WorkerService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val syncIntent = PendingIntent.getService(
-            this,
-            2,
-            Intent(this, WorkerService::class.java).setAction(ACTION_SYNC_DNS),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_worker_tile)
             .setContentTitle("Tesla Player Worker")
             .setContentText(text)
@@ -557,7 +748,17 @@ class WorkerService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openIntent)
-            .addAction(0, "Sync DNS", syncIntent)
+        val isTunnel = activeTunnelMode || runCatching { prefs.load().dnsProvider.isTunnelMode }.getOrDefault(false)
+        if (!isTunnel) {
+            val syncIntent = PendingIntent.getService(
+                this,
+                2,
+                Intent(this, WorkerService::class.java).setAction(ACTION_SYNC_DNS),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.addAction(0, "Sync DNS", syncIntent)
+        }
+        return builder
             .addAction(0, "Stop", stopIntent)
             .build()
     }

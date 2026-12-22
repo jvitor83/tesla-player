@@ -19,6 +19,8 @@ data class WorkerUiSnapshot(
     val status: WorkerRunStatus = WorkerRunStatus.STOPPED,
     val statusDetail: String = "Stopped",
     val publicUrl: String = "",
+    val tunnelConnected: Boolean = false,
+    val tunnelSummary: String = "Not connected",
     val detectedIp: String = "",
     val detectedInterface: String = "",
     val isHotspotInterface: Boolean = false,

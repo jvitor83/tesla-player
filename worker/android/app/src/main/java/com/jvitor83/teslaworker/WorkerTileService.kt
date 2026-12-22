@@ -22,8 +22,8 @@ class WorkerTileService : TileService() {
             WorkerService.stop(applicationContext)
         } else {
             val cfg = WorkerPrefs(applicationContext).load()
-            if (cfg.normalizedDomain().isBlank()) {
-                WorkerRuntimeState.appendLog("Open the Tesla Worker app to configure your domain first.")
+            if (!cfg.isConfiguredForStart()) {
+                WorkerRuntimeState.appendLog("Open the Tesla Worker app to finish setup first.")
                 syncTileUi()
                 return
             }
@@ -40,7 +40,11 @@ class WorkerTileService : TileService() {
             WorkerRunStatus.RUNNING -> {
                 tile.state = Tile.STATE_ACTIVE
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = snap.detectedIp.ifBlank { "HTTPS active" }
+                    tile.subtitle = when {
+                        snap.tunnelConnected -> "Tunnel active"
+                        snap.detectedIp.isNotBlank() -> snap.detectedIp
+                        else -> "HTTPS active"
+                    }
                 }
             }
             WorkerRunStatus.STARTING -> {

@@ -2,28 +2,37 @@ package com.jvitor83.teslaworker
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.net.Uri
 import java.io.File
+import java.net.URLEncoder
 import java.security.SecureRandom
 import java.util.Base64
 
 enum class DnsProvider(val id: String, val label: String) {
-    DUCKDNS("duckdns", "DuckDNS (Free)"),
-    CLOUDFLARE("cloudflare", "Cloudflare DNS"),
+    CF_QUICK("cf_quick", "Cloudflare Quick Tunnel (1-Click)"),
+    CF_NAMED("cf_named", "Cloudflare Tunnel (Fixed URL)"),
+    DUCKDNS("duckdns", "DuckDNS (Local HTTPS)"),
+    CLOUDFLARE("cloudflare", "Cloudflare DNS (Local HTTPS)"),
     MANUAL("manual", "Manual (Import PEM)");
+
+    val isTunnelMode: Boolean get() = this == CF_QUICK || this == CF_NAMED
+    val isQuickTunnel: Boolean get() = this == CF_QUICK
+    val isNamedTunnel: Boolean get() = this == CF_NAMED
+    val isLocalTlsMode: Boolean get() = !isTunnelMode
 
     companion object {
         fun fromId(id: String?): DnsProvider =
-            entries.firstOrNull { it.id == id } ?: DUCKDNS
+            entries.firstOrNull { it.id == id } ?: CF_QUICK
     }
 }
 
 data class WorkerConfig(
-    val dnsProvider: DnsProvider = DnsProvider.DUCKDNS,
+    val dnsProvider: DnsProvider = DnsProvider.CF_QUICK,
     val domain: String = "",
     val dnsApiToken: String = "",
     val cloudflareZoneId: String = "",
     val acmeEmail: String = "",
+    val cfTunnelToken: String = "",
+    val cfTunnelHostname: String = "",
     val port: Int = 8787,
     val workerToken: String = "",
     val autoSyncDns: Boolean = true,
@@ -35,7 +44,7 @@ data class WorkerConfig(
     val frontendUrl: String = DEFAULT_FRONTEND_URL,
     val setupCompleted: Boolean = false,
 ) {
-    /** Normalizes domain (for DuckDNS appends .duckdns.org automatically when missing). */
+    /** Normalizes domain for Local HTTPS modes (for DuckDNS appends .duckdns.org automatically when missing). */
     fun normalizedDomain(): String {
         val raw = domain.trim().lowercase()
             .removePrefix("https://")
@@ -51,10 +60,41 @@ data class WorkerConfig(
         }
     }
 
-    fun publicUrl(): String {
-        val host = normalizedDomain()
-        if (host.isEmpty()) return ""
-        return if (port == 443) "https://$host" else "https://$host:$port"
+    /** Normalizes the configured Cloudflare Zero Trust Public Hostname for Named Tunnel mode. */
+    fun normalizedTunnelHostname(): String =
+        CloudflareTunnelTokenParser.normalizeTunnelHostname(cfTunnelHostname)
+
+    /** Static configured HTTPS URL (blank for Quick Tunnel because its URL is assigned at runtime). */
+    fun publicUrl(): String = when (dnsProvider) {
+        DnsProvider.CF_QUICK -> ""
+        DnsProvider.CF_NAMED -> {
+            val host = normalizedTunnelHostname()
+            if (host.isEmpty()) "" else "https://$host"
+        }
+        DnsProvider.DUCKDNS, DnsProvider.CLOUDFLARE, DnsProvider.MANUAL -> {
+            val host = normalizedDomain()
+            if (host.isEmpty()) "" else if (port == 443) "https://$host" else "https://$host:$port"
+        }
+    }
+
+    /** Resolves the live public HTTPS URL, taking Quick Tunnel's dynamic runtime URL into account. */
+    fun activePublicUrl(runtimeUrl: String = ""): String {
+        val cleanRuntime = runtimeUrl.trim().trimEnd('/')
+        return if (dnsProvider.isQuickTunnel) {
+            if (cleanRuntime.startsWith("https://")) cleanRuntime else ""
+        } else {
+            publicUrl().ifBlank { if (cleanRuntime.startsWith("https://")) cleanRuntime else "" }
+        }
+    }
+
+    fun isConfiguredForStart(): Boolean {
+        if (workerToken.trim().length < 16) return false
+        return when (dnsProvider) {
+            DnsProvider.CF_QUICK -> true
+            DnsProvider.CF_NAMED -> CloudflareTunnelTokenParser.tryParse(cfTunnelToken) != null
+            DnsProvider.DUCKDNS, DnsProvider.CLOUDFLARE, DnsProvider.MANUAL ->
+                normalizedDomain().isNotBlank()
+        }
     }
 
     fun resolvedFrontendUrl(): String {
@@ -64,13 +104,15 @@ data class WorkerConfig(
 
     /**
      * Same-origin Tesla setup link: opens the reverse-proxied web app directly on the Worker's
-     * own HTTPS origin (private -> private), avoiding Chromium's silent Local Network Access block.
+     * own HTTPS origin, saving the worker URL + token and scrubbing the hash from the address bar.
      */
-    fun magicLink(): String {
-        val url = publicUrl()
+    fun magicLink(runtimeUrl: String = ""): String {
+        val url = activePublicUrl(runtimeUrl)
         val tok = workerToken.trim()
         if (url.isEmpty() || tok.isEmpty()) return ""
-        return "$url/#worker=${Uri.encode(url)}&token=${Uri.encode(tok)}"
+        val encUrl = URLEncoder.encode(url, "UTF-8")
+        val encTok = URLEncoder.encode(tok, "UTF-8")
+        return "$url/#worker=$encUrl&token=$encTok"
     }
 
     companion object {
@@ -98,11 +140,13 @@ class WorkerPrefs(context: Context) {
             prefs.edit().putString(KEY_WORKER_TOKEN, token).apply()
         }
         return WorkerConfig(
-            dnsProvider = DnsProvider.fromId(prefs.getString(KEY_DNS_PROVIDER, DnsProvider.DUCKDNS.id)),
+            dnsProvider = DnsProvider.fromId(prefs.getString(KEY_DNS_PROVIDER, DnsProvider.CF_QUICK.id)),
             domain = prefs.getString(KEY_DOMAIN, "")?.trim().orEmpty(),
             dnsApiToken = prefs.getString(KEY_DNS_API_TOKEN, "")?.trim().orEmpty(),
             cloudflareZoneId = prefs.getString(KEY_CF_ZONE_ID, "")?.trim().orEmpty(),
             acmeEmail = prefs.getString(KEY_ACME_EMAIL, "")?.trim().orEmpty(),
+            cfTunnelToken = prefs.getString(KEY_CF_TUNNEL_TOKEN, "")?.trim().orEmpty(),
+            cfTunnelHostname = prefs.getString(KEY_CF_TUNNEL_HOSTNAME, "")?.trim().orEmpty(),
             port = prefs.getInt(KEY_PORT, 8787).coerceIn(1024, 65535),
             workerToken = token,
             autoSyncDns = prefs.getBoolean(KEY_AUTO_SYNC_DNS, true),
@@ -126,6 +170,8 @@ class WorkerPrefs(context: Context) {
             .putString(KEY_DNS_API_TOKEN, config.dnsApiToken.trim())
             .putString(KEY_CF_ZONE_ID, config.cloudflareZoneId.trim())
             .putString(KEY_ACME_EMAIL, config.acmeEmail.trim())
+            .putString(KEY_CF_TUNNEL_TOKEN, config.cfTunnelToken.trim())
+            .putString(KEY_CF_TUNNEL_HOSTNAME, config.cfTunnelHostname.trim())
             .putInt(KEY_PORT, config.port.coerceIn(1024, 65535))
             .putString(KEY_WORKER_TOKEN, config.workerToken.trim())
             .putBoolean(KEY_AUTO_SYNC_DNS, config.autoSyncDns)
@@ -162,6 +208,8 @@ class WorkerPrefs(context: Context) {
         private const val KEY_DNS_API_TOKEN = "dns_api_token"
         private const val KEY_CF_ZONE_ID = "cf_zone_id"
         private const val KEY_ACME_EMAIL = "acme_email"
+        private const val KEY_CF_TUNNEL_TOKEN = "cf_tunnel_token"
+        private const val KEY_CF_TUNNEL_HOSTNAME = "cf_tunnel_hostname"
         private const val KEY_PORT = "port"
         private const val KEY_WORKER_TOKEN = "worker_token"
         private const val KEY_AUTO_SYNC_DNS = "auto_sync_dns"

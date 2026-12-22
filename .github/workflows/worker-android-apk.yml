@@ -84,7 +84,7 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: ./gradlew assembleRelease --no-daemon
 
-      - name: Verify worker/server.py is bundled inside APK
+      - name: Verify worker/server.py and libcloudflared.so are bundled inside APK
         run: |
           APK="worker/android/app/build/outputs/apk/debug/app-debug.apk"
           test -f "$APK"
@@ -92,6 +92,8 @@ jobs:
           # Chaquopy empacota os fontes Python dentro de assets/chaquopy/app.imy (ZIP)
           unzip -p "$APK" assets/chaquopy/app.imy > "$RUNNER_TEMP/app.imy"
           unzip -l "$RUNNER_TEMP/app.imy" | grep -E "server\.pyc?" && unzip -l "$RUNNER_TEMP/app.imy" | grep -E "android_worker\.pyc?"
+          # Verify official cloudflared binary is packaged as libcloudflared.so for arm64-v8a
+          unzip -l "$APK" | grep "lib/arm64-v8a/libcloudflared.so"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

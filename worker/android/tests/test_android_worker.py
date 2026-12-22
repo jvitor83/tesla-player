@@ -320,7 +320,55 @@ def main():
         android_worker.stop_worker()
         assert not android_worker.is_running()
 
-    print("android_worker.py + server.py HTTPS/Reverse-Proxy/PNA/hot-reload/restart: ALL TESTS PASSED!")
+        # 12. Plain HTTP loopback mode (Cloudflare Tunnel backend, no local cert)
+        try:
+            android_worker.start_worker(
+                host="0.0.0.0",
+                port=port,
+                token=token2,
+                public_url="https://quick-test.trycloudflare.com",
+                cert_file="",
+                key_file="",
+            )
+            raise AssertionError("Plain HTTP tunnel mode must reject non-loopback host 0.0.0.0")
+        except ValueError:
+            pass
+
+        mock_srv2, mock_frontend_url2, _, expected_html2, _ = start_mock_frontend()
+        try:
+            android_worker.start_worker(
+                host="127.0.0.1",
+                port=port,
+                token=token2,
+                public_url="",
+                cert_file="",
+                key_file="",
+                access_log=True,
+                log_callback=logs,
+                frontend_url=mock_frontend_url2,
+            )
+            time.sleep(0.2)
+            assert android_worker.is_running()
+            assert android_worker.reload_certificate(cert1, key1) is False
+
+            http_base = f"http://127.0.0.1:{port}"
+            with urlopen(f"{http_base}/health", timeout=5) as res:
+                assert res.status == 200
+                assert json.loads(res.read().decode("utf-8"))["status"] == "ok"
+
+            with urlopen(f"{http_base}/", timeout=5) as res:
+                assert res.status == 200
+                assert res.read() == expected_html2
+                assert res.headers.get("X-Tesla-Worker-Proxy") == "frontend"
+
+            assert android_worker.set_public_url("https://demo.trycloudflare.com") == "https://demo.trycloudflare.com"
+            android_worker.stop_worker()
+            assert not android_worker.is_running()
+        finally:
+            mock_srv2.shutdown()
+            mock_srv2.server_close()
+
+    print("android_worker.py + server.py HTTPS/Tunnel/Reverse-Proxy/PNA/hot-reload/restart: ALL TESTS PASSED!")
 
 
 if __name__ == "__main__":

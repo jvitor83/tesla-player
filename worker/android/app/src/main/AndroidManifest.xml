@@ -11,9 +11,11 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <!-- allowBackup=false evita enviar tokens e chave privada TLS para backups na nuvem -->
+    <!-- extractNativeLibs=true ensures Android 10+ extracts libcloudflared.so to nativeLibraryDir (exec) -->
     <application
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
+        android:extractNativeLibs="true"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@drawable/ic_launcher_foreground"
         android:label="@string/app_name"

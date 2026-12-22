@@ -1,3 +1,7 @@
+import java.io.File
+import java.net.URI
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -5,6 +9,9 @@ plugins {
 }
 
 val generatedWorkerPythonDir = layout.buildDirectory.dir("generated/worker-python")
+val generatedCloudflaredJniDir = layout.buildDirectory.dir("generated/cloudflared-jni")
+val cloudflaredVersion = "2026.12.2"
+val includeX8664 = project.findProperty("includeX86_64")?.toString()?.toBoolean() == true
 
 // Reutiliza diretamente o mesmo worker/server.py do Asuswrt-Merlin e do Docker,
 // sem manter copia duplicada no repositorio.
@@ -19,6 +26,83 @@ val syncWorkerServerPy by tasks.registering(Copy::class) {
     }
 }
 
+// Downloads official cloudflared Linux static binary at build time (verified by SHA-256)
+// and packages it as jniLibs/<abi>/libcloudflared.so so Android 10+ extracts it to
+// nativeLibraryDir with execute permissions (no root required, no 38MB binary in git).
+val downloadCloudflaredBinaries by tasks.registering {
+    val cacheRoot = rootProject.file(".gradle/cloudflared-cache/$cloudflaredVersion")
+    val outDir = generatedCloudflaredJniDir.get().asFile
+
+    val targets = buildList {
+        add(
+            Triple(
+                "arm64-v8a",
+                "cloudflared-linux-arm64",
+                "4dcab96c353485a9b7f3919c2762f2875560553469460c821a696b6f16e2d947",
+            ),
+        )
+        if (includeX8664) {
+            add(
+                Triple(
+                    "x86_64",
+                    "cloudflared-linux-amd64",
+                    "758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2",
+                ),
+            )
+        }
+    }
+
+    inputs.property("cloudflaredVersion", cloudflaredVersion)
+    inputs.property("includeX8664", includeX8664)
+    outputs.dir(outDir)
+
+    doLast {
+        fun sha256Hex(file: File): String {
+            val md = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                }
+            }
+            return md.digest().joinToString("") { "%02x".format(it) }
+        }
+
+        cacheRoot.mkdirs()
+        for ((abi, assetName, expectedSha) in targets) {
+            val cached = File(cacheRoot, assetName)
+            val validCached = cached.isFile && sha256Hex(cached).equals(expectedSha, ignoreCase = true)
+            if (!validCached) {
+                val url = "https://github.com/cloudflare/cloudflared/releases/download/$cloudflaredVersion/$assetName"
+                logger.lifecycle("Downloading $assetName ($cloudflaredVersion) from $url ...")
+                val tmp = File(cacheRoot, "$assetName.tmp")
+                URI(url).toURL().openStream().use { input ->
+                    tmp.outputStream().use { output -> input.copyTo(output) }
+                }
+                val actualSha = sha256Hex(tmp)
+                if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+                    tmp.delete()
+                    throw GradleException(
+                        "SHA-256 mismatch for $assetName: expected $expectedSha, got $actualSha",
+                    )
+                }
+                if (cached.exists()) cached.delete()
+                check(tmp.renameTo(cached)) { "Failed to move ${tmp.absolutePath} to ${cached.absolutePath}" }
+            }
+
+            val destDir = File(outDir, abi)
+            destDir.mkdirs()
+            val destFile = File(destDir, "libcloudflared.so")
+            if (!destFile.isFile || destFile.length() != cached.length() || !sha256Hex(destFile).equals(expectedSha, ignoreCase = true)) {
+                cached.copyTo(destFile, overwrite = true)
+            }
+            destFile.setExecutable(true, false)
+        }
+    }
+}
+
 android {
     namespace = "com.jvitor83.teslaworker"
     compileSdk = 35
@@ -27,16 +111,30 @@ android {
         applicationId = "com.jvitor83.teslaworker"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
         ndk {
             // Python 3.12 no Chaquopy suporta ABIs 64-bit.
             // arm64-v8a cobre todos os celulares Android modernos; passe -PincludeX86_64=true para emuladores x86_64.
             abiFilters += "arm64-v8a"
-            if (project.findProperty("includeX86_64")?.toString()?.toBoolean() == true) {
+            if (includeX8664) {
                 abiFilters += "x86_64"
             }
+        }
+    }
+
+    sourceSets {
+        getByName("main") {
+            jniLibs.srcDir(generatedCloudflaredJniDir)
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // Required on Android 10+ so libcloudflared.so is extracted to nativeLibraryDir
+            // with execute permission (bypassing W^X noexec on app data dirs).
+            useLegacyPackaging = true
         }
     }
 
@@ -106,6 +204,12 @@ chaquopy {
 tasks.matching { it.name.contains("PythonSources") || it.name.contains("Python") && it.name.startsWith("merge") }
     .configureEach {
         dependsOn(syncWorkerServerPy)
+    }
+
+// Ensure libcloudflared.so is downloaded before JNI libs are merged into the APK.
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }
+    .configureEach {
+        dependsOn(downloadCloudflaredBinaries)
     }
 
 dependencies {

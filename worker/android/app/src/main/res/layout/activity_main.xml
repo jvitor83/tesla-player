@@ -159,7 +159,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:lineSpacingMultiplier="1.25"
-                        android:text="This wizard configures your phone to run the Tesla Player Worker over local HTTPS while Mobile Hotspot shares your 4G/5G connection with the car."
+                        android:text="This wizard sets up your phone as a private Tesla Player Worker with a real public HTTPS address (via built-in Cloudflare Tunnel) or local Wi-Fi HTTPS."
                         android:textColor="@color/text_primary"
                         android:textSize="15sp" />
 
@@ -184,7 +184,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="6dp"
                             android:lineSpacingMultiplier="1.25"
-                            android:text="• Uses your real mobile carrier IP (avoids YouTube/IPTV datacenter blocks).\n• Video streams directly over Hotspot Wi-Fi (1x data, ~2 ms latency).\n• Real Let's Encrypt certificate: WebCodecs and Google sign-in work 100%."
+                            android:text="• Uses your real mobile carrier IP (avoids YouTube/IPTV datacenter blocks).\n• Built-in Cloudflare Tunnel gives a public HTTPS URL (port 443) that bypasses Tesla's private IP block.\n• Works over Tesla LTE/Wi-Fi or your phone's Hotspot — no router setup or root needed."
                             android:textColor="@color/text_secondary"
                             android:textSize="13sp" />
                     </LinearLayout>
@@ -313,7 +313,7 @@
                     </com.google.android.material.card.MaterialCardView>
                 </LinearLayout>
 
-                <!-- ========== STEP 2: CHOOSE DNS PROVIDER ========== -->
+                <!-- ========== STEP 2: CHOOSE CONNECTION MODE ========== -->
                 <LinearLayout
                     android:id="@+id/step2Container"
                     android:layout_width="match_parent"
@@ -325,16 +325,25 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:lineSpacingMultiplier="1.25"
-                        android:text="The Tesla browser requires HTTPS with a trusted certificate. Choose which DNS service to use for automatic certificates and Hotspot IP updates:"
+                        android:text="Tesla's browser blocks private local IPs (10.x / 192.168.x). Use Cloudflare Tunnel below for a real public HTTPS URL that works in every Tesla:"
                         android:textColor="@color/text_secondary"
                         android:textSize="14sp" />
 
-                    <!-- DuckDNS Card -->
-                    <com.google.android.material.card.MaterialCardView
-                        android:id="@+id/cardProviderDuckDns"
-                        android:layout_width="match_parent"
+                    <TextView
+                        android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="14dp"
+                        android:text="CLOUDFLARE TUNNEL (RECOMMENDED FOR TESLA)"
+                        android:textColor="@color/text_success"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <!-- Cloudflare Quick Tunnel Card (1-Click) -->
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/cardProviderCfQuick"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
                         android:clickable="true"
                         android:focusable="true"
                         app:cardBackgroundColor="@color/bg_card"
@@ -358,7 +367,7 @@
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
                                     android:layout_weight="1"
-                                    android:text="DuckDNS"
+                                    android:text="Cloudflare Quick Tunnel"
                                     android:textColor="@color/text_primary"
                                     android:textSize="16sp"
                                     android:textStyle="bold" />
@@ -370,7 +379,7 @@
                                     android:backgroundTint="@color/status_ok"
                                     android:paddingHorizontal="10dp"
                                     android:paddingVertical="3dp"
-                                    android:text="RECOMMENDED · FREE"
+                                    android:text="1-CLICK · FREE"
                                     android:textColor="#FFFFFF"
                                     android:textSize="10sp"
                                     android:textStyle="bold" />
@@ -380,18 +389,18 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="6dp"
-                                android:text="No domain purchase needed. Create a free address (e.g. my-tesla.duckdns.org) in 1 minute using your Google or GitHub account."
+                                android:text="No account, no domain, no certificates. Tap Start to get an instant public HTTPS address (*.trycloudflare.com) and send it to Tesla via QR code."
                                 android:textColor="@color/text_secondary"
                                 android:textSize="13sp" />
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
 
-                    <!-- Cloudflare Card -->
+                    <!-- Cloudflare Named Tunnel Card (Fixed URL via Token) -->
                     <com.google.android.material.card.MaterialCardView
-                        android:id="@+id/cardProviderCloudflare"
+                        android:id="@+id/cardProviderCfNamed"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
+                        android:layout_marginTop="10dp"
                         android:clickable="true"
                         android:focusable="true"
                         app:cardBackgroundColor="@color/bg_card"
@@ -415,7 +424,7 @@
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
                                     android:layout_weight="1"
-                                    android:text="Cloudflare DNS"
+                                    android:text="Cloudflare Tunnel (Fixed URL)"
                                     android:textColor="@color/text_primary"
                                     android:textSize="16sp"
                                     android:textStyle="bold" />
@@ -427,7 +436,7 @@
                                     android:backgroundTint="@color/accent_blue"
                                     android:paddingHorizontal="10dp"
                                     android:paddingVertical="3dp"
-                                    android:text="OWN DOMAIN"
+                                    android:text="FIXED DOMAIN"
                                     android:textColor="#FFFFFF"
                                     android:textSize="10sp"
                                     android:textStyle="bold" />
@@ -437,9 +446,132 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="6dp"
-                                android:text="Ideal if you already have a domain on Cloudflare (e.g. phone.yourdomain.com). Very fast DNS propagation."
+                                android:text="Paste a free Cloudflare Zero Trust Tunnel Token to keep a permanent URL (e.g. https://tesla.yourdomain.com) that never changes — bookmark once in your car."
                                 android:textColor="@color/text_secondary"
                                 android:textSize="13sp" />
+                        </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="18dp"
+                        android:text="LOCAL HTTPS OVER WI-FI / HOTSPOT (DIRECT LAN)"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <!-- DuckDNS Card -->
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/cardProviderDuckDns"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:clickable="true"
+                        android:focusable="true"
+                        app:cardBackgroundColor="@color/bg_card"
+                        app:cardCornerRadius="12dp"
+                        app:strokeColor="@color/border_subtle"
+                        app:strokeWidth="1dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical"
+                            android:padding="16dp">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:text="DuckDNS (Local HTTPS)"
+                                    android:textColor="@color/text_primary"
+                                    android:textSize="15sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:background="@drawable/bg_pill_badge"
+                                    android:backgroundTint="@color/status_muted"
+                                    android:paddingHorizontal="10dp"
+                                    android:paddingVertical="3dp"
+                                    android:text="LOCAL LAN"
+                                    android:textColor="#FFFFFF"
+                                    android:textSize="10sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:text="Free Let's Encrypt cert over local Hotspot IP. Best for PC/tablet browsers (most Tesla firmwares block private Hotspot IPs)."
+                                android:textColor="@color/text_secondary"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
+
+                    <!-- Cloudflare DNS Card -->
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/cardProviderCloudflare"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:clickable="true"
+                        android:focusable="true"
+                        app:cardBackgroundColor="@color/bg_card"
+                        app:cardCornerRadius="12dp"
+                        app:strokeColor="@color/border_subtle"
+                        app:strokeWidth="1dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical"
+                            android:padding="16dp">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:text="Cloudflare DNS (Local HTTPS)"
+                                    android:textColor="@color/text_primary"
+                                    android:textSize="15sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:background="@drawable/bg_pill_badge"
+                                    android:backgroundTint="@color/status_muted"
+                                    android:paddingHorizontal="10dp"
+                                    android:paddingVertical="3dp"
+                                    android:text="LOCAL LAN"
+                                    android:textColor="#FFFFFF"
+                                    android:textSize="10sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:text="Updates a local A record on your Cloudflare domain and issues Let's Encrypt DNS-01 locally."
+                                android:textColor="@color/text_secondary"
+                                android:textSize="12sp" />
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
 
@@ -448,7 +580,7 @@
                         android:id="@+id/cardProviderManual"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
+                        android:layout_marginTop="10dp"
                         android:clickable="true"
                         android:focusable="true"
                         app:cardBackgroundColor="@color/bg_card"
@@ -474,7 +606,7 @@
                                     android:layout_weight="1"
                                     android:text="Manual (Import PEM)"
                                     android:textColor="@color/text_primary"
-                                    android:textSize="16sp"
+                                    android:textSize="15sp"
                                     android:textStyle="bold" />
 
                                 <TextView
@@ -494,14 +626,14 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="6dp"
-                                android:text="For users with another DNS provider who prefer to import existing fullchain.pem and privkey.pem files."
+                                android:text="Import existing fullchain.pem and privkey.pem files for local HTTPS."
                                 android:textColor="@color/text_secondary"
-                                android:textSize="13sp" />
+                                android:textSize="12sp" />
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
                 </LinearLayout>
 
-                <!-- ========== STEP 3: CONFIGURE DNS PROVIDER ========== -->
+                <!-- ========== STEP 3: CONFIGURE TUNNEL / DNS PROVIDER ========== -->
                 <LinearLayout
                     android:id="@+id/step3Container"
                     android:layout_width="match_parent"
@@ -521,7 +653,7 @@
                             android:id="@+id/txtStep3GuideTitle"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="How to set up DuckDNS (1 minute)"
+                            android:text="How to set up"
                             android:textColor="@color/text_primary"
                             android:textSize="14sp"
                             android:textStyle="bold" />
@@ -542,107 +674,210 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="12dp"
-                            android:text="Open DNS provider page ↗"
+                            android:text="Open provider page ↗"
                             android:textSize="13sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
-                    <!-- Provider Inputs -->
-                    <com.google.android.material.textfield.TextInputLayout
-                        android:id="@+id/wizLayoutDomain"
-                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                    <!-- Cloudflare Named Tunnel Inputs (visible only in CF_NAMED mode) -->
+                    <LinearLayout
+                        android:id="@+id/step3CfNamedBox"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="16dp"
-                        android:hint="Domain">
-
-                        <com.google.android.material.textfield.TextInputEditText
-                            android:id="@+id/wizEditDomain"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:inputType="textUri"
-                            android:singleLine="true" />
-                    </com.google.android.material.textfield.TextInputLayout>
-
-                    <TextView
-                        android:id="@+id/txtStep3DomainPreview"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:paddingStart="4dp"
-                        android:text=""
-                        android:textColor="@color/text_secondary"
-                        android:textSize="12sp"
-                        android:typeface="monospace" />
-
-                    <com.google.android.material.textfield.TextInputLayout
-                        android:id="@+id/wizLayoutDnsToken"
-                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:hint="DNS API Token"
-                        app:endIconMode="password_toggle">
-
-                        <com.google.android.material.textfield.TextInputEditText
-                            android:id="@+id/wizEditDnsToken"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:inputType="textPassword"
-                            android:singleLine="true" />
-                    </com.google.android.material.textfield.TextInputLayout>
-
-                    <com.google.android.material.textfield.TextInputLayout
-                        android:id="@+id/wizLayoutZoneId"
-                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:hint="Cloudflare Zone ID (optional if token has Zone:Read)"
+                        android:orientation="vertical"
                         android:visibility="gone">
 
-                        <com.google.android.material.textfield.TextInputEditText
-                            android:id="@+id/wizEditZoneId"
+                        <com.google.android.material.textfield.TextInputLayout
+                            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:inputType="text"
-                            android:singleLine="true" />
-                    </com.google.android.material.textfield.TextInputLayout>
+                            android:layout_marginTop="16dp"
+                            android:hint="Public Hostname (e.g. tesla.yourdomain.com)">
 
-                    <!-- DNS Connection Test -->
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnStep3TestDns"
-                        android:layout_width="match_parent"
-                        android:layout_height="48dp"
-                        android:layout_marginTop="14dp"
-                        android:text="Test DNS provider connection"
-                        android:textStyle="bold" />
-
-                    <LinearLayout
-                        android:id="@+id/layoutStep3TestResult"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:background="@color/bg_card"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal"
-                        android:padding="12dp">
-
-                        <View
-                            android:id="@+id/dotStep3Test"
-                            android:layout_width="12dp"
-                            android:layout_height="12dp"
-                            android:background="@drawable/bg_dot_gray" />
+                            <com.google.android.material.textfield.TextInputEditText
+                                android:id="@+id/wizEditCfHostname"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:inputType="textUri"
+                                android:singleLine="true" />
+                        </com.google.android.material.textfield.TextInputLayout>
 
                         <TextView
-                            android:id="@+id/txtStep3TestStatus"
-                            android:layout_width="0dp"
+                            android:id="@+id/txtStep3CfUrlPreview"
+                            android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginStart="10dp"
-                            android:layout_weight="1"
-                            android:text="Fill in the fields above and tap Test Connection."
+                            android:layout_marginTop="4dp"
+                            android:paddingStart="4dp"
+                            android:text=""
                             android:textColor="@color/text_secondary"
-                            android:textSize="13sp" />
+                            android:textSize="12sp"
+                            android:typeface="monospace" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <com.google.android.material.textfield.TextInputLayout
+                                style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="8dp"
+                                android:layout_weight="1"
+                                android:hint="Tunnel Token (or paste full install command)">
+
+                                <com.google.android.material.textfield.TextInputEditText
+                                    android:id="@+id/wizEditCfToken"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:inputType="textMultiLine|textNoSuggestions"
+                                    android:maxLines="4"
+                                    android:minLines="2"
+                                    android:textSize="12sp"
+                                    android:typeface="monospace" />
+                            </com.google.android.material.textfield.TextInputLayout>
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnStep3PasteCfToken"
+                                style="@style/Widget.Material3.Button.TonalButton"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="Paste"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:background="@color/bg_card"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:padding="12dp">
+
+                            <View
+                                android:id="@+id/dotStep3CfToken"
+                                android:layout_width="12dp"
+                                android:layout_height="12dp"
+                                android:background="@drawable/bg_dot_gray" />
+
+                            <TextView
+                                android:id="@+id/txtStep3CfTokenStatus"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="10dp"
+                                android:layout_weight="1"
+                                android:text="Paste your Cloudflare Tunnel token (or install command) above."
+                                android:textColor="@color/text_secondary"
+                                android:textSize="13sp" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <!-- Local DNS Provider Inputs (DuckDNS / Cloudflare DNS / Manual) -->
+                    <LinearLayout
+                        android:id="@+id/step3LocalDnsBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical">
+
+                        <com.google.android.material.textfield.TextInputLayout
+                            android:id="@+id/wizLayoutDomain"
+                            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="16dp"
+                            android:hint="Domain">
+
+                            <com.google.android.material.textfield.TextInputEditText
+                                android:id="@+id/wizEditDomain"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:inputType="textUri"
+                                android:singleLine="true" />
+                        </com.google.android.material.textfield.TextInputLayout>
+
+                        <TextView
+                            android:id="@+id/txtStep3DomainPreview"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:paddingStart="4dp"
+                            android:text=""
+                            android:textColor="@color/text_secondary"
+                            android:textSize="12sp"
+                            android:typeface="monospace" />
+
+                        <com.google.android.material.textfield.TextInputLayout
+                            android:id="@+id/wizLayoutDnsToken"
+                            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:hint="DNS API Token"
+                            app:endIconMode="password_toggle">
+
+                            <com.google.android.material.textfield.TextInputEditText
+                                android:id="@+id/wizEditDnsToken"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:inputType="textPassword"
+                                android:singleLine="true" />
+                        </com.google.android.material.textfield.TextInputLayout>
+
+                        <com.google.android.material.textfield.TextInputLayout
+                            android:id="@+id/wizLayoutZoneId"
+                            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:hint="Cloudflare Zone ID (optional if token has Zone:Read)"
+                            android:visibility="gone">
+
+                            <com.google.android.material.textfield.TextInputEditText
+                                android:id="@+id/wizEditZoneId"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:inputType="text"
+                                android:singleLine="true" />
+                        </com.google.android.material.textfield.TextInputLayout>
+
+                        <!-- DNS Connection Test -->
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnStep3TestDns"
+                            android:layout_width="match_parent"
+                            android:layout_height="48dp"
+                            android:layout_marginTop="14dp"
+                            android:text="Test DNS provider connection"
+                            android:textStyle="bold" />
+
+                        <LinearLayout
+                            android:id="@+id/layoutStep3TestResult"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:background="@color/bg_card"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:padding="12dp">
+
+                            <View
+                                android:id="@+id/dotStep3Test"
+                                android:layout_width="12dp"
+                                android:layout_height="12dp"
+                                android:background="@drawable/bg_dot_gray" />
+
+                            <TextView
+                                android:id="@+id/txtStep3TestStatus"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="10dp"
+                                android:layout_weight="1"
+                                android:text="Fill in the fields above and tap Test Connection."
+                                android:textColor="@color/text_secondary"
+                                android:textSize="13sp" />
+                        </LinearLayout>
                     </LinearLayout>
                 </LinearLayout>
 
@@ -845,10 +1080,11 @@
                             android:textStyle="bold" />
 
                         <TextView
+                            android:id="@+id/txtStep5AllGreenBody"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:text="Hotspot, DNS, HTTPS certificate, and /health check are all green. Scan the QR code in Tesla Player or open the magic link in the car browser!"
+                            android:text="Everything is green. Scan the QR code in Tesla Player or open the magic link in the car browser!"
                             android:textColor="@color/text_primary"
                             android:textSize="13sp" />
                     </LinearLayout>
@@ -876,7 +1112,7 @@
                             android:orientation="vertical"
                             android:padding="14dp">
 
-                            <!-- Item 1: Hotspot -->
+                            <!-- Item 1: Hotspot / Network -->
                             <LinearLayout
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
@@ -897,6 +1133,7 @@
                                     android:orientation="vertical">
 
                                     <TextView
+                                        android:id="@+id/txtCheckTitleHotspot"
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
                                         android:text="1. Wi-Fi Hotspot"
@@ -928,7 +1165,7 @@
                                 android:layout_marginVertical="10dp"
                                 android:background="@color/border_subtle" />
 
-                            <!-- Item 2: DNS -->
+                            <!-- Item 2: DNS / Tunnel -->
                             <LinearLayout
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
@@ -949,6 +1186,7 @@
                                     android:orientation="vertical">
 
                                     <TextView
+                                        android:id="@+id/txtCheckTitleDns"
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
                                         android:text="2. DNS pointed to local IP"
@@ -1001,9 +1239,10 @@
                                     android:orientation="vertical">
 
                                     <TextView
+                                        android:id="@+id/txtCheckTitleWorker"
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
-                                        android:text="3. HTTPS Worker running"
+                                        android:text="3. Worker running"
                                         android:textColor="@color/text_primary"
                                         android:textSize="13sp"
                                         android:textStyle="bold" />
@@ -1055,7 +1294,7 @@
                                     <TextView
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
-                                        android:text="4. HTTPS Test (/health)"
+                                        android:text="4. Public HTTPS Test (/health)"
                                         android:textColor="@color/text_primary"
                                         android:textSize="13sp"
                                         android:textStyle="bold" />
@@ -1064,7 +1303,7 @@
                                         android:id="@+id/txtCheckHealth"
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
-                                        android:text="Verifies DNS + valid TLS certificate"
+                                        android:text="Verifies public HTTPS reachability"
                                         android:textColor="@color/text_secondary"
                                         android:textSize="12sp" />
                                 </LinearLayout>
@@ -1105,10 +1344,11 @@
                                 android:textStyle="bold" />
 
                             <TextView
+                                android:id="@+id/txtStep5ConnectHint"
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="4dp"
-                                android:text="Open this URL directly in your Tesla browser (Same-Origin avoids Tesla's local network block). Use the magic link below or scan the QR code inside Tesla Player:"
+                                android:text="Open this public HTTPS URL directly in your Tesla browser (or scan the QR code inside Tesla Player):"
                                 android:textColor="@color/text_secondary"
                                 android:textSize="12sp" />
 
@@ -1348,6 +1588,7 @@
                 android:visibility="gone">
 
                 <TextView
+                    android:id="@+id/dashAllGreenTitle"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="All green and running over HTTPS!"
@@ -1356,10 +1597,11 @@
                     android:textStyle="bold" />
 
                 <TextView
+                    android:id="@+id/dashAllGreenBody"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="Connect your Tesla Wi-Fi to this phone's Hotspot and open Tesla Player."
+                    android:text="Open your Worker URL in the Tesla browser or pair with the QR code."
                     android:textColor="@color/text_primary"
                     android:textSize="12sp" />
             </LinearLayout>
@@ -1389,7 +1631,7 @@
                         android:textSize="14sp"
                         android:textStyle="bold" />
 
-                    <!-- Hotspot Row -->
+                    <!-- Hotspot / Network Row -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -1404,6 +1646,7 @@
                             android:background="@drawable/bg_dot_yellow" />
 
                         <TextView
+                            android:id="@+id/dashLabelRow1"
                             android:layout_width="86dp"
                             android:layout_height="wrap_content"
                             android:layout_marginStart="10dp"
@@ -1422,7 +1665,7 @@
                             android:typeface="monospace" />
                     </LinearLayout>
 
-                    <!-- DNS Row -->
+                    <!-- DNS / Tunnel Row -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -1437,6 +1680,7 @@
                             android:background="@drawable/bg_dot_yellow" />
 
                         <TextView
+                            android:id="@+id/dashLabelRow2"
                             android:layout_width="86dp"
                             android:layout_height="wrap_content"
                             android:layout_marginStart="10dp"
@@ -1454,7 +1698,7 @@
                             android:textSize="12sp" />
                     </LinearLayout>
 
-                    <!-- Certificate Row -->
+                    <!-- Certificate / TLS Row -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -1469,6 +1713,7 @@
                             android:background="@drawable/bg_dot_yellow" />
 
                         <TextView
+                            android:id="@+id/dashLabelRow3"
                             android:layout_width="86dp"
                             android:layout_height="wrap_content"
                             android:layout_marginStart="10dp"
@@ -1524,7 +1769,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="54dp"
                         android:layout_marginTop="16dp"
-                        android:text="Start HTTPS Worker"
+                        android:text="Start Worker"
                         android:textSize="15sp"
                         android:textStyle="bold" />
 

@@ -56,6 +56,7 @@ _httpd = None
 _thread = None
 _log_callback = None
 _server_mod = None
+_public_url_box = [""]
 
 
 def _emit(msg):
@@ -158,15 +159,26 @@ def _sanitize_frontend_path(raw_path):
     return normalized
 
 
-def _make_server_classes(server_mod, public_url, access_log, frontend_url):
+def _make_server_classes(server_mod, public_url_box, access_log, frontend_url):
     asset_cache = _FrontendAssetCache()
     clean_frontend = (frontend_url or "").strip().rstrip("/")
     upstream_ssl_ctx = getattr(server_mod, "SSL_CTX", None)
 
     class AndroidWorkerHandler(server_mod.TeslaWorkerHandler):
         def get_origin(self):
-            if public_url:
-                return public_url
+            configured = (public_url_box[0] or "").strip().rstrip("/")
+            if configured:
+                return configured
+            fwd_host = (self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or "").strip()
+            if fwd_host:
+                fwd_proto = (self.headers.get("X-Forwarded-Proto") or "").split(",", 1)[0].strip().lower()
+                if fwd_proto not in ("http", "https"):
+                    cf_visitor = (self.headers.get("CF-Visitor") or "").lower()
+                    if '"https"' in cf_visitor or self.headers.get("CF-Ray"):
+                        fwd_proto = "https"
+                    else:
+                        fwd_proto = "http"
+                return f"{fwd_proto}://{fwd_host}"
             return super().get_origin()
 
         def _cors_origin(self):
@@ -431,14 +443,19 @@ def start_worker(
     port,
     token,
     public_url,
-    cert_file,
-    key_file,
+    cert_file="",
+    key_file="",
     proxy_ttl=21600,
     access_log=True,
     log_callback=None,
     frontend_url=DEFAULT_FRONTEND_URL,
 ):
-    """Starts the HTTPS worker in a background daemon thread."""
+    """Starts the worker in a background daemon thread.
+
+    - When `cert_file` and `key_file` are provided: wraps the socket in TLS (Local HTTPS mode).
+    - When `cert_file` and `key_file` are both empty: binds plain HTTP on loopback (`127.0.0.1`),
+      intended for Cloudflare Tunnel (`cloudflared`) which terminates HTTPS at Cloudflare's edge.
+    """
     global _httpd, _thread, _log_callback
 
     with _lock:
@@ -455,30 +472,46 @@ def start_worker(
         if not (1024 <= port <= 65535):
             raise ValueError("Port must be between 1024 and 65535 on non-rooted Android.")
 
+        cert_file = (cert_file or "").strip()
+        key_file = (key_file or "").strip()
+        use_tls = bool(cert_file or key_file)
+
         public_url = (public_url or "").strip().rstrip("/")
-        if not public_url.startswith("https://"):
+        if public_url and not public_url.startswith("https://"):
             raise ValueError(f"public_url must start with https:// (got: {public_url!r})")
+        if use_tls and not public_url:
+            raise ValueError("public_url is required when TLS is enabled.")
+        if not use_tls and host not in ("127.0.0.1", "::1", "localhost"):
+            raise ValueError(f"Plain HTTP tunnel mode must bind to loopback (got: {host!r})")
 
         clean_frontend = (frontend_url or "").strip().rstrip("/")
         if clean_frontend and not clean_frontend.startswith(("http://", "https://")):
             raise ValueError(f"frontend_url must start with http:// or https:// (got: {clean_frontend!r})")
 
-        tls_ctx = _build_tls_context(cert_file, key_file)
+        tls_ctx = _build_tls_context(cert_file, key_file) if use_tls else None
         server_mod = _load_server_module(host, port, token, int(proxy_ttl))
-        handler_cls, server_cls = _make_server_classes(
+        _public_url_box[0] = public_url
+        handler_cls, tls_server_cls = _make_server_classes(
             server_mod,
-            public_url,
+            _public_url_box,
             bool(access_log),
             clean_frontend,
         )
 
-        httpd = server_cls((host, port), handler_cls, tls_ctx)
+        if use_tls:
+            httpd = tls_server_cls((host, port), handler_cls, tls_ctx)
+        else:
+            httpd = server_mod.ReusableThreadingHTTPServer((host, port), handler_cls)
         _httpd = httpd
 
         def _serve():
             try:
                 proxy_note = f", frontend proxy -> {clean_frontend}" if clean_frontend else ""
-                _emit(f"HTTPS Worker active at https://{host}:{port} (origin: {public_url}{proxy_note})")
+                if use_tls:
+                    _emit(f"HTTPS Worker active at https://{host}:{port} (origin: {public_url}{proxy_note})")
+                else:
+                    origin_note = public_url or "dynamic Host header"
+                    _emit(f"Tunnel backend active at http://{host}:{port} (origin: {origin_note}{proxy_note})")
                 httpd.serve_forever(poll_interval=0.5)
             except Exception as err:
                 _emit(f"Server loop error: {err}")
@@ -487,18 +520,28 @@ def start_worker(
                     httpd.server_close()
                 except Exception:
                     pass
-                _emit("HTTPS Worker stopped.")
+                _emit("Worker server stopped.")
 
-        t = threading.Thread(target=_serve, name="tesla-worker-https", daemon=True)
+        t = threading.Thread(target=_serve, name="tesla-worker-server", daemon=True)
         _thread = t
         t.start()
         return public_url
 
 
+def set_public_url(public_url):
+    """Updates the advertised public HTTPS origin while the worker is running."""
+    clean = (public_url or "").strip().rstrip("/")
+    if clean and not clean.startswith("https://"):
+        raise ValueError(f"public_url must start with https:// (got: {public_url!r})")
+    with _lock:
+        _public_url_box[0] = clean
+        return clean
+
+
 def reload_certificate(cert_file, key_file):
     """Hot-reloads the TLS certificate without dropping active streams."""
     with _lock:
-        if _httpd is None:
+        if _httpd is None or not hasattr(_httpd, "swap_tls_context"):
             return False
         new_ctx = _build_tls_context(cert_file, key_file)
         _httpd.swap_tls_context(new_ctx)
