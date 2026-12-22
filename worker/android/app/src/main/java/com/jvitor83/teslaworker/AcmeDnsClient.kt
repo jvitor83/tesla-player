@@ -102,7 +102,7 @@ object AcmeCrypto {
             raw.size == length -> raw
             raw.size == length + 1 && raw[0] == 0.toByte() -> raw.copyOfRange(1, raw.size)
             raw.size < length -> ByteArray(length - raw.size) + raw
-            else -> throw IllegalArgumentException("BigInteger excede $length bytes (tamanho=${raw.size})")
+            else -> throw IllegalArgumentException("BigInteger exceeds $length bytes (size=${raw.size})")
         }
     }
 
@@ -117,7 +117,7 @@ object AcmeCrypto {
             .put("y", y)
     }
 
-    /** RFC 7638 JWK Thumbprint (campos em ordem lexicografica, sem espacos). */
+    /** RFC 7638 JWK Thumbprint (lexicographical key order, no whitespace). */
     fun jwkThumbprint(publicKey: PublicKey): String {
         val ecPub = publicKey as ECPublicKey
         val x = base64Url(toFixedUnsignedBytes(ecPub.w.affineX, 32))
@@ -126,27 +126,27 @@ object AcmeCrypto {
         return base64Url(sha256(canonical.toByteArray(Charsets.UTF_8)))
     }
 
-    /** Valor TXT para desafio ACME DNS-01: base64url(SHA-256(token + "." + thumbprint)). */
+    /** TXT value for ACME DNS-01 challenge: base64url(SHA-256(token + "." + thumbprint)). */
     fun dns01TxtValue(token: String, accountPublicKey: PublicKey): String {
         val keyAuth = "$token.${jwkThumbprint(accountPublicKey)}"
         return base64Url(sha256(keyAuth.toByteArray(Charsets.US_ASCII)))
     }
 
-    /** Converte assinatura ECDSA ASN.1 DER (SEQUENCE { INTEGER r, INTEGER s }) para P1363 raw 64 bytes (ES256). */
+    /** Converts ASN.1 DER ECDSA signature (SEQUENCE { INTEGER r, INTEGER s }) to raw 64-byte P1363 (ES256). */
     fun derSignatureToP1363(der: ByteArray, coordSize: Int = 32): ByteArray {
-        require(der.size >= 8 && der[0] == 0x30.toByte()) { "Assinatura ECDSA DER invalida" }
+        require(der.size >= 8 && der[0] == 0x30.toByte()) { "Invalid DER ECDSA signature" }
         var offset = 1
-        // Comprimento da SEQUENCE (short ou long form)
+        // SEQUENCE length (short or long form)
         val seqLenByte = der[offset++].toInt() and 0xFF
         if ((seqLenByte and 0x80) != 0) {
             offset += (seqLenByte and 0x7F)
         }
-        require(der[offset++] == 0x02.toByte()) { "Esperado INTEGER r em assinatura DER" }
+        require(der[offset++] == 0x02.toByte()) { "Expected INTEGER r in DER signature" }
         val rLen = der[offset++].toInt() and 0xFF
         val rBytes = der.copyOfRange(offset, offset + rLen)
         offset += rLen
 
-        require(der[offset++] == 0x02.toByte()) { "Esperado INTEGER s em assinatura DER" }
+        require(der[offset++] == 0x02.toByte()) { "Expected INTEGER s in DER signature" }
         val sLen = der[offset++].toInt() and 0xFF
         val sBytes = der.copyOfRange(offset, offset + sLen)
 
@@ -314,10 +314,10 @@ class AcmeDnsClient(
         log: (String) -> Unit,
     ) {
         val cleanDomain = domain.trim().lowercase().trimEnd('.')
-        require(cleanDomain.contains(".")) { "Dominio invalido: $domain" }
+        require(cleanDomain.contains(".")) { "Invalid domain: $domain" }
 
-        val envLabel = if (useStaging) "Let's Encrypt STAGING" else "Let's Encrypt Producao"
-        log("ACME: iniciando emissao para $cleanDomain ($envLabel)...")
+        val envLabel = if (useStaging) "Let's Encrypt STAGING" else "Let's Encrypt Production"
+        log("ACME: starting certificate issuance for $cleanDomain ($envLabel)...")
 
         // 1. Directory
         val dir = JSONObject(httpGet(directoryUrl).body)
@@ -325,7 +325,7 @@ class AcmeDnsClient(
         val newAccountUrl = dir.getString("newAccount")
         val newOrderUrl = dir.getString("newOrder")
 
-        // 2. Conta ACME (EC P-256)
+        // 2. ACME account (EC P-256)
         val accountKp = AcmeCrypto.loadOrCreateAccountKeyPair(accountKeyFile)
         val accountPayload = JSONObject().put("termsOfServiceAgreed", true)
         if (email.isNotBlank()) {
@@ -333,27 +333,27 @@ class AcmeDnsClient(
         }
         val acctResp = signedPost(accountKp, newAccountUrl, accountPayload.toString(), kid = null)
         val kid = acctResp.headers["location"]
-            ?: throw IOException("ACME nao retornou header Location para a conta.")
-        log("ACME: conta autenticada.")
+            ?: throw IOException("ACME did not return a Location header for the account.")
+        log("ACME: account authenticated.")
 
-        // 3. Nova ordem
+        // 3. New order
         val orderPayload = JSONObject().put(
             "identifiers",
             JSONArray().put(JSONObject().put("type", "dns").put("value", cleanDomain)),
         )
         val orderResp = signedPost(accountKp, newOrderUrl, orderPayload.toString(), kid = kid)
         val orderUrl = orderResp.headers["location"]
-            ?: throw IOException("ACME nao retornou URL da ordem.")
+            ?: throw IOException("ACME did not return an order URL.")
         var orderJson = JSONObject(orderResp.body)
         val authzUrls = orderJson.getJSONArray("authorizations")
         val finalizeUrl = orderJson.getString("finalize")
 
-        // 4. Autorizacoes DNS-01
+        // 4. DNS-01 authorizations
         for (i in 0 until authzUrls.length()) {
             val authzUrl = authzUrls.getString(i)
             val authzJson = JSONObject(signedPost(accountKp, authzUrl, payloadJson = null, kid = kid).body)
             if (authzJson.optString("status") == "valid") {
-                log("ACME: autorizacao ja valida em cache.")
+                log("ACME: authorization already valid in cache.")
                 continue
             }
 
@@ -367,7 +367,7 @@ class AcmeDnsClient(
                 }
             }
             if (dnsChallenge == null) {
-                throw IOException("Desafio dns-01 nao disponibilizado pela CA.")
+                throw IOException("dns-01 challenge not offered by the CA.")
             }
 
             val token = dnsChallenge.getString("token")
@@ -379,17 +379,17 @@ class AcmeDnsClient(
                 txtHandle = dnsProvider.setAcmeTxt(cleanDomain, txtValue, log)
                 waitForDnsPropagation("_acme-challenge.$cleanDomain", txtValue, log)
 
-                log("ACME: solicitando validacao DNS-01 na Let's Encrypt...")
+                log("ACME: requesting DNS-01 validation from Let's Encrypt...")
                 signedPost(accountKp, challengeUrl, payloadJson = "{}", kid = kid)
 
                 pollUntilValid(
                     accountKp = accountKp,
                     kid = kid,
                     url = authzUrl,
-                    label = "autorizacao DNS-01",
+                    label = "DNS-01 authorization",
                     log = log,
                 )
-                log("ACME: desafio DNS-01 validado!")
+                log("ACME: DNS-01 challenge validated!")
             } finally {
                 if (txtHandle.isNotBlank()) {
                     dnsProvider.clearAcmeTxt(cleanDomain, txtHandle, log)
@@ -397,8 +397,8 @@ class AcmeDnsClient(
             }
         }
 
-        // 5. Gera chave do certificado + CSR e finaliza ordem
-        log("ACME: gerando chave EC P-256 e CSR para $cleanDomain...")
+        // 5. Generate certificate key + CSR and finalize order
+        log("ACME: generating EC P-256 key and CSR for $cleanDomain...")
         val certKp = AcmeCrypto.generateEcP256KeyPair()
         val csrDer = AcmeCrypto.buildCsrDer(cleanDomain, certKp)
         val finalizePayload = JSONObject().put("csr", AcmeCrypto.base64Url(csrDer))
@@ -410,26 +410,26 @@ class AcmeDnsClient(
                 accountKp = accountKp,
                 kid = kid,
                 url = orderUrl,
-                label = "finalizacao do certificado",
+                label = "certificate finalization",
                 log = log,
             )
         }
 
         val certUrl = orderJson.optString("certificate")
         if (certUrl.isBlank()) {
-            throw IOException("Ordem validada mas sem URL de certificado.")
+            throw IOException("Order validated but no certificate URL was returned.")
         }
 
-        // 6. Baixa cadeia completa PEM e salva atomicamente
+        // 6. Download full PEM chain and save atomically
         val certResp = signedPost(accountKp, certUrl, payloadJson = null, kid = kid, accept = "application/pem-certificate-chain")
         val fullchainPem = certResp.body.trim() + "\n"
         if (!fullchainPem.contains("BEGIN CERTIFICATE")) {
-            throw IOException("Resposta inesperada ao baixar certificado PEM.")
+            throw IOException("Unexpected response when downloading PEM certificate.")
         }
 
         AcmeCrypto.savePrivateKeyPem(certKp.private, privkeyFile)
         AcmeCrypto.atomicWriteText(fullchainFile, fullchainPem)
-        log("ACME: certificado salvo com sucesso para $cleanDomain!")
+        log("ACME: certificate saved successfully for $cleanDomain!")
     }
 
     private fun pollUntilValid(
@@ -448,16 +448,16 @@ class AcmeDnsClient(
                 "valid" -> return json
                 "invalid" -> {
                     val detail = extractAcmeError(json)
-                    throw IOException("ACME falhou em $label: $detail")
+                    throw IOException("ACME failed during $label: $detail")
                 }
                 else -> {
                     if (attempt % 3 == 0) {
-                        log("ACME: aguardando $label (status=$status)...")
+                        log("ACME: waiting for $label (status=$status)...")
                     }
                 }
             }
         }
-        throw IOException("Timeout aguardando $label na Let's Encrypt.")
+        throw IOException("Timed out waiting for $label from Let's Encrypt.")
     }
 
     private fun extractAcmeError(json: JSONObject): String {
@@ -475,20 +475,20 @@ class AcmeDnsClient(
     }
 
     private fun waitForDnsPropagation(fqdn: String, expectedTxt: String, log: (String) -> Unit) {
-        log("ACME: aguardando propagacao DNS de $fqdn...")
-        val maxAttempts = 18 // ate ~90s
+        log("ACME: waiting for DNS propagation of $fqdn...")
+        val maxAttempts = 18 // up to ~90s
         for (attempt in 1..maxAttempts) {
             if (checkTxtViaDoh(fqdn, expectedTxt)) {
-                log("ACME: registro TXT visivel via DNS publico! Aguardando 5s de margem...")
+                log("ACME: TXT record visible via public DNS! Waiting 5s buffer...")
                 Thread.sleep(5_000)
                 return
             }
             if (attempt == 1 || attempt % 3 == 0) {
-                log("ACME: ainda propagando TXT ($attempt/$maxAttempts)...")
+                log("ACME: still propagating TXT ($attempt/$maxAttempts)...")
             }
             Thread.sleep(5_000)
         }
-        log("ACME: aviso — TXT nao apareceu no DoH em 90s; tentando validar mesmo assim...")
+        log("ACME: warning — TXT not seen over DoH within 90s; attempting validation anyway...")
     }
 
     private fun checkTxtViaDoh(fqdn: String, expectedTxt: String): Boolean {
@@ -533,7 +533,7 @@ class AcmeDnsClient(
         try {
             conn.responseCode
             return conn.getHeaderField("Replay-Nonce")
-                ?: throw IOException("Servidor ACME nao retornou Replay-Nonce.")
+                ?: throw IOException("ACME server did not return Replay-Nonce.")
         } finally {
             conn.disconnect()
         }
@@ -583,7 +583,7 @@ class AcmeDnsClient(
                 conn.disconnect()
             }
         }
-        throw IOException("Falha ACME apos retentativas de badNonce.")
+        throw IOException("ACME failed after badNonce retries.")
     }
 
     private fun httpGet(url: String, accept: String = "application/json"): HttpResp {
@@ -599,7 +599,7 @@ class AcmeDnsClient(
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
-                throw IOException("HTTP $code ao acessar $url: $body")
+                throw IOException("HTTP $code accessing $url: $body")
             }
             return HttpResp(code, body, emptyMap())
         } finally {

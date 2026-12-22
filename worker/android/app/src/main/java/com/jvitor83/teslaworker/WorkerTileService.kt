@@ -5,8 +5,8 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 
 /**
- * Bloco de Configuracoes Rapidas ("Tesla Worker") na barra de notificacoes do Android,
- * para ligar/desligar o worker logo ao lado do botao nativo de Hotspot Wi-Fi.
+ * Android Quick Settings tile ("Tesla Worker") to start/stop the worker
+ * right next to the native Mobile Hotspot toggle.
  */
 class WorkerTileService : TileService() {
 
@@ -23,7 +23,7 @@ class WorkerTileService : TileService() {
         } else {
             val cfg = WorkerPrefs(applicationContext).load()
             if (cfg.normalizedDomain().isBlank()) {
-                WorkerRuntimeState.appendLog("Abra o app Tesla Worker para configurar o dominio primeiro.")
+                WorkerRuntimeState.appendLog("Open the Tesla Worker app to configure your domain first.")
                 syncTileUi()
                 return
             }
@@ -40,19 +40,19 @@ class WorkerTileService : TileService() {
             WorkerRunStatus.RUNNING -> {
                 tile.state = Tile.STATE_ACTIVE
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = snap.detectedIp.ifBlank { "HTTPS ativo" }
+                    tile.subtitle = snap.detectedIp.ifBlank { "HTTPS active" }
                 }
             }
             WorkerRunStatus.STARTING -> {
                 tile.state = Tile.STATE_ACTIVE
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = "Iniciando..."
+                    tile.subtitle = "Starting..."
                 }
             }
             else -> {
                 tile.state = Tile.STATE_INACTIVE
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = "Parado"
+                    tile.subtitle = "Stopped"
                 }
             }
         }

@@ -98,12 +98,12 @@ class MainActivity : AppCompatActivity() {
                 cert.valid &&
                 WorkerRuntimeState.state.value.status == WorkerRunStatus.STOPPED
             ) {
-                WorkerRuntimeState.appendLog("Auto-start ativo: iniciando worker ao abrir o app...")
+                WorkerRuntimeState.appendLog("Auto-start enabled: starting worker on app launch...")
                 WorkerService.start(this)
             }
         }
 
-        // Em recriacao (ex.: rotacao) o intent e o mesmo: nao reabre o dialogo.
+        // Skip re-opening the pairing dialog on Activity recreation (e.g. screen rotation).
         if (savedInstanceState == null) handlePairingIntent(intent)
     }
 
@@ -139,7 +139,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     // =========================================================================
-    // NAVEGACAO WIZARD <-> DASHBOARD
+    // WIZARD <-> DASHBOARD NAVIGATION
     // =========================================================================
 
     private fun showWizard(startStep: Int = 1) {
@@ -164,14 +164,14 @@ class MainActivity : AppCompatActivity() {
     private fun goToStep(step: Int) {
         currentStep = step.coerceIn(1, TOTAL_STEPS)
         binding.wizardProgress.progress = currentStep
-        binding.txtWizardStepCounter.text = "PASSO $currentStep DE $TOTAL_STEPS"
+        binding.txtWizardStepCounter.text = "STEP $currentStep OF $TOTAL_STEPS"
 
         val title = when (currentStep) {
-            1 -> "Preparar o Android"
-            2 -> "Escolher provedor DNS"
-            3 -> "Configurar ${selectedProvider.label}"
-            4 -> "Certificado HTTPS (TLS)"
-            else -> "Tudo pronto e verde!"
+            1 -> "Prepare Android"
+            2 -> "Choose DNS Provider"
+            3 -> "Configure ${selectedProvider.label}"
+            4 -> "HTTPS Certificate (TLS)"
+            else -> "All Set & All Green!"
         }
         binding.txtWizardTitle.text = title
 
@@ -183,9 +183,9 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnWizardBack.visibility = if (currentStep == 1) View.INVISIBLE else View.VISIBLE
         binding.btnWizardNext.text = when (currentStep) {
-            1 -> "Comecar →"
-            5 -> "Concluir ✓"
-            else -> "Proximo →"
+            1 -> "Get Started →"
+            5 -> "Finish ✓"
+            else -> "Next →"
         }
 
         when (currentStep) {
@@ -233,7 +233,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     // =========================================================================
-    // LISTENERS DO WIZARD
+    // WIZARD LISTENERS
     // =========================================================================
 
     private fun setupWizardListeners() {
@@ -260,16 +260,16 @@ class MainActivity : AppCompatActivity() {
             PairingStore.pending?.let { sendPairing(it) } ?: updatePairingBanners()
         }
 
-        // Passo 1
+        // Step 1
         binding.btnStep1Notif.setOnClickListener { requestNotificationPermissionIfNeeded() }
         binding.btnStep1Battery.setOnClickListener { requestBatteryExemption() }
 
-        // Passo 2 (cartoes de provedor)
+        // Step 2 (provider cards)
         binding.cardProviderDuckDns.setOnClickListener { selectProvider(DnsProvider.DUCKDNS) }
         binding.cardProviderCloudflare.setOnClickListener { selectProvider(DnsProvider.CLOUDFLARE) }
         binding.cardProviderManual.setOnClickListener { selectProvider(DnsProvider.MANUAL) }
 
-        // Passo 3 (configuracao DNS + guia + link externo)
+        // Step 3 (DNS settings + guide + external link)
         binding.btnOpenDnsPortal.setOnClickListener { openDnsProviderPortal() }
 
         binding.wizEditDomain.addTextChangedListener(object : TextWatcher {
@@ -291,11 +291,11 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnStep3TestDns.setOnClickListener { testDnsConnectionInStep3() }
 
-        // Passo 4 (certificado HTTPS)
+        // Step 4 (HTTPS certificate)
         binding.btnStep4IssueCert.setOnClickListener {
             val cfg = saveWizardFields()
             if (cfg.normalizedDomain().isBlank()) {
-                Toast.makeText(this, "Volte ao passo anterior e informe o dominio.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Go back to the previous step and enter your domain.", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
             WorkerService.issueCert(this)
@@ -303,7 +303,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnStep4ImportFullchain.setOnClickListener { pickFullchainLauncher.launch(arrayOf("*/*")) }
         binding.btnStep4ImportPrivkey.setOnClickListener { pickPrivkeyLauncher.launch(arrayOf("*/*")) }
 
-        // Passo 5 (checklist Tudo Verde + link Tesla)
+        // Step 5 (All Green checklist + Tesla link)
         binding.btnStep5Hotspot.setOnClickListener { openHotspotSettings() }
         binding.btnStep5SyncDns.setOnClickListener {
             saveWizardFields()
@@ -326,11 +326,11 @@ class MainActivity : AppCompatActivity() {
             3 -> {
                 val cfg = saveWizardFields()
                 if (cfg.normalizedDomain().isBlank()) {
-                    Toast.makeText(this, "Informe o seu dominio antes de continuar.", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "Enter your domain before continuing.", Toast.LENGTH_LONG).show()
                     return
                 }
                 if (selectedProvider != DnsProvider.MANUAL && cfg.dnsApiToken.isBlank()) {
-                    Toast.makeText(this, "Cole o token do provedor DNS antes de continuar.", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "Paste your DNS provider token before continuing.", Toast.LENGTH_LONG).show()
                     return
                 }
                 goToStep(4)
@@ -340,13 +340,13 @@ class MainActivity : AppCompatActivity() {
                 val cert = CertInspector.inspect(prefs.fullchainFile, prefs.privkeyFile, cfg.normalizedDomain())
                 if (!cert.valid || !cert.matchesDomain) {
                     MaterialAlertDialogBuilder(this)
-                        .setTitle("Certificado ainda nao esta pronto")
+                        .setTitle("Certificate is not ready yet")
                         .setMessage(
-                            "O navegador do Tesla precisa de um certificado HTTPS valido para este dominio. " +
-                                "Recomendamos emitir ou importar o certificado agora antes de avancar."
+                            "The Tesla browser requires a valid HTTPS certificate for this domain. " +
+                                "We recommend issuing or importing the certificate now before continuing."
                         )
-                        .setPositiveButton("Ficar e emitir", null)
-                        .setNegativeButton("Avancar mesmo assim") { _, _ -> goToStep(5) }
+                        .setPositiveButton("Stay and issue", null)
+                        .setNegativeButton("Continue anyway") { _, _ -> goToStep(5) }
                         .show()
                     return
                 }
@@ -354,7 +354,7 @@ class MainActivity : AppCompatActivity() {
             }
             5 -> {
                 saveWizardFields(markCompleted = true)
-                Toast.makeText(this, "Configuracao concluida!", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Setup complete!", Toast.LENGTH_SHORT).show()
                 showDashboard()
                 PairingStore.pending?.let { pending ->
                     if (!pending.isExpired()) sendPairing(pending) else PairingStore.pending = null
@@ -400,11 +400,11 @@ class MainActivity : AppCompatActivity() {
             if (notifOk) R.drawable.bg_dot_green else R.drawable.bg_dot_yellow,
         )
         binding.txtStep1NotifStatus.text = if (notifOk) {
-            "Permitido! Notificacao de status pronta."
+            "Allowed! Background status notification is ready."
         } else {
-            "Toque em Permitir para o Android manter o Worker ativo."
+            "Tap Allow so Android keeps the Worker running."
         }
-        binding.btnStep1Notif.text = if (notifOk) "OK ✓" else "Permitir"
+        binding.btnStep1Notif.text = if (notifOk) "OK ✓" else "Allow"
         binding.btnStep1Notif.isEnabled = !notifOk
 
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -413,25 +413,25 @@ class MainActivity : AppCompatActivity() {
             if (batteryOk) R.drawable.bg_dot_green else R.drawable.bg_dot_yellow,
         )
         binding.txtStep1BatteryStatus.text = if (batteryOk) {
-            "Otimizacao desativada! O Worker nao sera morto com a tela apagada."
+            "Optimization disabled! Android won't kill the Worker when the screen is off."
         } else {
-            "Recomendado: evita que o Android pause o Worker no bolso."
+            "Recommended: prevents Android from pausing the Worker in your pocket."
         }
-        binding.btnStep1Battery.text = if (batteryOk) "OK ✓" else "Liberar"
+        binding.btnStep1Battery.text = if (batteryOk) "OK ✓" else "Allow"
         binding.btnStep1Battery.isEnabled = !batteryOk
     }
 
     private fun updateStep3ForProvider() {
         when (selectedProvider) {
             DnsProvider.DUCKDNS -> {
-                binding.txtStep3GuideTitle.text = "Como configurar o DuckDNS (1 minuto · gratis)"
+                binding.txtStep3GuideTitle.text = "How to set up DuckDNS (1 minute · free)"
                 binding.txtStep3GuideBody.text =
-                    "1. Toque no botao abaixo para abrir duckdns.org e faca login (Google ou GitHub).\n" +
-                        "2. Copie o token exibido no topo da pagina.\n" +
-                        "3. Em 'sub domain', crie um nome (ex.: meu-tesla-worker) e clique em 'add domain'.\n" +
-                        "4. Volte para este app, cole o dominio e o token abaixo e toque em Testar conexao."
-                binding.btnOpenDnsPortal.text = "Abrir duckdns.org ↗"
-                binding.wizLayoutDomain.hint = "Subdominio ou dominio (ex.: meu-tesla-worker)"
+                    "1. Tap the button below to open duckdns.org and sign in (Google or GitHub).\n" +
+                        "2. Copy the token shown at the top of the page.\n" +
+                        "3. Under 'sub domain', pick a name (e.g. my-tesla-worker) and click 'add domain'.\n" +
+                        "4. Come back here, paste your domain and token below, and tap Test Connection."
+                binding.btnOpenDnsPortal.text = "Open duckdns.org ↗"
+                binding.wizLayoutDomain.hint = "Subdomain or domain (e.g. my-tesla-worker)"
                 binding.wizLayoutDnsToken.visibility = View.VISIBLE
                 binding.wizLayoutDnsToken.hint = "DuckDNS Token"
                 binding.wizLayoutZoneId.visibility = View.GONE
@@ -439,15 +439,15 @@ class MainActivity : AppCompatActivity() {
                 binding.layoutStep3TestResult.visibility = View.VISIBLE
             }
             DnsProvider.CLOUDFLARE -> {
-                binding.txtStep3GuideTitle.text = "Como configurar a Cloudflare DNS"
+                binding.txtStep3GuideTitle.text = "How to set up Cloudflare DNS"
                 binding.txtStep3GuideBody.text =
-                    "1. Toque no botao abaixo para abrir Cloudflare > API Tokens.\n" +
-                        "2. Toque em 'Create Token' e escolha o modelo 'Edit zone DNS'.\n" +
-                        "3. Em Permissions, deixe 'Zone -> DNS -> Edit' e adicione 'Zone -> Zone -> Read'.\n" +
-                        "4. Em Zone Resources, selecione o seu dominio e crie o token.\n" +
-                        "5. Volte aqui, cole o subdominio (ex.: cell.seudominio.com) e o token, e teste."
-                binding.btnOpenDnsPortal.text = "Abrir Cloudflare API Tokens ↗"
-                binding.wizLayoutDomain.hint = "Subdominio completo (ex.: cell.seudominio.com)"
+                    "1. Tap the button below to open Cloudflare > API Tokens.\n" +
+                        "2. Tap 'Create Token' and pick the 'Edit zone DNS' template.\n" +
+                        "3. Under Permissions, keep 'Zone -> DNS -> Edit' and add 'Zone -> Zone -> Read'.\n" +
+                        "4. Under Zone Resources, select your domain and create the token.\n" +
+                        "5. Come back here, paste your subdomain (e.g. phone.yourdomain.com) and token, then test."
+                binding.btnOpenDnsPortal.text = "Open Cloudflare API Tokens ↗"
+                binding.wizLayoutDomain.hint = "Full subdomain (e.g. phone.yourdomain.com)"
                 binding.wizLayoutDnsToken.visibility = View.VISIBLE
                 binding.wizLayoutDnsToken.hint = "Cloudflare API Token (Zone:DNS:Edit)"
                 binding.wizLayoutZoneId.visibility = View.VISIBLE
@@ -455,13 +455,13 @@ class MainActivity : AppCompatActivity() {
                 binding.layoutStep3TestResult.visibility = View.VISIBLE
             }
             DnsProvider.MANUAL -> {
-                binding.txtStep3GuideTitle.text = "Como configurar no modo Manual"
+                binding.txtStep3GuideTitle.text = "How to set up Manual mode"
                 binding.txtStep3GuideBody.text =
-                    "1. No painel do seu provedor DNS, crie um registro A apontando para o IP local do Hotspot.\n" +
-                        "2. Emita o certificado SSL/TLS (fullchain.pem + privkey.pem) via DNS-01 (Certbot ou acme.sh).\n" +
-                        "3. Informe o dominio abaixo e importe os dois arquivos PEM no proximo passo."
-                binding.btnOpenDnsPortal.text = "Ver documentacao Let's Encrypt DNS-01 ↗"
-                binding.wizLayoutDomain.hint = "Dominio do certificado (ex.: cell.seudominio.com)"
+                    "1. In your DNS provider panel, create an A record pointing to your Hotspot local IP.\n" +
+                        "2. Issue an SSL/TLS certificate (fullchain.pem + privkey.pem) via DNS-01 (Certbot or acme.sh).\n" +
+                        "3. Enter the domain below and import both PEM files in the next step."
+                binding.btnOpenDnsPortal.text = "Read Let's Encrypt DNS-01 docs ↗"
+                binding.wizLayoutDomain.hint = "Certificate domain (e.g. phone.yourdomain.com)"
                 binding.wizLayoutDnsToken.visibility = View.GONE
                 binding.wizLayoutZoneId.visibility = View.GONE
                 binding.btnStep3TestDns.visibility = View.GONE
@@ -471,7 +471,7 @@ class MainActivity : AppCompatActivity() {
         updateStep3DomainPreview()
         if (!step3DnsTestedOk) {
             binding.dotStep3Test.setBackgroundResource(R.drawable.bg_dot_gray)
-            binding.txtStep3TestStatus.text = "Preencha os campos acima e toque em Testar conexao."
+            binding.txtStep3TestStatus.text = "Fill in the fields above and tap Test Connection."
             binding.txtStep3TestStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
         }
     }
@@ -481,7 +481,7 @@ class MainActivity : AppCompatActivity() {
         val tempCfg = prefs.load().copy(dnsProvider = selectedProvider, domain = raw)
         val url = tempCfg.publicUrl()
         binding.txtStep3DomainPreview.text = if (url.isNotBlank()) {
-            "Endereco final do Worker: $url"
+            "Final Worker URL: $url"
         } else {
             ""
         }
@@ -496,7 +496,7 @@ class MainActivity : AppCompatActivity() {
         runCatching {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         }.onFailure {
-            Toast.makeText(this, "Abra no navegador: $url", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Open in browser: $url", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -504,13 +504,13 @@ class MainActivity : AppCompatActivity() {
         val cfg = saveWizardFields()
         val domain = cfg.normalizedDomain()
         if (domain.isBlank() || cfg.dnsApiToken.isBlank()) {
-            Toast.makeText(this, "Preencha o dominio e o token primeiro.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Fill in the domain and token first.", Toast.LENGTH_SHORT).show()
             return
         }
 
         binding.btnStep3TestDns.isEnabled = false
         binding.dotStep3Test.setBackgroundResource(R.drawable.bg_dot_yellow)
-        binding.txtStep3TestStatus.text = "Testando conexao com ${selectedProvider.label}..."
+        binding.txtStep3TestStatus.text = "Testing connection to ${selectedProvider.label}..."
         binding.txtStep3TestStatus.setTextColor(ContextCompat.getColor(this, R.color.text_warn))
 
         val localIp = WorkerRuntimeState.state.value.detectedIp.ifBlank { null }
@@ -530,13 +530,13 @@ class MainActivity : AppCompatActivity() {
                 if (!localIp.isNullOrBlank()) {
                     prefs.saveLastSyncedDns(domain, localIp)
                     WorkerRuntimeState.update {
-                        it.copy(dnsSyncSummary = "$domain -> $localIp (sincronizado)", dnsSynced = true)
+                        it.copy(dnsSyncSummary = "$domain -> $localIp (synced)", dnsSynced = true)
                     }
                 }
             }.onFailure { err ->
                 step3DnsTestedOk = false
                 binding.dotStep3Test.setBackgroundResource(R.drawable.bg_dot_red)
-                binding.txtStep3TestStatus.text = "Falha: ${err.message}"
+                binding.txtStep3TestStatus.text = "Failed: ${err.message}"
                 binding.txtStep3TestStatus.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_error))
             }
         }
@@ -547,14 +547,14 @@ class MainActivity : AppCompatActivity() {
         binding.step4AcmeBox.visibility = if (isManual) View.GONE else View.VISIBLE
         binding.step4ManualBox.visibility = if (isManual) View.VISIBLE else View.GONE
         binding.txtStep4Intro.text = if (isManual) {
-            "Importe os arquivos fullchain.pem (cadeia do certificado) e privkey.pem (chave privada) gerados para o seu dominio."
+            "Import the fullchain.pem (certificate chain) and privkey.pem (private key) files generated for your domain."
         } else {
-            "Vamos gerar um certificado HTTPS real da Let's Encrypt para o seu dominio via DNS-01. Nao precisa abrir portas — leva de 30 a 90 segundos."
+            "We'll issue a real Let's Encrypt HTTPS certificate for your domain via DNS-01. No open ports needed — takes 30 to 90 seconds."
         }
     }
 
     // =========================================================================
-    // LISTENERS DO DASHBOARD + DIALOGO DE OPCOES AVANCADAS
+    // DASHBOARD LISTENERS + ADVANCED SETTINGS DIALOG
     // =========================================================================
 
     private fun setupDashboardListeners() {
@@ -585,13 +585,13 @@ class MainActivity : AppCompatActivity() {
         binding.dashBtnToggleLogs.setOnClickListener {
             dashLogsExpanded = !dashLogsExpanded
             binding.dashLogsBody.visibility = if (dashLogsExpanded) View.VISIBLE else View.GONE
-            binding.dashBtnToggleLogs.text = if (dashLogsExpanded) "Ocultar" else "Mostrar"
+            binding.dashBtnToggleLogs.text = if (dashLogsExpanded) "Hide" else "Show"
         }
         binding.dashBtnClearLogs.setOnClickListener { WorkerRuntimeState.clearLogs() }
         binding.dashBtnCopyLogs.setOnClickListener {
             val all = WorkerRuntimeState.state.value.logs.joinToString("\n")
             copyToClipboard("Tesla Worker Logs", all)
-            Toast.makeText(this, "Logs copiados.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Logs copied.", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -611,27 +611,27 @@ class MainActivity : AppCompatActivity() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         val ignoring = pm.isIgnoringBatteryOptimizations(packageName)
         dlgBinding.advBtnBatteryOpt.text = if (ignoring) {
-            "Otimizacao de bateria: Desativada (OK)"
+            "Battery optimization: Disabled (OK)"
         } else {
-            "Desativar otimizacao de bateria"
+            "Disable battery optimization"
         }
         dlgBinding.advBtnBatteryOpt.isEnabled = !ignoring
         dlgBinding.advBtnBatteryOpt.setOnClickListener { requestBatteryExemption() }
 
         dlgBinding.advBtnGenerateToken.setOnClickListener {
             dlgBinding.advEditWorkerToken.setText(WorkerPrefs.generateStrongToken())
-            Toast.makeText(this, "Novo token gerado (toque em Salvar).", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "New token generated (tap Save).", Toast.LENGTH_SHORT).show()
         }
 
         MaterialAlertDialogBuilder(this)
-            .setTitle("Opcoes avancadas")
+            .setTitle("Advanced Settings")
             .setView(dlgBinding.root)
-            .setNegativeButton("Cancelar", null)
-            .setPositiveButton("Salvar") { _, _ ->
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ ->
                 val portNum = dlgBinding.advEditPort.text?.toString()?.trim()?.toIntOrNull() ?: cfg.port
                 val tok = dlgBinding.advEditWorkerToken.text?.toString()?.trim().orEmpty()
                 if (tok.length < 16) {
-                    Toast.makeText(this, "WORKER_TOKEN precisa ter ao menos 16 caracteres.", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "WORKER_TOKEN must be at least 16 characters long.", Toast.LENGTH_LONG).show()
                     return@setPositiveButton
                 }
                 val updated = cfg.copy(
@@ -646,13 +646,13 @@ class MainActivity : AppCompatActivity() {
                 )
                 prefs.save(updated)
                 refreshLocalDiagnostics()
-                Toast.makeText(this, "Opcoes salvas.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Settings saved.", Toast.LENGTH_SHORT).show()
             }
             .show()
     }
 
     // =========================================================================
-    // RENDERIZACAO REATIVA ("TUDO VERDE!")
+    // REACTIVE RENDERING ("ALL GREEN!")
     // =========================================================================
 
     private fun observeRuntimeState() {
@@ -668,7 +668,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderSnapshot(snap: WorkerUiSnapshot) {
         val cfg = prefs.load()
         val domain = cfg.normalizedDomain()
-        val urlText = snap.publicUrl.ifBlank { cfg.publicUrl().ifBlank { "Configure um dominio" } }
+        val urlText = snap.publicUrl.ifBlank { cfg.publicUrl().ifBlank { "Configure a domain" } }
         val cert = snap.certStatus ?: CertInspector.inspect(prefs.fullchainFile, prefs.privkeyFile, domain)
 
         val certOk = cert.exists && cert.valid && cert.matchesDomain && !cert.isStaging
@@ -679,20 +679,20 @@ class MainActivity : AppCompatActivity() {
         val allGreen = hotspotOk && dnsOk && certOk && workerOk && healthOk
 
         val hotspotText = if (hotspotOk) {
-            val tag = if (snap.isHotspotInterface) "Hotspot" else "Wi-Fi local"
+            val tag = if (snap.isHotspotInterface) "Hotspot" else "Local Wi-Fi"
             "${snap.detectedIp} (${snap.detectedInterface} · $tag)"
         } else {
-            "Ligue o Hotspot Wi-Fi do Android"
+            "Turn on Android Wi-Fi Hotspot"
         }
 
         val logsText = if (snap.logs.isEmpty()) {
-            "Sem logs ainda."
+            "No logs yet."
         } else {
             snap.logs.joinToString("\n")
         }
 
-        // --- Atualiza Passo 4 (Certificado) ---
-        val certIssuing = snap.busyAction?.contains("certificado", ignoreCase = true) == true
+        // --- Update Step 4 (Certificate) ---
+        val certIssuing = snap.busyAction?.contains("certificate", ignoreCase = true) == true
         binding.step4CertProgress.visibility = if (certIssuing) View.VISIBLE else View.GONE
         binding.btnStep4IssueCert.isEnabled = !certIssuing
         binding.txtStep4CertStatus.text = if (certIssuing) snap.busyAction else cert.formatSummary(domain)
@@ -705,20 +705,20 @@ class MainActivity : AppCompatActivity() {
         }
         binding.dotStep4Cert.setBackgroundResource(certDotRes)
         binding.txtStep4CertTitle.text = when {
-            certIssuing -> "Emitindo certificado Let's Encrypt..."
-            certOk -> "Certificado HTTPS valido! ✓"
-            cert.exists && cert.isStaging -> "Certificado Staging (use Producao p/ o carro)"
-            else -> "Certificado HTTPS pendente"
+            certIssuing -> "Issuing Let's Encrypt certificate..."
+            certOk -> "Valid HTTPS certificate! ✓"
+            cert.exists && cert.isStaging -> "Staging certificate (use Production for the car)"
+            else -> "HTTPS certificate pending"
         }
         binding.btnStep4IssueCert.text = if (certOk) {
-            "Renovar Certificado HTTPS"
+            "Renew HTTPS Certificate"
         } else {
-            "Emitir Certificado HTTPS agora"
+            "Issue HTTPS Certificate Now"
         }
         binding.txtStep4Logs.text = logsText
         binding.scrollStep4Logs.post { binding.scrollStep4Logs.fullScroll(View.FOCUS_DOWN) }
 
-        // --- Atualiza Passo 5 (Checklist Tudo Verde) ---
+        // --- Update Step 5 (All Green Checklist) ---
         binding.bannerStep5AllGreen.visibility = if (allGreen) View.VISIBLE else View.GONE
         binding.dotCheckHotspot.setBackgroundResource(
             if (hotspotOk) R.drawable.bg_dot_green else R.drawable.bg_dot_yellow,
@@ -739,24 +739,24 @@ class MainActivity : AppCompatActivity() {
             },
         )
         binding.txtCheckWorker.text = snap.busyAction ?: snap.statusDetail
-        binding.btnStep5StartWorker.text = if (workerOk || snap.status == WorkerRunStatus.STARTING) "Parar" else "Iniciar"
+        binding.btnStep5StartWorker.text = if (workerOk || snap.status == WorkerRunStatus.STARTING) "Stop" else "Start"
 
         binding.dotCheckHealth.setBackgroundResource(
             when {
                 healthOk -> R.drawable.bg_dot_green
-                snap.lastHealthDetail.startsWith("Falha") -> R.drawable.bg_dot_red
+                snap.lastHealthDetail.startsWith("Failed") -> R.drawable.bg_dot_red
                 else -> R.drawable.bg_dot_gray
             },
         )
         binding.txtCheckHealth.text = snap.lastHealthDetail
         binding.txtStep5Url.text = urlText
 
-        // --- Atualiza Dashboard Principal ---
+        // --- Update Main Dashboard ---
         val (badgeText, badgeColor, startLabel) = when (snap.status) {
-            WorkerRunStatus.RUNNING -> Triple("ATIVO (HTTPS)", R.color.status_ok, "Parar Worker")
-            WorkerRunStatus.STARTING -> Triple("INICIANDO...", R.color.status_warn, "Cancelar / Parar")
-            WorkerRunStatus.ERROR -> Triple("ERRO", R.color.status_error, "Tentar Iniciar Novamente")
-            WorkerRunStatus.STOPPED -> Triple("PARADO", R.color.status_muted, "Iniciar Worker HTTPS")
+            WorkerRunStatus.RUNNING -> Triple("ACTIVE (HTTPS)", R.color.status_ok, "Stop Worker")
+            WorkerRunStatus.STARTING -> Triple("STARTING...", R.color.status_warn, "Cancel / Stop")
+            WorkerRunStatus.ERROR -> Triple("ERROR", R.color.status_error, "Retry Start")
+            WorkerRunStatus.STOPPED -> Triple("STOPPED", R.color.status_muted, "Start HTTPS Worker")
         }
         binding.dashStatusBadge.text = badgeText
         binding.dashStatusBadge.backgroundTintList =
@@ -783,12 +783,12 @@ class MainActivity : AppCompatActivity() {
             when {
                 healthOk -> R.drawable.bg_dot_green
                 workerOk -> R.drawable.bg_dot_yellow
-                snap.lastHealthDetail.startsWith("Falha") -> R.drawable.bg_dot_red
+                snap.lastHealthDetail.startsWith("Failed") -> R.drawable.bg_dot_red
                 else -> R.drawable.bg_dot_gray
             },
         )
         binding.dashTxtHealth.text = if (healthOk) snap.lastHealthDetail else {
-            if (workerOk) "Worker ativo — toque em Testar /health" else snap.lastHealthDetail
+            if (workerOk) "Worker running — tap Test /health" else snap.lastHealthDetail
         }
 
         binding.dashBtnStartStop.text = startLabel
@@ -804,24 +804,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     // =========================================================================
-    // ACOES COMPARTILHADAS
+    // SHARED ACTIONS
     // =========================================================================
 
     private fun toggleStartStopWorker() {
         val status = WorkerRuntimeState.state.value.status
         if (status == WorkerRunStatus.RUNNING || status == WorkerRunStatus.STARTING) {
             WorkerService.stop(this)
-            WorkerRuntimeState.update { it.copy(lastHealthOk = false, lastHealthDetail = "Worker parado") }
+            WorkerRuntimeState.update { it.copy(lastHealthOk = false, lastHealthDetail = "Worker stopped") }
             return
         }
         val cfg = if (isWizardMode) saveWizardFields() else prefs.load()
         if (cfg.normalizedDomain().isBlank()) {
-            Toast.makeText(this, "Configure um dominio primeiro.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Configure a domain first.", Toast.LENGTH_LONG).show()
             showWizard(startStep = 2)
             return
         }
         if (cfg.workerToken.length < 16) {
-            Toast.makeText(this, "WORKER_TOKEN precisa ter ao menos 16 caracteres.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "WORKER_TOKEN must be at least 16 characters long.", Toast.LENGTH_LONG).show()
             return
         }
         WorkerService.start(this)
@@ -847,7 +847,7 @@ class MainActivity : AppCompatActivity() {
         val dnsFallback = if (savedDnsDomain.isNotBlank() && savedDnsIp.isNotBlank()) {
             "$savedDnsDomain -> $savedDnsIp"
         } else {
-            "Ainda nao sincronizado"
+            "Not synced yet"
         }
 
         WorkerRuntimeState.update { current ->
@@ -858,7 +858,7 @@ class MainActivity : AppCompatActivity() {
                 isHotspotInterface = isHotspot,
                 allInterfacesSummary = det.summary(),
                 certStatus = cert,
-                dnsSyncSummary = if (current.dnsSyncSummary == "Ainda nao sincronizado") dnsFallback else current.dnsSyncSummary,
+                dnsSyncSummary = if (current.dnsSyncSummary == "Not synced yet") dnsFallback else current.dnsSyncSummary,
                 dnsSynced = current.dnsSynced || dnsMatchesNow,
             )
         }
@@ -868,11 +868,11 @@ class MainActivity : AppCompatActivity() {
         val cfg = if (isWizardMode) saveWizardFields() else prefs.load()
         val baseUrl = cfg.publicUrl()
         if (baseUrl.isBlank()) {
-            Toast.makeText(this, "Configure o dominio primeiro.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Configure your domain first.", Toast.LENGTH_SHORT).show()
             return
         }
-        WorkerRuntimeState.appendLog("Testando $baseUrl/health (validando DNS + certificado TLS)...")
-        WorkerRuntimeState.update { it.copy(lastHealthOk = false, lastHealthDetail = "Testando $baseUrl/health...") }
+        WorkerRuntimeState.appendLog("Testing $baseUrl/health (verifying DNS + TLS certificate)...")
+        WorkerRuntimeState.update { it.copy(lastHealthOk = false, lastHealthDetail = "Testing $baseUrl/health...") }
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -886,19 +886,19 @@ class MainActivity : AppCompatActivity() {
                         val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
                             ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
                         if (code != 200) throw IllegalStateException("HTTP $code: $body")
-                        "HTTPS OK (HTTP 200 · TLS valido)"
+                        "HTTPS OK (HTTP 200 · valid TLS)"
                     } finally {
                         conn.disconnect()
                     }
                 }
             }
             result.onSuccess { msg ->
-                WorkerRuntimeState.appendLog("Teste HTTPS OK: $msg")
+                WorkerRuntimeState.appendLog("HTTPS test OK: $msg")
                 WorkerRuntimeState.update { it.copy(lastHealthOk = true, lastHealthDetail = msg) }
-                Toast.makeText(this@MainActivity, "Tudo verde! HTTPS OK!", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "All green! HTTPS OK!", Toast.LENGTH_SHORT).show()
             }.onFailure { err ->
-                val detail = "Falha: ${err.message ?: err.javaClass.simpleName}"
-                WorkerRuntimeState.appendLog("Teste HTTPS falhou: ${err.javaClass.simpleName}: ${err.message}")
+                val detail = "Failed: ${err.message ?: err.javaClass.simpleName}"
+                WorkerRuntimeState.appendLog("HTTPS test failed: ${err.javaClass.simpleName}: ${err.message}")
                 WorkerRuntimeState.update { it.copy(lastHealthOk = false, lastHealthDetail = detail) }
                 Toast.makeText(this@MainActivity, detail, Toast.LENGTH_LONG).show()
             }
@@ -909,30 +909,30 @@ class MainActivity : AppCompatActivity() {
         val cfg = if (isWizardMode) saveWizardFields() else prefs.load()
         val link = cfg.magicLink()
         if (link.isBlank()) {
-            Toast.makeText(this, "Configure dominio e token primeiro.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Configure domain and token first.", Toast.LENGTH_SHORT).show()
             return
         }
         copyToClipboard("Tesla Player Worker Link", link)
-        Toast.makeText(this, "Link magico do Tesla copiado!", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Tesla magic link copied!", Toast.LENGTH_SHORT).show()
     }
 
     private fun shareTeslaMagicLink() {
         val cfg = if (isWizardMode) saveWizardFields() else prefs.load()
         val link = cfg.magicLink()
         if (link.isBlank()) {
-            Toast.makeText(this, "Configure dominio e token primeiro.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Configure domain and token first.", Toast.LENGTH_SHORT).show()
             return
         }
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "Tesla Player - Link do Worker")
+            putExtra(Intent.EXTRA_SUBJECT, "Tesla Player - Worker Link")
             putExtra(Intent.EXTRA_TEXT, link)
         }
-        startActivity(Intent.createChooser(intent, "Compartilhar link do Tesla Player"))
+        startActivity(Intent.createChooser(intent, "Share Tesla Player link"))
     }
 
     // =========================================================================
-    // PAREAMENTO POR QR CODE COM O TESLA
+    // QR CODE PAIRING WITH TESLA PLAYER
     // =========================================================================
 
     private fun updatePairingBanners() {
@@ -950,17 +950,17 @@ class MainActivity : AppCompatActivity() {
         binding.bannerWizardPairing.visibility = View.VISIBLE
         binding.btnWizardPairingSend.visibility = if (ready) View.VISIBLE else View.GONE
         binding.txtWizardPairingDetail.text = if (ready) {
-            "Endereco pronto (${cfg.publicUrl()}). Toque em Enviar ou conclua o assistente para enviar ao carro."
+            "Address ready (${cfg.publicUrl()}). Tap Send or finish the wizard to send to the player."
         } else {
-            "Conclua o assistente (dominio + certificado). Ao tocar em Concluir, enviaremos automaticamente para o carro."
+            "Finish the wizard (domain + certificate). When you tap Finish, settings will be sent automatically."
         }
 
         binding.bannerDashPairing.visibility = View.VISIBLE
         binding.btnDashPairingSend.visibility = if (ready) View.VISIBLE else View.GONE
         binding.txtDashPairingDetail.text = if (ready) {
-            "Toque em Enviar p/ Tesla para mandar ${cfg.publicUrl()} + token criptografados para o carro."
+            "Tap Send to Player to push ${cfg.publicUrl()} + encrypted token."
         } else {
-            "Conclua a configuracao no Assistente para enviar o Worker ao carro."
+            "Finish setup in the Wizard to send the Worker settings."
         }
     }
 
@@ -969,14 +969,14 @@ class MainActivity : AppCompatActivity() {
         val data = intent.dataString ?: return
         val req = TeslaPairing.parse(data)
         if (req == null) {
-            Toast.makeText(this, "Link de pareamento invalido. Gere um novo QR Code no Tesla.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Invalid pairing link. Generate a new QR code in Tesla Player.", Toast.LENGTH_LONG).show()
             return
         }
-        // Evita reprocessar o mesmo QR (rotacao de tela / reabrir pelo historico).
+        // Avoid reprocessing the same QR (screen rotation / app switcher).
         if (PairingStore.isConsumed(req.topic)) return
         if (PairingStore.pending?.topic != req.topic) {
             PairingStore.pending = req
-            WorkerRuntimeState.appendLog("Pedido de pareamento recebido do Tesla (QR Code).")
+            WorkerRuntimeState.appendLog("Pairing request received from Tesla Player (QR code).")
         }
         updatePairingBanners()
         promptPairing(PairingStore.pending ?: req)
@@ -990,17 +990,17 @@ class MainActivity : AppCompatActivity() {
 
         if (url.isBlank() || token.length < 16) {
             MaterialAlertDialogBuilder(this)
-                .setTitle("O Tesla esta aguardando")
+                .setTitle("Tesla Player is waiting")
                 .setMessage(
-                    "Recebemos o QR Code do Tesla, mas o Worker ainda nao esta configurado neste celular.\n\n" +
-                        "Conclua o assistente (dominio + certificado). Ao tocar em \"Concluir\" no ultimo passo, " +
-                        "a configuracao sera enviada automaticamente para o Tesla.\n\n" +
-                        "O QR Code do Tesla vale por 30 minutos.",
+                    "We received the pairing QR code, but the Worker is not configured on this phone yet.\n\n" +
+                        "Complete the setup wizard (domain + certificate). When you tap \"Finish\" on the last step, " +
+                        "your settings will be sent automatically.\n\n" +
+                        "The QR code stays valid for 30 minutes.",
                 )
-                .setPositiveButton("Configurar agora") { _, _ ->
+                .setPositiveButton("Set up now") { _, _ ->
                     if (!isWizardMode) showWizard(startStep = 1)
                 }
-                .setNegativeButton("Cancelar") { _, _ ->
+                .setNegativeButton("Cancel") { _, _ ->
                     PairingStore.pending = null
                     updatePairingBanners()
                 }
@@ -1013,19 +1013,19 @@ class MainActivity : AppCompatActivity() {
         val certWarning = if (certOk) {
             ""
         } else {
-            "\n\n⚠ O certificado HTTPS ainda nao esta valido. O Tesla vai receber a configuracao, " +
-                "mas so conecta quando o certificado estiver OK (passo 4 do assistente)."
+            "\n\n⚠ The HTTPS certificate is not valid yet. Tesla Player will receive the settings, " +
+                "but will only connect once the certificate is valid (wizard step 4)."
         }
 
         MaterialAlertDialogBuilder(this)
-            .setTitle("Enviar configuracao para o Tesla?")
+            .setTitle("Send settings to Tesla Player?")
             .setMessage(
-                "Endereco do Worker:\n$url\n\n" +
-                    "O token vai criptografado ponta a ponta: so a tela do Tesla que mostrou o QR consegue ler." +
+                "Worker address:\n$url\n\n" +
+                    "Your token is end-to-end encrypted: only the screen showing the QR code can decrypt it." +
                     certWarning,
             )
-            .setPositiveButton("Enviar para o Tesla") { _, _ -> sendPairing(req) }
-            .setNegativeButton("Agora nao", null)
+            .setPositiveButton("Send to Player") { _, _ -> sendPairing(req) }
+            .setNegativeButton("Not now", null)
             .show()
     }
 
@@ -1034,8 +1034,8 @@ class MainActivity : AppCompatActivity() {
             PairingStore.pending = null
             updatePairingBanners()
             MaterialAlertDialogBuilder(this)
-                .setTitle("QR Code expirado")
-                .setMessage("No Tesla, toque em \"Novo QR Code\" e leia novamente com a camera do celular.")
+                .setTitle("QR Code expired")
+                .setMessage("In Tesla Player, tap \"New QR code\" and scan it again with your phone camera.")
                 .setPositiveButton("OK", null)
                 .show()
             return
@@ -1048,7 +1048,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        Toast.makeText(this, "Enviando configuracao para o Tesla...", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Sending settings to Tesla Player...", Toast.LENGTH_SHORT).show()
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching { TeslaPairing.send(req, url, token) }
@@ -1057,19 +1057,19 @@ class MainActivity : AppCompatActivity() {
                 PairingStore.markConsumed(req.topic)
                 PairingStore.pending = null
                 updatePairingBanners()
-                WorkerRuntimeState.appendLog("Configuracao enviada ao Tesla via QR Code (criptografada).")
+                WorkerRuntimeState.appendLog("Settings sent to Tesla Player via QR code (encrypted).")
                 showPairingSuccessDialog()
             }.onFailure { err ->
-                WorkerRuntimeState.appendLog("Falha ao enviar pareamento: ${err.javaClass.simpleName}: ${err.message}")
+                WorkerRuntimeState.appendLog("Failed to send pairing: ${err.javaClass.simpleName}: ${err.message}")
                 if (isFinishing || isDestroyed) return@onFailure
                 MaterialAlertDialogBuilder(this@MainActivity)
-                    .setTitle("Nao foi possivel enviar")
+                    .setTitle("Could not send")
                     .setMessage(
-                        "Verifique se o celular tem internet (dados moveis) e tente de novo.\n\n" +
-                            "Detalhe: ${err.message ?: err.javaClass.simpleName}",
+                        "Make sure your phone has internet access and the QR code is still open on the player screen, then try again.\n\n" +
+                            "Details: ${err.message ?: err.javaClass.simpleName}",
                     )
-                    .setPositiveButton("Tentar de novo") { _, _ -> sendPairing(req) }
-                    .setNegativeButton("Cancelar", null)
+                    .setPositiveButton("Retry") { _, _ -> sendPairing(req) }
+                    .setNegativeButton("Cancel", null)
                     .show()
             }
         }
@@ -1081,27 +1081,27 @@ class MainActivity : AppCompatActivity() {
         val workerRunning = snap.status == WorkerRunStatus.RUNNING || snap.status == WorkerRunStatus.STARTING
         val hotspotOn = snap.detectedIp.isNotBlank()
         val next = buildList {
-            if (!hotspotOn) add("• Ligue o Hotspot (roteador Wi-Fi) e conecte o Tesla nele.")
-            if (!workerRunning) add("• Inicie o Worker neste app.")
+            if (!hotspotOn) add("• Turn on Mobile Hotspot and connect your Tesla Wi-Fi to it.")
+            if (!workerRunning) add("• Start the Worker in this app.")
         }
         val message = buildString {
-            append("O Tesla recebeu o endereco e o token do Worker e ja esta configurado.")
+            append("Tesla Player received your Worker address and token and is now configured.")
             if (next.isNotEmpty()) {
-                append("\n\nFalta pouco para ficar tudo verde:\n")
+                append("\n\nAlmost ready for all green:\n")
                 append(next.joinToString("\n"))
             }
         }
         val builder = MaterialAlertDialogBuilder(this)
-            .setTitle("Enviado para o Tesla ✓")
+            .setTitle("Sent to Tesla Player ✓")
             .setMessage(message)
         if (!workerRunning) {
-            builder.setPositiveButton("Iniciar Worker") { _, _ -> toggleStartStopWorker() }
-            builder.setNegativeButton("Fechar", null)
+            builder.setPositiveButton("Start Worker") { _, _ -> toggleStartStopWorker() }
+            builder.setNegativeButton("Close", null)
         } else {
             builder.setPositiveButton("OK", null)
         }
         if (!hotspotOn) {
-            builder.setNeutralButton("Abrir Hotspot") { _, _ -> openHotspotSettings() }
+            builder.setNeutralButton("Open Hotspot") { _, _ -> openHotspotSettings() }
         }
         builder.show()
     }
@@ -1112,9 +1112,9 @@ class MainActivity : AppCompatActivity() {
                 runCatching {
                     val content = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
                         it.readText()
-                    } ?: throw IllegalStateException("Nao foi possivel ler o arquivo selecionado.")
+                    } ?: throw IllegalStateException("Could not read the selected file.")
                     if (!content.contains("-----BEGIN ")) {
-                        throw IllegalArgumentException("$label nao parece estar em formato PEM.")
+                        throw IllegalArgumentException("$label does not appear to be in PEM format.")
                     }
                     AcmeCrypto.atomicWriteText(target, content.trim() + "\n")
                     if (label.contains("key")) {
@@ -1124,12 +1124,12 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             res.onSuccess {
-                WorkerRuntimeState.appendLog("$label importado com sucesso.")
+                WorkerRuntimeState.appendLog("$label imported successfully.")
                 refreshLocalDiagnostics()
-                Toast.makeText(this@MainActivity, "$label importado!", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "$label imported!", Toast.LENGTH_SHORT).show()
             }.onFailure { err ->
-                WorkerRuntimeState.appendLog("Erro ao importar $label: ${err.message}")
-                Toast.makeText(this@MainActivity, "Erro: ${err.message}", Toast.LENGTH_LONG).show()
+                WorkerRuntimeState.appendLog("Error importing $label: ${err.message}")
+                Toast.makeText(this@MainActivity, "Error: ${err.message}", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -1146,7 +1146,7 @@ class MainActivity : AppCompatActivity() {
                 return
             }
         }
-        Toast.makeText(this, "Abra Configuracoes > Roteador Wi-Fi manualmente.", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, "Open Settings > Mobile Hotspot manually.", Toast.LENGTH_LONG).show()
     }
 
     @SuppressLint("BatteryLife")

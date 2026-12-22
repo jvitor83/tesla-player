@@ -75,7 +75,7 @@ class WorkerService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_SYNC_DNS -> {
-                if (!isPythonRunning()) promoteToForeground("Sincronizando DNS do Hotspot...")
+                if (!isPythonRunning()) promoteToForeground("Syncing Hotspot DNS...")
                 scope.launch {
                     syncDnsNow(force = true)
                     if (!isPythonRunning()) {
@@ -86,7 +86,7 @@ class WorkerService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_ISSUE_CERT -> {
-                if (!isPythonRunning()) promoteToForeground("Emitindo certificado Let's Encrypt...")
+                if (!isPythonRunning()) promoteToForeground("Issuing Let's Encrypt certificate...")
                 scope.launch {
                     issueOrRenewCertNow(force = true)
                     if (!isPythonRunning()) {
@@ -97,7 +97,7 @@ class WorkerService : Service() {
                 return START_NOT_STICKY
             }
             else -> {
-                promoteToForeground("Iniciando Tesla Worker HTTPS...")
+                promoteToForeground("Starting Tesla Worker HTTPS...")
                 scope.launch {
                     startWorkerInternal()
                 }
@@ -117,7 +117,7 @@ class WorkerService : Service() {
         releaseLocks()
         WorkerRuntimeState.update {
             if (it.status != WorkerRunStatus.ERROR) {
-                it.copy(status = WorkerRunStatus.STOPPED, statusDetail = "Parado", busyAction = null)
+                it.copy(status = WorkerRunStatus.STOPPED, statusDetail = "Stopped", busyAction = null)
             } else {
                 it.copy(busyAction = null)
             }
@@ -129,7 +129,7 @@ class WorkerService : Service() {
 
     private fun ensurePython(): PyObject {
         if (!Python.isStarted()) {
-            WorkerRuntimeState.appendLog("Inicializando runtime Python (Chaquopy)...")
+            WorkerRuntimeState.appendLog("Starting Python runtime (Chaquopy)...")
             Python.start(AndroidPlatform(applicationContext))
         }
         return Python.getInstance().getModule("android_worker")
@@ -146,26 +146,26 @@ class WorkerService : Service() {
         val publicUrl = config.publicUrl()
 
         if (domain.isBlank()) {
-            failStart("Configure um dominio (DuckDNS, Cloudflare ou Manual) antes de iniciar.")
+            failStart("Configure a domain (DuckDNS, Cloudflare, or Manual) before starting.")
             return
         }
         if (config.workerToken.trim().length < 16) {
-            failStart("WORKER_TOKEN deve ter pelo menos 16 caracteres.")
+            failStart("WORKER_TOKEN must be at least 16 characters long.")
             return
         }
 
         WorkerRuntimeState.update {
             it.copy(
                 status = WorkerRunStatus.STARTING,
-                statusDetail = "Preparando DNS, certificado e Python...",
+                statusDetail = "Preparing DNS, certificate, and Python...",
                 publicUrl = publicUrl,
-                busyAction = "Iniciando...",
+                busyAction = "Starting...",
             )
         }
         requestTileRefresh()
 
         try {
-            // 1. Verifica / emite certificado TLS valido
+            // 1. Inspect / issue valid TLS certificate
             var certStatus = CertInspector.inspect(prefs.fullchainFile, prefs.privkeyFile, domain)
             WorkerRuntimeState.update { it.copy(certStatus = certStatus) }
 
@@ -175,33 +175,33 @@ class WorkerService : Service() {
                 if (config.dnsProvider == DnsProvider.MANUAL) {
                     if (!certStatus.exists || !certStatus.valid) {
                         throw IllegalStateException(
-                            "Certificado ausente ou invalido no modo Manual. Importe fullchain.pem e privkey.pem."
+                            "Certificate missing or invalid in Manual mode. Import fullchain.pem and privkey.pem."
                         )
                     }
                 } else {
-                    updateForegroundNotification("Emitindo certificado Let's Encrypt para $domain...")
+                    updateForegroundNotification("Issuing Let's Encrypt certificate for $domain...")
                     runAcmeIssuance(config, domain)
                     certStatus = CertInspector.inspect(prefs.fullchainFile, prefs.privkeyFile, domain)
                     WorkerRuntimeState.update { it.copy(certStatus = certStatus) }
                     if (!certStatus.valid) {
-                        throw IllegalStateException("Certificado emitido parece invalido: ${certStatus.error}")
+                        throw IllegalStateException("Issued certificate appears invalid: ${certStatus.error}")
                     }
                 }
             }
 
-            // 2. Detecta IP do Hotspot e sincroniza DNS A (se configurado)
+            // 2. Detect Hotspot IP and sync DNS A record (if configured)
             if (config.autoSyncDns && config.dnsProvider != DnsProvider.MANUAL) {
-                updateForegroundNotification("Sincronizando DNS ($domain) com IP do Hotspot...")
+                updateForegroundNotification("Syncing DNS ($domain) to Hotspot IP...")
                 runCatching { performDnsSync(config, domain, force = false) }
                     .onFailure { err ->
-                        WorkerRuntimeState.appendLog("Aviso ao sincronizar DNS na partida: ${err.message}")
+                        WorkerRuntimeState.appendLog("Warning syncing DNS on startup: ${err.message}")
                     }
             } else {
                 refreshDetectedIp(config)
             }
 
-            // 3. Inicia o servidor HTTPS envolvendo worker/server.py
-            updateForegroundNotification("Subindo servidor HTTPS na porta ${config.port}...")
+            // 3. Start HTTPS server wrapping worker/server.py
+            updateForegroundNotification("Starting HTTPS server on port ${config.port}...")
             acquireLocks()
             val pyMod = ensurePython()
             pyMod.callAttr(
@@ -220,13 +220,13 @@ class WorkerService : Service() {
             WorkerRuntimeState.update {
                 it.copy(
                     status = WorkerRunStatus.RUNNING,
-                    statusDetail = "HTTPS ativo em $publicUrl",
+                    statusDetail = "HTTPS active at $publicUrl",
                     publicUrl = publicUrl,
                     busyAction = null,
                 )
             }
-            val ipNow = WorkerRuntimeState.state.value.detectedIp.ifBlank { "aguardando Hotspot" }
-            updateForegroundNotification("Ativo: $publicUrl ($ipNow)")
+            val ipNow = WorkerRuntimeState.state.value.detectedIp.ifBlank { "waiting for Hotspot" }
+            updateForegroundNotification("Active: $publicUrl ($ipNow)")
             startWatchers()
             requestTileRefresh()
         } catch (err: Exception) {
@@ -235,7 +235,7 @@ class WorkerService : Service() {
     }
 
     private fun failStart(reason: String) {
-        WorkerRuntimeState.appendLog("ERRO ao iniciar: $reason")
+        WorkerRuntimeState.appendLog("START ERROR: $reason")
         releaseLocks()
         WorkerRuntimeState.update {
             it.copy(
@@ -261,7 +261,7 @@ class WorkerService : Service() {
         releaseLocks()
         lastSyncedIpInSession = null
         WorkerRuntimeState.update {
-            it.copy(status = WorkerRunStatus.STOPPED, statusDetail = "Parado", busyAction = null)
+            it.copy(status = WorkerRunStatus.STOPPED, statusDetail = "Stopped", busyAction = null)
         }
         requestTileRefresh()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -271,20 +271,20 @@ class WorkerService : Service() {
         val config = prefs.load()
         val domain = config.normalizedDomain()
         if (domain.isBlank()) {
-            WorkerRuntimeState.appendLog("Configure um dominio antes de sincronizar DNS.")
+            WorkerRuntimeState.appendLog("Configure a domain before syncing DNS.")
             return
         }
         if (config.dnsProvider == DnsProvider.MANUAL) {
             refreshDetectedIp(config)
-            WorkerRuntimeState.appendLog("Modo Manual: atualize o registro A no seu DNS para ${WorkerRuntimeState.state.value.detectedIp}.")
+            WorkerRuntimeState.appendLog("Manual mode: point your DNS A record to ${WorkerRuntimeState.state.value.detectedIp}.")
             return
         }
-        WorkerRuntimeState.update { it.copy(busyAction = "Sincronizando DNS...") }
+        WorkerRuntimeState.update { it.copy(busyAction = "Syncing DNS...") }
         try {
             performDnsSync(config, domain, force = force)
         } catch (err: Exception) {
-            WorkerRuntimeState.appendLog("ERRO DNS: ${err.message}")
-            WorkerRuntimeState.update { it.copy(dnsSyncSummary = "Erro DNS: ${err.message}", dnsSynced = false) }
+            WorkerRuntimeState.appendLog("DNS ERROR: ${err.message}")
+            WorkerRuntimeState.update { it.copy(dnsSyncSummary = "DNS error: ${err.message}", dnsSynced = false) }
         } finally {
             WorkerRuntimeState.update { it.copy(busyAction = null) }
         }
@@ -294,19 +294,19 @@ class WorkerService : Service() {
         val config = prefs.load()
         val domain = config.normalizedDomain()
         if (domain.isBlank()) {
-            WorkerRuntimeState.appendLog("Configure um dominio antes de emitir o certificado.")
+            WorkerRuntimeState.appendLog("Configure a domain before issuing a certificate.")
             return
         }
         if (config.dnsProvider == DnsProvider.MANUAL) {
-            WorkerRuntimeState.appendLog("Modo Manual: use os botoes de importar fullchain.pem e privkey.pem.")
+            WorkerRuntimeState.appendLog("Manual mode: use the buttons to import fullchain.pem and privkey.pem.")
             return
         }
         val current = CertInspector.inspect(prefs.fullchainFile, prefs.privkeyFile, domain)
         if (!force && current.valid && !current.needsRenewal && current.matchesDomain) {
-            WorkerRuntimeState.appendLog("Certificado ainda valido (${current.daysRemaining} dias restantes).")
+            WorkerRuntimeState.appendLog("Certificate is still valid (${current.daysRemaining} days remaining).")
             return
         }
-        WorkerRuntimeState.update { it.copy(busyAction = "Emitindo certificado Let's Encrypt...") }
+        WorkerRuntimeState.update { it.copy(busyAction = "Issuing Let's Encrypt certificate...") }
         try {
             runAcmeIssuance(config, domain)
             val updated = CertInspector.inspect(prefs.fullchainFile, prefs.privkeyFile, domain)
@@ -319,7 +319,7 @@ class WorkerService : Service() {
                 )
             }
         } catch (err: Exception) {
-            WorkerRuntimeState.appendLog("ERRO ACME: ${err.message}")
+            WorkerRuntimeState.appendLog("ACME ERROR: ${err.message}")
         } finally {
             WorkerRuntimeState.update { it.copy(busyAction = null) }
         }
@@ -368,10 +368,10 @@ class WorkerService : Service() {
         val ip = refreshDetectedIp(config)
         if (ip.isBlank()) {
             WorkerRuntimeState.appendLog(
-                "Nenhum IP local de Hotspot detectado ainda. Ligue o Roteador Wi-Fi (Hotspot) do Android."
+                "No local Hotspot IP detected yet. Turn on Android Mobile Hotspot."
             )
             WorkerRuntimeState.update {
-                it.copy(dnsSyncSummary = "Aguardando ligar o Hotspot Wi-Fi...", dnsSynced = false)
+                it.copy(dnsSyncSummary = "Waiting for Wi-Fi Hotspot...", dnsSynced = false)
             }
             return
         }
@@ -385,21 +385,21 @@ class WorkerService : Service() {
         prefs.saveLastSyncedDns(domain, ip)
         val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
         WorkerRuntimeState.update {
-            it.copy(dnsSyncSummary = "$domain -> $ip (atualizado as $ts)", dnsSynced = true)
+            it.copy(dnsSyncSummary = "$domain -> $ip (updated at $ts)", dnsSynced = true)
         }
         if (isPythonRunning()) {
-            updateForegroundNotification("Ativo: ${config.publicUrl()} ($ip)")
+            updateForegroundNotification("Active: ${config.publicUrl()} ($ip)")
         }
     }
 
     private fun startWatchers() {
         unregisterNetworkWatchers()
 
-        // 1. Broadcast do Android quando o Hotspot Wi-Fi (SoftAP) muda de estado
+        // 1. Android broadcast when Wi-Fi Hotspot (SoftAP) state changes
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 scope.launch {
-                    delay(2_000) // Aguarda a interface ap0/swlan0 receber IP
+                    delay(2_000) // Wait for ap0/swlan0 to get an IP
                     checkHotspotAndSync()
                 }
             }
@@ -413,7 +413,7 @@ class WorkerService : Service() {
         }
         apReceiver = receiver
 
-        // 2. NetworkCallback para detectar mudancas de interface/rede
+        // 2. NetworkCallback for interface/network changes
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         if (cm != null) {
             val cb = object : ConnectivityManager.NetworkCallback() {
@@ -436,14 +436,14 @@ class WorkerService : Service() {
             }
         }
 
-        // 3. Verificacao periodica leve (15s para IP do Hotspot + checagem de renovacao a cada 12h)
+        // 3. Lightweight periodic check (15s for Hotspot IP + 12h cert renewal check)
         monitorJob?.cancel()
         monitorJob = scope.launch {
             var lastCertCheckAt = System.currentTimeMillis()
             while (isActive) {
                 delay(15_000)
                 if (!isPythonRunning()) {
-                    WorkerRuntimeState.appendLog("Servidor Python parou inesperadamente.")
+                    WorkerRuntimeState.appendLog("Python server stopped unexpectedly.")
                     stopSelf()
                     break
                 }
@@ -468,7 +468,7 @@ class WorkerService : Service() {
             if (ip != lastSyncedIpInSession || domain != lastSyncedDomainInSession) {
                 opMutex.withLock {
                     runCatching { performDnsSync(cfg, domain, force = false) }
-                        .onFailure { WorkerRuntimeState.appendLog("Aviso auto-DNS: ${it.message}") }
+                        .onFailure { WorkerRuntimeState.appendLog("Auto-DNS warning: ${it.message}") }
                 }
             }
         }
@@ -521,7 +521,7 @@ class WorkerService : Service() {
             "Tesla Player Worker",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Mantem o gateway HTTPS do Tesla Player ativo enquanto o Hotspot compartilha internet."
+            description = "Keeps the Tesla Player HTTPS gateway running while your Hotspot shares internet."
             setShowBadge(false)
         }
         nm.createNotificationChannel(ch)
@@ -557,7 +557,7 @@ class WorkerService : Service() {
             .setOnlyAlertOnce(true)
             .setContentIntent(openIntent)
             .addAction(0, "Sync DNS", syncIntent)
-            .addAction(0, "Parar", stopIntent)
+            .addAction(0, "Stop", stopIntent)
             .build()
     }
 

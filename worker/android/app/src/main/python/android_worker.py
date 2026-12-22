@@ -45,13 +45,13 @@ def _emit(msg):
 
 def _build_tls_context(cert_file, key_file):
     if not cert_file or not os.path.isfile(cert_file):
-        raise FileNotFoundError(f"Certificado nao encontrado: {cert_file}")
+        raise FileNotFoundError(f"Certificate not found: {cert_file}")
     if not key_file or not os.path.isfile(key_file):
-        raise FileNotFoundError(f"Chave privada nao encontrada: {key_file}")
+        raise FileNotFoundError(f"Private key not found: {key_file}")
 
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-    # Desabilita compressao TLS (CRIME) e prioriza cifras modernas
+    # Disable TLS compression (CRIME)
     if hasattr(ssl, "OP_NO_COMPRESSION"):
         ctx.options |= ssl.OP_NO_COMPRESSION
     ctx.load_cert_chain(certfile=cert_file, keyfile=key_file)
@@ -73,7 +73,7 @@ def _load_server_module(host, port, token, proxy_ttl):
 
         _server_mod = srv
     else:
-        # O processo Python do Chaquopy persiste entre Parar/Iniciar no Android.
+        # Chaquopy keeps the Python process alive across Stop/Start on Android.
         _server_mod.HOST = host
         _server_mod.PORT = int(port)
         _server_mod.WORKER_TOKEN = token
@@ -97,15 +97,14 @@ def _make_server_classes(server_mod, public_url, access_log):
                 "Access-Control-Allow-Headers",
                 "Range, Content-Type, Authorization, X-IPTV-User-Agent, X-IPTV-Referer, X-IPTV-Accept-Gzip",
             )
-            # Necessario para Private Network Access (PNA) do Chromium/Tesla:
-            # pagina HTTPS publica (GitHub Pages) -> HTTPS em IP privado do Hotspot.
+            # Required for Chromium / Tesla Private Network Access (PNA):
+            # public HTTPS page (GitHub Pages) -> HTTPS on local Hotspot IP.
             self.send_header("Access-Control-Allow-Private-Network", "true")
             self.send_header("Access-Control-Max-Age", "86400")
             self.send_header("Content-Length", "0")
             self.end_headers()
 
         def end_headers(self):
-            # Se o navegador incluir o cabecalho PNA em GET/HEAD, devolve permissao.
             if (self.headers.get("Access-Control-Request-Private-Network") or "").lower() == "true":
                 if self.command != "OPTIONS":
                     self.send_header("Access-Control-Allow-Private-Network", "true")
@@ -115,7 +114,7 @@ def _make_server_classes(server_mod, public_url, access_log):
             status = str(args[1]) if len(args) > 1 else "-"
             is_error = status.isdigit() and int(status) >= 400
             if access_log or is_error:
-                # Nunca registra a query string (pode conter ?token= ou assinaturas).
+                # Never log query strings (may contain ?token= or signatures).
                 path_only = (self.path or "").split("?", 1)[0]
                 _emit(f"{self.address_string()} {self.command} {path_only} -> {status}")
 
@@ -130,8 +129,7 @@ def _make_server_classes(server_mod, public_url, access_log):
                 self._tls_ctx = new_ctx
 
         def process_request_thread(self, request, client_address):
-            # Handshake TLS por thread: evita que uma conexao TCP travada
-            # bloqueie o accept() para os demais clientes/streams.
+            # Per-thread TLS handshake so a stalled TCP connection cannot block accept().
             with self._tls_lock:
                 ctx = self._tls_ctx
             try:
@@ -139,7 +137,7 @@ def _make_server_classes(server_mod, public_url, access_log):
                 tls_conn = ctx.wrap_socket(request, server_side=True)
                 tls_conn.settimeout(None)
             except ssl.SSLError as err:
-                _emit(f"TLS handshake falhou ({client_address[0]}): {err.reason or err}")
+                _emit(f"TLS handshake failed ({client_address[0]}): {err.reason or err}")
                 try:
                     request.close()
                 except OSError:
@@ -178,15 +176,15 @@ def start_worker(
 
         token = (token or "").strip()
         if len(token) < 16:
-            raise ValueError("WORKER_TOKEN deve ter pelo menos 16 caracteres.")
+            raise ValueError("WORKER_TOKEN must be at least 16 characters long.")
 
         port = int(port)
         if not (1024 <= port <= 65535):
-            raise ValueError("No Android sem root a porta deve estar entre 1024 e 65535.")
+            raise ValueError("Port must be between 1024 and 65535 on non-rooted Android.")
 
         public_url = (public_url or "").strip().rstrip("/")
         if not public_url.startswith("https://"):
-            raise ValueError(f"public_url deve comecar com https:// (recebido: {public_url!r})")
+            raise ValueError(f"public_url must start with https:// (got: {public_url!r})")
 
         tls_ctx = _build_tls_context(cert_file, key_file)
         server_mod = _load_server_module(host, port, token, int(proxy_ttl))
@@ -197,16 +195,16 @@ def start_worker(
 
         def _serve():
             try:
-                _emit(f"Worker HTTPS ativo em https://{host}:{port} (origem: {public_url})")
+                _emit(f"HTTPS Worker active at https://{host}:{port} (origin: {public_url})")
                 httpd.serve_forever(poll_interval=0.5)
             except Exception as err:
-                _emit(f"Erro no loop do servidor: {err}")
+                _emit(f"Server loop error: {err}")
             finally:
                 try:
                     httpd.server_close()
                 except Exception:
                     pass
-                _emit("Worker HTTPS encerrado.")
+                _emit("HTTPS Worker stopped.")
 
         t = threading.Thread(target=_serve, name="tesla-worker-https", daemon=True)
         _thread = t
@@ -221,7 +219,7 @@ def reload_certificate(cert_file, key_file):
             return False
         new_ctx = _build_tls_context(cert_file, key_file)
         _httpd.swap_tls_context(new_ctx)
-        _emit("Certificado TLS recarregado a quente com sucesso.")
+        _emit("TLS certificate hot-reloaded successfully.")
         return True
 
 

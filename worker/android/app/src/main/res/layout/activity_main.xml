@@ -6,7 +6,7 @@
     android:background="@color/bg_root">
 
     <!-- ================================================================== -->
-    <!-- MODO 1: WIZARD GUIADO (5 PASSOS ATE TUDO FICAR VERDE)              -->
+    <!-- MODE 1: GUIDED WIZARD (5 STEPS TO ALL GREEN)                       -->
     <!-- ================================================================== -->
     <LinearLayout
         android:id="@+id/wizardContainer"
@@ -15,7 +15,7 @@
         android:orientation="vertical"
         android:visibility="visible">
 
-        <!-- Cabecalho do Wizard -->
+        <!-- Wizard Header -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -41,7 +41,7 @@
                         android:id="@+id/txtWizardStepCounter"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="PASSO 1 DE 5"
+                        android:text="STEP 1 OF 5"
                         android:textColor="@color/accent_blue"
                         android:textSize="11sp"
                         android:textStyle="bold" />
@@ -51,7 +51,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
-                        android:text="Bem-vindo ao Tesla Worker"
+                        android:text="Welcome to Tesla Worker"
                         android:textColor="@color/text_primary"
                         android:textSize="20sp"
                         android:textStyle="bold" />
@@ -62,7 +62,7 @@
                     style="@style/Widget.Material3.Button.TextButton"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Painel"
+                    android:text="Dashboard"
                     android:textSize="12sp"
                     android:visibility="gone" />
             </LinearLayout>
@@ -79,7 +79,7 @@
                 app:trackCornerRadius="4dp" />
         </LinearLayout>
 
-        <!-- Banner de pareamento QR pendente (visivel enquanto o Tesla aguarda) -->
+        <!-- Pending QR Pairing Banner (visible while Tesla Player is waiting) -->
         <LinearLayout
             android:id="@+id/bannerWizardPairing"
             android:layout_width="match_parent"
@@ -94,7 +94,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Tesla aguardando pareamento (QR Code)"
+                android:text="Tesla Player waiting to pair (QR Code)"
                 android:textColor="@color/text_primary"
                 android:textSize="13sp"
                 android:textStyle="bold" />
@@ -104,7 +104,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
-                android:text="Conclua o assistente para enviar automaticamente para o carro."
+                android:text="Finish the setup wizard to send settings automatically."
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
 
@@ -120,7 +120,7 @@
                     style="@style/Widget.Material3.Button.TextButton"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Dispensar"
+                    android:text="Dismiss"
                     android:textSize="12sp" />
 
                 <com.google.android.material.button.MaterialButton
@@ -128,13 +128,13 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="6dp"
-                    android:text="Enviar p/ Tesla"
+                    android:text="Send to Player"
                     android:textSize="12sp"
                     android:visibility="gone" />
             </LinearLayout>
         </LinearLayout>
 
-        <!-- Conteudo rolavel dos passos -->
+        <!-- Scrollable Step Content -->
         <ScrollView
             android:id="@+id/wizardScroll"
             android:layout_width="match_parent"
@@ -148,7 +148,7 @@
                 android:orientation="vertical"
                 android:padding="18dp">
 
-                <!-- ========== PASSO 1: BOAS-VINDAS E PREPARACAO ========== -->
+                <!-- ========== STEP 1: WELCOME & ANDROID PREP ========== -->
                 <LinearLayout
                     android:id="@+id/step1Container"
                     android:layout_width="match_parent"
@@ -159,7 +159,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:lineSpacingMultiplier="1.25"
-                        android:text="Este assistente vai configurar o seu celular para rodar o Worker do Tesla Player em HTTPS local enquanto o Hotspot Wi-Fi compartilha seu 4G/5G com o carro."
+                        android:text="This wizard configures your phone to run the Tesla Player Worker over local HTTPS while Mobile Hotspot shares your 4G/5G connection with the car."
                         android:textColor="@color/text_primary"
                         android:textSize="15sp" />
 
@@ -174,7 +174,7 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Por que usar no celular?"
+                            android:text="Why run the Worker on your phone?"
                             android:textColor="@color/text_primary"
                             android:textSize="13sp"
                             android:textStyle="bold" />
@@ -184,7 +184,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="6dp"
                             android:lineSpacingMultiplier="1.25"
-                            android:text="• Usa o IP movel real da sua operadora (evita bloqueios do YouTube/IPTV).\n• Video vai direto pelo Wi-Fi do Hotspot (1x dados, latencia ~2 ms).\n• Certificado Let's Encrypt valido: WebCodecs e login Google funcionam 100%."
+                            android:text="• Uses your real mobile carrier IP (avoids YouTube/IPTV datacenter blocks).\n• Video streams directly over Hotspot Wi-Fi (1x data, ~2 ms latency).\n• Real Let's Encrypt certificate: WebCodecs and Google sign-in work 100%."
                             android:textColor="@color/text_secondary"
                             android:textSize="13sp" />
                     </LinearLayout>
@@ -193,12 +193,12 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="18dp"
-                        android:text="Preparacao rapida do Android"
+                        android:text="Quick Android setup"
                         android:textColor="@color/text_primary"
                         android:textSize="15sp"
                         android:textStyle="bold" />
 
-                    <!-- Card Notificacoes -->
+                    <!-- Notifications Card -->
                     <com.google.android.material.card.MaterialCardView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -231,7 +231,7 @@
                                 <TextView
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:text="Notificacao em segundo plano"
+                                    android:text="Background notification"
                                     android:textColor="@color/text_primary"
                                     android:textSize="14sp"
                                     android:textStyle="bold" />
@@ -240,7 +240,7 @@
                                     android:id="@+id/txtStep1NotifStatus"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:text="Necessaria para o Android manter o Worker ativo."
+                                    android:text="Required so Android keeps the Worker active."
                                     android:textColor="@color/text_secondary"
                                     android:textSize="12sp" />
                             </LinearLayout>
@@ -250,12 +250,12 @@
                                 style="@style/Widget.Material3.Button.TonalButton"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="Permitir"
+                                android:text="Allow"
                                 android:textSize="12sp" />
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
 
-                    <!-- Card Bateria -->
+                    <!-- Battery Card -->
                     <com.google.android.material.card.MaterialCardView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -288,7 +288,7 @@
                                 <TextView
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:text="Bateria sem restricoes"
+                                    android:text="Unrestricted battery"
                                     android:textColor="@color/text_primary"
                                     android:textSize="14sp"
                                     android:textStyle="bold" />
@@ -297,7 +297,7 @@
                                     android:id="@+id/txtStep1BatteryStatus"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:text="Evita que o Android pare o Worker com a tela bloqueada."
+                                    android:text="Prevents Android from pausing the Worker while locked."
                                     android:textColor="@color/text_secondary"
                                     android:textSize="12sp" />
                             </LinearLayout>
@@ -307,13 +307,13 @@
                                 style="@style/Widget.Material3.Button.TonalButton"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="Liberar"
+                                android:text="Allow"
                                 android:textSize="12sp" />
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
                 </LinearLayout>
 
-                <!-- ========== PASSO 2: ESCOLHER PROVEDOR DNS ========== -->
+                <!-- ========== STEP 2: CHOOSE DNS PROVIDER ========== -->
                 <LinearLayout
                     android:id="@+id/step2Container"
                     android:layout_width="match_parent"
@@ -325,11 +325,11 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:lineSpacingMultiplier="1.25"
-                        android:text="O navegador do Tesla exige HTTPS com certificado valido. Escolha qual servico DNS voce quer usar para gerar o certificado automatico e apontar para o IP do seu Hotspot:"
+                        android:text="The Tesla browser requires HTTPS with a trusted certificate. Choose which DNS service to use for automatic certificates and Hotspot IP updates:"
                         android:textColor="@color/text_secondary"
                         android:textSize="14sp" />
 
-                    <!-- Card DuckDNS -->
+                    <!-- DuckDNS Card -->
                     <com.google.android.material.card.MaterialCardView
                         android:id="@+id/cardProviderDuckDns"
                         android:layout_width="match_parent"
@@ -370,7 +370,7 @@
                                     android:backgroundTint="@color/status_ok"
                                     android:paddingHorizontal="10dp"
                                     android:paddingVertical="3dp"
-                                    android:text="RECOMENDADO · GRATIS"
+                                    android:text="RECOMMENDED · FREE"
                                     android:textColor="#FFFFFF"
                                     android:textSize="10sp"
                                     android:textStyle="bold" />
@@ -380,13 +380,13 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="6dp"
-                                android:text="Nao precisa comprar dominio. Voce cria um endereco gratuito (ex.: meu-tesla.duckdns.org) em 1 minuto usando sua conta Google ou GitHub."
+                                android:text="No domain purchase needed. Create a free address (e.g. my-tesla.duckdns.org) in 1 minute using your Google or GitHub account."
                                 android:textColor="@color/text_secondary"
                                 android:textSize="13sp" />
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
 
-                    <!-- Card Cloudflare -->
+                    <!-- Cloudflare Card -->
                     <com.google.android.material.card.MaterialCardView
                         android:id="@+id/cardProviderCloudflare"
                         android:layout_width="match_parent"
@@ -427,7 +427,7 @@
                                     android:backgroundTint="@color/accent_blue"
                                     android:paddingHorizontal="10dp"
                                     android:paddingVertical="3dp"
-                                    android:text="DOMINIO PROPRIO"
+                                    android:text="OWN DOMAIN"
                                     android:textColor="#FFFFFF"
                                     android:textSize="10sp"
                                     android:textStyle="bold" />
@@ -437,13 +437,13 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="6dp"
-                                android:text="Ideal se voce ja tem um dominio na Cloudflare (ex.: cell.seudominio.com). Propagacao DNS muito rapida."
+                                android:text="Ideal if you already have a domain on Cloudflare (e.g. phone.yourdomain.com). Very fast DNS propagation."
                                 android:textColor="@color/text_secondary"
                                 android:textSize="13sp" />
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
 
-                    <!-- Card Manual -->
+                    <!-- Manual Card -->
                     <com.google.android.material.card.MaterialCardView
                         android:id="@+id/cardProviderManual"
                         android:layout_width="match_parent"
@@ -472,7 +472,7 @@
                                     android:layout_width="0dp"
                                     android:layout_height="wrap_content"
                                     android:layout_weight="1"
-                                    android:text="Manual (Importar PEM)"
+                                    android:text="Manual (Import PEM)"
                                     android:textColor="@color/text_primary"
                                     android:textSize="16sp"
                                     android:textStyle="bold" />
@@ -484,7 +484,7 @@
                                     android:backgroundTint="@color/status_muted"
                                     android:paddingHorizontal="10dp"
                                     android:paddingVertical="3dp"
-                                    android:text="AVANCADO"
+                                    android:text="ADVANCED"
                                     android:textColor="#FFFFFF"
                                     android:textSize="10sp"
                                     android:textStyle="bold" />
@@ -494,14 +494,14 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="6dp"
-                                android:text="Para quem usa outro provedor DNS e prefere importar fullchain.pem e privkey.pem prontos."
+                                android:text="For users with another DNS provider who prefer to import existing fullchain.pem and privkey.pem files."
                                 android:textColor="@color/text_secondary"
                                 android:textSize="13sp" />
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
                 </LinearLayout>
 
-                <!-- ========== PASSO 3: CONFIGURAR PROVEDOR DNS ========== -->
+                <!-- ========== STEP 3: CONFIGURE DNS PROVIDER ========== -->
                 <LinearLayout
                     android:id="@+id/step3Container"
                     android:layout_width="match_parent"
@@ -509,7 +509,7 @@
                     android:orientation="vertical"
                     android:visibility="gone">
 
-                    <!-- Guia "Como configurar" -->
+                    <!-- "How to configure" Guide -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -521,7 +521,7 @@
                             android:id="@+id/txtStep3GuideTitle"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="Como configurar o DuckDNS (1 minuto)"
+                            android:text="How to set up DuckDNS (1 minute)"
                             android:textColor="@color/text_primary"
                             android:textSize="14sp"
                             android:textStyle="bold" />
@@ -542,19 +542,19 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="12dp"
-                            android:text="Abrir pagina do provedor DNS ↗"
+                            android:text="Open DNS provider page ↗"
                             android:textSize="13sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
-                    <!-- Campos do provedor -->
+                    <!-- Provider Inputs -->
                     <com.google.android.material.textfield.TextInputLayout
                         android:id="@+id/wizLayoutDomain"
                         style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="16dp"
-                        android:hint="Dominio">
+                        android:hint="Domain">
 
                         <com.google.android.material.textfield.TextInputEditText
                             android:id="@+id/wizEditDomain"
@@ -581,7 +581,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
-                        android:hint="Token da API DNS"
+                        android:hint="DNS API Token"
                         app:endIconMode="password_toggle">
 
                         <com.google.android.material.textfield.TextInputEditText
@@ -598,7 +598,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
-                        android:hint="Cloudflare Zone ID (opcional se token tem Zone:Read)"
+                        android:hint="Cloudflare Zone ID (optional if token has Zone:Read)"
                         android:visibility="gone">
 
                         <com.google.android.material.textfield.TextInputEditText
@@ -609,13 +609,13 @@
                             android:singleLine="true" />
                     </com.google.android.material.textfield.TextInputLayout>
 
-                    <!-- Teste de conexao DNS -->
+                    <!-- DNS Connection Test -->
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnStep3TestDns"
                         android:layout_width="match_parent"
                         android:layout_height="48dp"
                         android:layout_marginTop="14dp"
-                        android:text="Testar conexao com provedor DNS"
+                        android:text="Test DNS provider connection"
                         android:textStyle="bold" />
 
                     <LinearLayout
@@ -640,13 +640,13 @@
                             android:layout_height="wrap_content"
                             android:layout_marginStart="10dp"
                             android:layout_weight="1"
-                            android:text="Preencha os campos acima e toque em Testar conexao."
+                            android:text="Fill in the fields above and tap Test Connection."
                             android:textColor="@color/text_secondary"
                             android:textSize="13sp" />
                     </LinearLayout>
                 </LinearLayout>
 
-                <!-- ========== PASSO 4: CERTIFICADO HTTPS ========== -->
+                <!-- ========== STEP 4: HTTPS CERTIFICATE ========== -->
                 <LinearLayout
                     android:id="@+id/step4Container"
                     android:layout_width="match_parent"
@@ -659,11 +659,11 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:lineSpacingMultiplier="1.25"
-                        android:text="Vamos emitir um certificado SSL/TLS real da Let's Encrypt para o seu dominio. O app faz tudo automaticamente via DNS-01 (leva cerca de 30 a 90 segundos)."
+                        android:text="We'll issue a real Let's Encrypt SSL/TLS certificate for your domain automatically via DNS-01 (takes 30 to 90 seconds)."
                         android:textColor="@color/text_secondary"
                         android:textSize="14sp" />
 
-                    <!-- Card status do certificado -->
+                    <!-- Certificate Status Card -->
                     <com.google.android.material.card.MaterialCardView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -697,7 +697,7 @@
                                     android:layout_height="wrap_content"
                                     android:layout_marginStart="10dp"
                                     android:layout_weight="1"
-                                    android:text="Certificado HTTPS"
+                                    android:text="HTTPS Certificate"
                                     android:textColor="@color/text_primary"
                                     android:textSize="15sp"
                                     android:textStyle="bold" />
@@ -708,7 +708,7 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="6dp"
-                                android:text="Nao emitido"
+                                android:text="Not issued"
                                 android:textColor="@color/text_secondary"
                                 android:textSize="13sp" />
 
@@ -723,7 +723,7 @@
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
 
-                    <!-- Secao ACME automatico (DuckDNS / Cloudflare) -->
+                    <!-- Automatic ACME Section (DuckDNS / Cloudflare) -->
                     <LinearLayout
                         android:id="@+id/step4AcmeBox"
                         android:layout_width="match_parent"
@@ -735,7 +735,7 @@
                             style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:hint="E-mail para avisos do Let's Encrypt (opcional)">
+                            android:hint="Email for Let's Encrypt notices (optional)">
 
                             <com.google.android.material.textfield.TextInputEditText
                                 android:id="@+id/wizEditAcmeEmail"
@@ -750,7 +750,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="8dp"
-                            android:text="Usar Let's Encrypt Staging (apenas testes — desligue para o carro)"
+                            android:text="Use Let's Encrypt Staging (testing only — turn off for the car)"
                             android:textSize="12sp" />
 
                         <com.google.android.material.button.MaterialButton
@@ -758,12 +758,12 @@
                             android:layout_width="match_parent"
                             android:layout_height="52dp"
                             android:layout_marginTop="12dp"
-                            android:text="Emitir Certificado HTTPS agora"
+                            android:text="Issue HTTPS Certificate Now"
                             android:textSize="15sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
-                    <!-- Secao Importar PEM (Manual) -->
+                    <!-- Manual PEM Import Section -->
                     <LinearLayout
                         android:id="@+id/step4ManualBox"
                         android:layout_width="match_parent"
@@ -777,7 +777,7 @@
                             style="@style/Widget.Material3.Button.TonalButton"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="1. Importar fullchain.pem" />
+                            android:text="1. Import fullchain.pem" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnStep4ImportPrivkey"
@@ -785,15 +785,15 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="8dp"
-                            android:text="2. Importar privkey.pem" />
+                            android:text="2. Import privkey.pem" />
                     </LinearLayout>
 
-                    <!-- Mini log ao vivo da emissao -->
+                    <!-- Live Issuance Log -->
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="16dp"
-                        android:text="Progresso em tempo real"
+                        android:text="Live progress"
                         android:textColor="@color/text_secondary"
                         android:textSize="12sp" />
 
@@ -810,14 +810,14 @@
                             android:id="@+id/txtStep4Logs"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="Aguardando emissao do certificado..."
+                            android:text="Waiting to issue certificate..."
                             android:textColor="@color/text_secondary"
                             android:textSize="11sp"
                             android:typeface="monospace" />
                     </ScrollView>
                 </LinearLayout>
 
-                <!-- ========== PASSO 5: TUDO VERDE + LINK DO TESLA ========== -->
+                <!-- ========== STEP 5: ALL GREEN + TESLA LINK ========== -->
                 <LinearLayout
                     android:id="@+id/step5Container"
                     android:layout_width="match_parent"
@@ -825,7 +825,7 @@
                     android:orientation="vertical"
                     android:visibility="gone">
 
-                    <!-- Banner Tudo Verde! -->
+                    <!-- All Green Banner -->
                     <LinearLayout
                         android:id="@+id/bannerStep5AllGreen"
                         android:layout_width="match_parent"
@@ -839,7 +839,7 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Tudo verde! Worker pronto para o Tesla"
+                            android:text="All green! Worker ready for your Tesla"
                             android:textColor="@color/text_success"
                             android:textSize="15sp"
                             android:textStyle="bold" />
@@ -848,7 +848,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:text="Hotspot, DNS, certificado HTTPS e teste /health estao todos verdes. Agora e so abrir o Link Magico no navegador do carro!"
+                            android:text="Hotspot, DNS, HTTPS certificate, and /health check are all green. Scan the QR code in Tesla Player or open the magic link in the car browser!"
                             android:textColor="@color/text_primary"
                             android:textSize="13sp" />
                     </LinearLayout>
@@ -856,11 +856,11 @@
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="Complete os itens abaixo ate ficarem todos verdes:"
+                        android:text="Complete the items below until everything is green:"
                         android:textColor="@color/text_secondary"
                         android:textSize="13sp" />
 
-                    <!-- Checklist de 4 itens -->
+                    <!-- 4-Item Checklist -->
                     <com.google.android.material.card.MaterialCardView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -899,7 +899,7 @@
                                     <TextView
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
-                                        android:text="1. Hotspot Wi-Fi"
+                                        android:text="1. Wi-Fi Hotspot"
                                         android:textColor="@color/text_primary"
                                         android:textSize="13sp"
                                         android:textStyle="bold" />
@@ -908,7 +908,7 @@
                                         android:id="@+id/txtCheckHotspot"
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
-                                        android:text="Ligue o Roteador Wi-Fi"
+                                        android:text="Turn on Mobile Hotspot"
                                         android:textColor="@color/text_secondary"
                                         android:textSize="12sp" />
                                 </LinearLayout>
@@ -918,7 +918,7 @@
                                     style="@style/Widget.Material3.Button.OutlinedButton"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:text="Abrir"
+                                    android:text="Open"
                                     android:textSize="11sp" />
                             </LinearLayout>
 
@@ -951,7 +951,7 @@
                                     <TextView
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
-                                        android:text="2. DNS apontado para o IP"
+                                        android:text="2. DNS pointed to local IP"
                                         android:textColor="@color/text_primary"
                                         android:textSize="13sp"
                                         android:textStyle="bold" />
@@ -960,7 +960,7 @@
                                         android:id="@+id/txtCheckDns"
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
-                                        android:text="Aguardando sincronizacao"
+                                        android:text="Waiting to sync"
                                         android:textColor="@color/text_secondary"
                                         android:textSize="12sp" />
                                 </LinearLayout>
@@ -980,7 +980,7 @@
                                 android:layout_marginVertical="10dp"
                                 android:background="@color/border_subtle" />
 
-                            <!-- Item 3: Worker HTTPS -->
+                            <!-- Item 3: HTTPS Worker -->
                             <LinearLayout
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
@@ -1003,7 +1003,7 @@
                                     <TextView
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
-                                        android:text="3. Worker HTTPS ativo"
+                                        android:text="3. HTTPS Worker running"
                                         android:textColor="@color/text_primary"
                                         android:textSize="13sp"
                                         android:textStyle="bold" />
@@ -1012,7 +1012,7 @@
                                         android:id="@+id/txtCheckWorker"
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
-                                        android:text="Parado"
+                                        android:text="Stopped"
                                         android:textColor="@color/text_secondary"
                                         android:textSize="12sp" />
                                 </LinearLayout>
@@ -1022,7 +1022,7 @@
                                     style="@style/Widget.Material3.Button.TonalButton"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:text="Iniciar"
+                                    android:text="Start"
                                     android:textSize="11sp" />
                             </LinearLayout>
 
@@ -1032,7 +1032,7 @@
                                 android:layout_marginVertical="10dp"
                                 android:background="@color/border_subtle" />
 
-                            <!-- Item 4: Teste HTTPS /health -->
+                            <!-- Item 4: HTTPS /health test -->
                             <LinearLayout
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
@@ -1055,7 +1055,7 @@
                                     <TextView
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
-                                        android:text="4. Teste HTTPS (/health)"
+                                        android:text="4. HTTPS Test (/health)"
                                         android:textColor="@color/text_primary"
                                         android:textSize="13sp"
                                         android:textStyle="bold" />
@@ -1064,7 +1064,7 @@
                                         android:id="@+id/txtCheckHealth"
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
-                                        android:text="Valida DNS + certificado TLS real"
+                                        android:text="Verifies DNS + valid TLS certificate"
                                         android:textColor="@color/text_secondary"
                                         android:textSize="12sp" />
                                 </LinearLayout>
@@ -1074,13 +1074,13 @@
                                     style="@style/Widget.Material3.Button.TonalButton"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:text="Testar"
+                                    android:text="Test"
                                     android:textSize="11sp" />
                             </LinearLayout>
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
 
-                    <!-- Card Link Magico do Tesla -->
+                    <!-- Tesla Magic Link Card -->
                     <com.google.android.material.card.MaterialCardView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -1099,7 +1099,7 @@
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="Conectar no navegador do Tesla"
+                                android:text="Connect in Tesla Browser"
                                 android:textColor="@color/text_primary"
                                 android:textSize="14sp"
                                 android:textStyle="bold" />
@@ -1108,7 +1108,7 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="4dp"
-                                android:text="Abra este link uma vez no navegador do carro (conectado ao Hotspot) para salvar a URL e o token automaticamente:"
+                                android:text="Scan the QR code from Tesla Player's Worker settings, or open this magic link once in the car browser:"
                                 android:textColor="@color/text_secondary"
                                 android:textSize="12sp" />
 
@@ -1135,7 +1135,7 @@
                                     android:layout_height="wrap_content"
                                     android:layout_marginEnd="6dp"
                                     android:layout_weight="1"
-                                    android:text="Copiar Link Tesla"
+                                    android:text="Copy Tesla Link"
                                     android:textSize="12sp" />
 
                                 <com.google.android.material.button.MaterialButton
@@ -1145,7 +1145,7 @@
                                     android:layout_height="wrap_content"
                                     android:layout_marginStart="6dp"
                                     android:layout_weight="1"
-                                    android:text="Compartilhar"
+                                    android:text="Share"
                                     android:textSize="12sp" />
                             </LinearLayout>
 
@@ -1154,7 +1154,7 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="10dp"
-                                android:text="Iniciar worker ao abrir o app (otimo p/ Rotinas Samsung com Bluetooth do Tesla)"
+                                android:text="Auto-start worker on app launch (great for Samsung Routines with Tesla Bluetooth)"
                                 android:textSize="12sp" />
                         </LinearLayout>
                     </com.google.android.material.card.MaterialCardView>
@@ -1162,7 +1162,7 @@
             </LinearLayout>
         </ScrollView>
 
-        <!-- Rodape de navegacao do Wizard -->
+        <!-- Wizard Navigation Footer -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -1177,7 +1177,7 @@
                 style="@style/Widget.Material3.Button.OutlinedButton"
                 android:layout_width="wrap_content"
                 android:layout_height="48dp"
-                android:text="Voltar" />
+                android:text="Back" />
 
             <View
                 android:layout_width="0dp"
@@ -1189,13 +1189,13 @@
                 android:layout_width="wrap_content"
                 android:layout_height="48dp"
                 android:paddingHorizontal="24dp"
-                android:text="Comecar →"
+                android:text="Get Started →"
                 android:textStyle="bold" />
         </LinearLayout>
     </LinearLayout>
 
     <!-- ================================================================== -->
-    <!-- MODO 2: PAINEL PRINCIPAL LIMPO ("TUDO VERDE" PARA O DIA A DIA)     -->
+    <!-- MODE 2: CLEAN MAIN DASHBOARD ("ALL GREEN" DAILY USE)               -->
     <!-- ================================================================== -->
     <ScrollView
         android:id="@+id/dashboardContainer"
@@ -1210,7 +1210,7 @@
             android:orientation="vertical"
             android:padding="16dp">
 
-            <!-- Topo do Dashboard -->
+            <!-- Dashboard Header -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -1250,13 +1250,13 @@
                     android:background="@drawable/bg_pill_badge"
                     android:paddingHorizontal="12dp"
                     android:paddingVertical="5dp"
-                    android:text="PARADO"
+                    android:text="STOPPED"
                     android:textColor="#FFFFFF"
                     android:textSize="11sp"
                     android:textStyle="bold" />
             </LinearLayout>
 
-            <!-- Barra de atalhos: Assistente / Opcoes -->
+            <!-- Shortcut Bar: Wizard / Options -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -1270,7 +1270,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginEnd="6dp"
                     android:layout_weight="1"
-                    android:text="Assistente de configuracao"
+                    android:text="Setup Wizard"
                     android:textSize="12sp" />
 
                 <com.google.android.material.button.MaterialButton
@@ -1279,11 +1279,11 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="6dp"
-                    android:text="Opcoes"
+                    android:text="Options"
                     android:textSize="12sp" />
             </LinearLayout>
 
-            <!-- Banner de pareamento QR pendente no Dashboard -->
+            <!-- Pending QR Pairing Banner on Dashboard -->
             <LinearLayout
                 android:id="@+id/bannerDashPairing"
                 android:layout_width="match_parent"
@@ -1297,7 +1297,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Tesla aguardando pareamento (QR Code)"
+                    android:text="Tesla Player waiting to pair (QR Code)"
                     android:textColor="@color/text_primary"
                     android:textSize="13sp"
                     android:textStyle="bold" />
@@ -1307,7 +1307,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="Toque em Enviar para mandar o endereco HTTPS e o token criptografados para o carro."
+                    android:text="Tap Send to push your HTTPS address and encrypted token to the player."
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp" />
 
@@ -1323,7 +1323,7 @@
                         style="@style/Widget.Material3.Button.TextButton"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Dispensar"
+                        android:text="Dismiss"
                         android:textSize="12sp" />
 
                     <com.google.android.material.button.MaterialButton
@@ -1331,12 +1331,12 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="6dp"
-                        android:text="Enviar p/ Tesla"
+                        android:text="Send to Player"
                         android:textSize="12sp" />
                 </LinearLayout>
             </LinearLayout>
 
-            <!-- Banner Tudo Verde no Dashboard -->
+            <!-- All Green Banner on Dashboard -->
             <LinearLayout
                 android:id="@+id/dashAllGreenBanner"
                 android:layout_width="match_parent"
@@ -1350,7 +1350,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Tudo verde e funcionando em HTTPS!"
+                    android:text="All green and running over HTTPS!"
                     android:textColor="@color/text_success"
                     android:textSize="14sp"
                     android:textStyle="bold" />
@@ -1359,12 +1359,12 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="Conecte o Wi-Fi do Tesla ao Hotspot deste celular e abra o Tesla Player."
+                    android:text="Connect your Tesla Wi-Fi to this phone's Hotspot and open Tesla Player."
                     android:textColor="@color/text_primary"
                     android:textSize="12sp" />
             </LinearLayout>
 
-            <!-- Cartao de Saude (4 indicadores verdes) -->
+            <!-- Health Card (4 Green Indicators) -->
             <com.google.android.material.card.MaterialCardView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -1384,12 +1384,12 @@
                         android:id="@+id/dashStatusDetail"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="Parado"
+                        android:text="Stopped"
                         android:textColor="@color/text_primary"
                         android:textSize="14sp"
                         android:textStyle="bold" />
 
-                    <!-- Linha Hotspot -->
+                    <!-- Hotspot Row -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -1416,13 +1416,13 @@
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="Detectando..."
+                            android:text="Detecting..."
                             android:textColor="@color/text_primary"
                             android:textSize="12sp"
                             android:typeface="monospace" />
                     </LinearLayout>
 
-                    <!-- Linha DNS -->
+                    <!-- DNS Row -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -1449,12 +1449,12 @@
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="Ainda nao sincronizado"
+                            android:text="Not synced yet"
                             android:textColor="@color/text_primary"
                             android:textSize="12sp" />
                     </LinearLayout>
 
-                    <!-- Linha Certificado -->
+                    <!-- Certificate Row -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -1472,7 +1472,7 @@
                             android:layout_width="86dp"
                             android:layout_height="wrap_content"
                             android:layout_marginStart="10dp"
-                            android:text="Certificado"
+                            android:text="Certificate"
                             android:textColor="@color/text_secondary"
                             android:textSize="12sp" />
 
@@ -1481,12 +1481,12 @@
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="Verificando..."
+                            android:text="Checking..."
                             android:textColor="@color/text_primary"
                             android:textSize="12sp" />
                     </LinearLayout>
 
-                    <!-- Linha Health -->
+                    <!-- Health Row -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -1513,22 +1513,22 @@
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="Ainda nao testado"
+                            android:text="Not tested yet"
                             android:textColor="@color/text_primary"
                             android:textSize="12sp" />
                     </LinearLayout>
 
-                    <!-- Botao Principal Iniciar / Parar -->
+                    <!-- Primary Start / Stop Button -->
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/dashBtnStartStop"
                         android:layout_width="match_parent"
                         android:layout_height="54dp"
                         android:layout_marginTop="16dp"
-                        android:text="Iniciar Worker HTTPS"
+                        android:text="Start HTTPS Worker"
                         android:textSize="15sp"
                         android:textStyle="bold" />
 
-                    <!-- Acoes Rapidas 2x2 -->
+                    <!-- Quick Actions 2x3 -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -1542,7 +1542,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginEnd="6dp"
                             android:layout_weight="1"
-                            android:text="Abrir Hotspot"
+                            android:text="Open Hotspot"
                             android:textSize="12sp" />
 
                         <com.google.android.material.button.MaterialButton
@@ -1552,7 +1552,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginStart="6dp"
                             android:layout_weight="1"
-                            android:text="Sincronizar DNS"
+                            android:text="Sync DNS"
                             android:textSize="12sp" />
                     </LinearLayout>
 
@@ -1569,7 +1569,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginEnd="6dp"
                             android:layout_weight="1"
-                            android:text="Testar /health"
+                            android:text="Test /health"
                             android:textSize="12sp" />
 
                         <com.google.android.material.button.MaterialButton
@@ -1579,7 +1579,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginStart="6dp"
                             android:layout_weight="1"
-                            android:text="Copiar Link Tesla"
+                            android:text="Copy Tesla Link"
                             android:textSize="12sp" />
                     </LinearLayout>
 
@@ -1596,7 +1596,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginEnd="6dp"
                             android:layout_weight="1"
-                            android:text="Compartilhar Link"
+                            android:text="Share Link"
                             android:textSize="12sp" />
 
                         <com.google.android.material.button.MaterialButton
@@ -1606,13 +1606,13 @@
                             android:layout_height="wrap_content"
                             android:layout_marginStart="6dp"
                             android:layout_weight="1"
-                            android:text="Renovar Cert"
+                            android:text="Renew Cert"
                             android:textSize="12sp" />
                     </LinearLayout>
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
-            <!-- Cartao de Logs (recolhivel para manter a tela limpa) -->
+            <!-- Collapsible Live Logs Card -->
             <com.google.android.material.card.MaterialCardView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -1637,7 +1637,7 @@
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="Logs em tempo real"
+                            android:text="Live Logs"
                             android:textColor="@color/text_primary"
                             android:textSize="14sp"
                             android:textStyle="bold" />
@@ -1647,7 +1647,7 @@
                             style="@style/Widget.Material3.Button.TextButton"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Mostrar"
+                            android:text="Show"
                             android:textSize="12sp" />
                     </LinearLayout>
 
@@ -1669,7 +1669,7 @@
                                 style="@style/Widget.Material3.Button.TextButton"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="Copiar"
+                                android:text="Copy"
                                 android:textSize="12sp" />
 
                             <com.google.android.material.button.MaterialButton
@@ -1677,7 +1677,7 @@
                                 style="@style/Widget.Material3.Button.TextButton"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="Limpar"
+                                android:text="Clear"
                                 android:textSize="12sp" />
                         </LinearLayout>
 

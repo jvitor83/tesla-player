@@ -104,7 +104,7 @@ object TeslaPairing {
         nowMs: Long = System.currentTimeMillis(),
         iv: ByteArray = ByteArray(12).also { random.nextBytes(it) },
     ): String {
-        require(iv.size == 12) { "IV deve ter 12 bytes" }
+        require(iv.size == 12) { "IV must be 12 bytes" }
         val payload = JSONObject()
             .put("v", PROTOCOL_VERSION)
             .put("worker", workerUrl.trim().trimEnd('/'))

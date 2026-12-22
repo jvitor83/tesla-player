@@ -18,7 +18,7 @@ data class HotspotDetectionResult(
     val candidates: List<DetectedInterface>,
 ) {
     fun summary(): String =
-        if (candidates.isEmpty()) "Nenhuma interface local IPv4 ativa"
+        if (candidates.isEmpty()) "No active local IPv4 interface"
         else candidates.joinToString(" · ") { "${it.name}=${it.ipv4}" }
 }
 

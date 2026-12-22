@@ -7,23 +7,23 @@ import java.net.URL
 import java.net.URLEncoder
 
 /**
- * Provedor DNS capaz de:
- *  1) Apontar o registro A do dominio para o IP local do Hotspot do Android.
- *  2) Publicar e remover o registro TXT de validacao ACME DNS-01 (_acme-challenge).
+ * DNS provider capable of:
+ *  1) Pointing the domain's A record to the Android Hotspot local IP.
+ *  2) Publishing and clearing the ACME DNS-01 TXT record (_acme-challenge).
  */
 interface DnsProviderClient {
     val providerName: String
 
-    /** Valida credenciais e dominio na API do provedor. Retorna mensagem amigavel de sucesso. */
+    /** Validates credentials and domain via the provider API. Returns a friendly status message. */
     fun testConnection(domain: String, currentLocalIp: String?, log: (String) -> Unit): String
 
-    /** Atualiza o registro A de [domain] para [ipv4]. */
+    /** Updates the A record of [domain] to [ipv4]. */
     fun updateARecord(domain: String, ipv4: String, log: (String) -> Unit)
 
-    /** Publica o valor TXT [txtValue] para o desafio DNS-01 de [domain]. Retorna handle para limpeza. */
+    /** Publishes TXT [txtValue] for the DNS-01 challenge of [domain]. Returns a cleanup handle. */
     fun setAcmeTxt(domain: String, txtValue: String, log: (String) -> Unit): String
 
-    /** Remove o registro TXT publicado em [setAcmeTxt]. */
+    /** Removes the TXT record created by [setAcmeTxt]. */
     fun clearAcmeTxt(domain: String, handle: String, log: (String) -> Unit)
 }
 
@@ -31,13 +31,13 @@ object DnsProviderFactory {
     fun create(config: WorkerConfig): DnsProviderClient = when (config.dnsProvider) {
         DnsProvider.DUCKDNS -> {
             require(config.dnsApiToken.isNotBlank()) {
-                "Informe o Token do DuckDNS nas configuracoes."
+                "Enter your DuckDNS Token in settings."
             }
             DuckDnsClient(config.dnsApiToken.trim())
         }
         DnsProvider.CLOUDFLARE -> {
             require(config.dnsApiToken.isNotBlank()) {
-                "Informe o Cloudflare API Token (Zone:DNS:Edit) nas configuracoes."
+                "Enter your Cloudflare API Token (Zone:DNS:Edit) in settings."
             }
             CloudflareDnsClient(
                 apiToken = config.dnsApiToken.trim(),
@@ -46,16 +46,16 @@ object DnsProviderFactory {
         }
         DnsProvider.MANUAL -> {
             throw IllegalStateException(
-                "No modo Manual, atualize o DNS e importe fullchain.pem + privkey.pem manualmente."
+                "In Manual mode, update DNS and import fullchain.pem + privkey.pem manually."
             )
         }
     }
 }
 
 /**
- * Cliente DuckDNS (https://www.duckdns.org/spec.jsp).
- * - Aceita IPs privados RFC1918 (ex.: 192.168.43.1) no parametro `ip=`.
- * - Serve o registro `txt=` tambem em `_acme-challenge.<subdominio>.duckdns.org`.
+ * DuckDNS client (https://www.duckdns.org/spec.jsp).
+ * - Accepts private RFC1918 IPs (e.g. 192.168.43.1) in the `ip=` parameter.
+ * - Serves `txt=` records under `_acme-challenge.<subdomain>.duckdns.org`.
  */
 class DuckDnsClient(private val token: String) : DnsProviderClient {
     override val providerName: String = "DuckDNS"
@@ -63,11 +63,11 @@ class DuckDnsClient(private val token: String) : DnsProviderClient {
     private fun extractSubdomain(domain: String): String {
         val clean = domain.trim().lowercase().trimEnd('.')
         require(clean.endsWith(".duckdns.org")) {
-            "Dominio DuckDNS deve terminar com .duckdns.org (recebido: $domain)"
+            "DuckDNS domain must end with .duckdns.org (got: $domain)"
         }
         val sub = clean.removeSuffix(".duckdns.org")
         require(sub.isNotBlank() && !sub.contains(".")) {
-            "Use um subdominio DuckDNS simples, ex.: meu-tesla.duckdns.org"
+            "Use a simple DuckDNS subdomain, e.g. my-tesla.duckdns.org"
         }
         return sub
     }
@@ -76,15 +76,15 @@ class DuckDnsClient(private val token: String) : DnsProviderClient {
         val sub = extractSubdomain(domain)
         return if (!currentLocalIp.isNullOrBlank()) {
             updateARecord(domain, currentLocalIp, log)
-            "DuckDNS OK! $domain apontado para $currentLocalIp."
+            "DuckDNS OK! $domain pointed to $currentLocalIp."
         } else {
             val url = "https://www.duckdns.org/update?domains=${enc(sub)}&token=${enc(token)}&txt=check&clear=true"
             val resp = httpGetText(url)
             if (!resp.trim().startsWith("OK")) {
-                throw IOException("DuckDNS retornou '$resp'. Confira se o subdominio existe na sua conta e se o token esta correto.")
+                throw IOException("DuckDNS returned '$resp'. Check that the subdomain exists in your account and your token is correct.")
             }
-            log("DuckDNS: credenciais validadas para $domain (OK)")
-            "DuckDNS OK! Dominio $domain e token validados."
+            log("DuckDNS: credentials verified for $domain (OK)")
+            "DuckDNS OK! Domain $domain and token verified."
         }
     }
 
@@ -93,7 +93,7 @@ class DuckDnsClient(private val token: String) : DnsProviderClient {
         val url = "https://www.duckdns.org/update?domains=${enc(sub)}&token=${enc(token)}&ip=${enc(ipv4)}"
         val resp = httpGetText(url)
         if (!resp.trim().startsWith("OK")) {
-            throw IOException("DuckDNS rejeitou atualizacao de IP (resposta: '$resp'). Verifique dominio e token.")
+            throw IOException("DuckDNS rejected IP update (response: '$resp'). Check domain and token.")
         }
         log("DuckDNS: $domain -> $ipv4 (OK)")
     }
@@ -103,9 +103,9 @@ class DuckDnsClient(private val token: String) : DnsProviderClient {
         val url = "https://www.duckdns.org/update?domains=${enc(sub)}&token=${enc(token)}&txt=${enc(txtValue)}"
         val resp = httpGetText(url)
         if (!resp.trim().startsWith("OK")) {
-            throw IOException("DuckDNS rejeitou registro TXT ACME (resposta: '$resp').")
+            throw IOException("DuckDNS rejected ACME TXT record (response: '$resp').")
         }
-        log("DuckDNS: TXT ACME publicado para $domain")
+        log("DuckDNS: ACME TXT published for $domain")
         return sub
     }
 
@@ -114,9 +114,9 @@ class DuckDnsClient(private val token: String) : DnsProviderClient {
         val url = "https://www.duckdns.org/update?domains=${enc(sub)}&token=${enc(token)}&txt=cleared&clear=true"
         runCatching {
             httpGetText(url)
-            log("DuckDNS: registro TXT ACME limpo.")
+            log("DuckDNS: ACME TXT record cleared.")
         }.onFailure {
-            log("Aviso: falha ao limpar TXT no DuckDNS: ${it.message}")
+            log("Warning: failed to clear DuckDNS TXT record: ${it.message}")
         }
     }
 
@@ -134,7 +134,7 @@ class DuckDnsClient(private val token: String) : DnsProviderClient {
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
-                throw IOException("HTTP $code ao chamar DuckDNS: $body")
+                throw IOException("HTTP $code calling DuckDNS: $body")
             }
             return body
         } finally {
@@ -144,8 +144,8 @@ class DuckDnsClient(private val token: String) : DnsProviderClient {
 }
 
 /**
- * Cliente Cloudflare DNS v4 API.
- * Requer um API Token com permissao Zone:DNS:Edit (e Zone:Zone:Read se Zone ID nao for informado).
+ * Cloudflare DNS v4 API client.
+ * Requires an API Token with Zone:DNS:Edit (and Zone:Zone:Read if Zone ID is left blank).
  */
 class CloudflareDnsClient(
     private val apiToken: String,
@@ -160,9 +160,9 @@ class CloudflareDnsClient(
         cachedZoneId?.let { return it }
         val labels = domain.trim().lowercase().trimEnd('.').split(".")
         if (labels.size < 2) {
-            throw IllegalArgumentException("Dominio invalido para Cloudflare: $domain")
+            throw IllegalArgumentException("Invalid Cloudflare domain: $domain")
         }
-        // Tenta do dominio completo ate a raiz (ex.: cell.sub.example.com -> sub.example.com -> example.com)
+        // Walk from full domain up to root (e.g. cell.sub.example.com -> sub.example.com -> example.com)
         for (i in 0..(labels.size - 2)) {
             val candidate = labels.subList(i, labels.size).joinToString(".")
             val json = cfRequest("GET", "/zones?name=${URLEncoder.encode(candidate, "UTF-8")}&status=active")
@@ -170,27 +170,27 @@ class CloudflareDnsClient(
             if (result != null && result.length() > 0) {
                 val id = result.getJSONObject(0).getString("id")
                 cachedZoneId = id
-                log("Cloudflare: zona '$candidate' encontrada ($id)")
+                log("Cloudflare: found zone '$candidate' ($id)")
                 return id
             }
         }
         throw IOException(
-            "Nao foi possivel localizar a zona Cloudflare para '$domain'. " +
-                "Verifique se o API Token tem permissao Zone:Zone:Read ou informe o Zone ID manualmente."
+            "Could not find Cloudflare zone for '$domain'. " +
+                "Verify that the API Token has Zone:Zone:Read permission or enter Zone ID manually."
         )
     }
 
     override fun testConnection(domain: String, currentLocalIp: String?, log: (String) -> Unit): String {
         val cleanDomain = domain.trim().lowercase().trimEnd('.')
-        require(cleanDomain.contains(".")) { "Informe um dominio completo, ex.: cell.seudominio.com" }
+        require(cleanDomain.contains(".")) { "Enter a full domain, e.g. phone.yourdomain.com" }
         val zoneId = resolveZoneId(cleanDomain, log)
         cfRequest("GET", "/zones/$zoneId/dns_records?per_page=1")
         if (!currentLocalIp.isNullOrBlank()) {
             updateARecord(cleanDomain, currentLocalIp, log)
-            return "Cloudflare OK! Zona conectada e $cleanDomain -> $currentLocalIp."
+            return "Cloudflare OK! Zone connected and $cleanDomain -> $currentLocalIp."
         }
-        log("Cloudflare: token e zona ($zoneId) validados com sucesso.")
-        return "Cloudflare OK! Token e zona validados para $cleanDomain."
+        log("Cloudflare: token and zone ($zoneId) verified.")
+        return "Cloudflare OK! Token and zone verified for $cleanDomain."
     }
 
     override fun updateARecord(domain: String, ipv4: String, log: (String) -> Unit) {
@@ -206,7 +206,7 @@ class CloudflareDnsClient(
             .put("name", cleanDomain)
             .put("content", ipv4)
             .put("ttl", 60)
-            .put("proxied", false) // Obrigatorio: IP privado nao passa pela nuvem laranja
+            .put("proxied", false) // Required: private IP cannot be proxied through Cloudflare
 
         if (existing != null && existing.length() > 0) {
             val rec = existing.getJSONObject(0)
@@ -214,14 +214,14 @@ class CloudflareDnsClient(
             val currentIp = rec.optString("content")
             val currentProxied = rec.optBoolean("proxied", false)
             if (currentIp == ipv4 && !currentProxied) {
-                log("Cloudflare: $cleanDomain ja aponta para $ipv4")
+                log("Cloudflare: $cleanDomain already points to $ipv4")
                 return
             }
             cfRequest("PUT", "/zones/$zoneId/dns_records/$recId", payload.toString())
-            log("Cloudflare: registro A atualizado ($cleanDomain -> $ipv4)")
+            log("Cloudflare: A record updated ($cleanDomain -> $ipv4)")
         } else {
             cfRequest("POST", "/zones/$zoneId/dns_records", payload.toString())
-            log("Cloudflare: registro A criado ($cleanDomain -> $ipv4)")
+            log("Cloudflare: A record created ($cleanDomain -> $ipv4)")
         }
     }
 
@@ -230,7 +230,7 @@ class CloudflareDnsClient(
         val recordName = "_acme-challenge.$cleanDomain"
         val zoneId = resolveZoneId(cleanDomain, log)
 
-        // Remove eventuais TXT antigos presos de tentativas anteriores
+        // Remove any stale TXT records left over from previous attempts
         val existing = cfRequest(
             "GET",
             "/zones/$zoneId/dns_records?type=TXT&name=${URLEncoder.encode(recordName, "UTF-8")}",
@@ -249,7 +249,7 @@ class CloudflareDnsClient(
             .put("ttl", 60)
         val created = cfRequest("POST", "/zones/$zoneId/dns_records", payload.toString())
         val recordId = created.getJSONObject("result").getString("id")
-        log("Cloudflare: TXT ACME criado em $recordName")
+        log("Cloudflare: ACME TXT created at $recordName")
         return "$zoneId:$recordId"
     }
 
@@ -258,9 +258,9 @@ class CloudflareDnsClient(
         if (parts.size != 2) return
         runCatching {
             cfRequest("DELETE", "/zones/${parts[0]}/dns_records/${parts[1]}")
-            log("Cloudflare: registro TXT ACME removido.")
+            log("Cloudflare: ACME TXT record removed.")
         }.onFailure {
-            log("Aviso: falha ao remover TXT na Cloudflare: ${it.message}")
+            log("Warning: failed to remove Cloudflare TXT record: ${it.message}")
         }
     }
 

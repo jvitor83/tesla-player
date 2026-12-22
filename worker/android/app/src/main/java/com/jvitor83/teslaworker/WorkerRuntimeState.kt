@@ -17,22 +17,22 @@ enum class WorkerRunStatus {
 
 data class WorkerUiSnapshot(
     val status: WorkerRunStatus = WorkerRunStatus.STOPPED,
-    val statusDetail: String = "Parado",
+    val statusDetail: String = "Stopped",
     val publicUrl: String = "",
     val detectedIp: String = "",
     val detectedInterface: String = "",
     val isHotspotInterface: Boolean = false,
     val allInterfacesSummary: String = "",
-    val dnsSyncSummary: String = "Ainda nao sincronizado",
+    val dnsSyncSummary: String = "Not synced yet",
     val dnsSynced: Boolean = false,
     val lastHealthOk: Boolean = false,
-    val lastHealthDetail: String = "Ainda nao testado",
+    val lastHealthDetail: String = "Not tested yet",
     val certStatus: CertStatus? = null,
     val busyAction: String? = null,
     val logs: List<String> = emptyList(),
 )
 
-/** Interface chamada pelo codigo Python (Chaquopy) para enviar logs a UI. */
+/** Interface called by Python (Chaquopy) to stream logs to the UI. */
 interface WorkerLogCallback {
     fun onLog(message: String)
 }

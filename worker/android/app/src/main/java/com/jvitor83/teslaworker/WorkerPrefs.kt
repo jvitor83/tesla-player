@@ -8,9 +8,9 @@ import java.security.SecureRandom
 import java.util.Base64
 
 enum class DnsProvider(val id: String, val label: String) {
-    DUCKDNS("duckdns", "DuckDNS (Gratis)"),
+    DUCKDNS("duckdns", "DuckDNS (Free)"),
     CLOUDFLARE("cloudflare", "Cloudflare DNS"),
-    MANUAL("manual", "Manual (Importar PEM)");
+    MANUAL("manual", "Manual (Import PEM)");
 
     companion object {
         fun fromId(id: String?): DnsProvider =

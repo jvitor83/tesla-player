@@ -26,17 +26,17 @@ data class CertStatus(
     val error: String? = null,
 ) {
     fun formatSummary(expectedDomain: String): String {
-        if (!exists) return "Nao emitido — toque em Emitir Certificado"
-        if (!valid) return "Invalido: ${error ?: "erro desconhecido"}"
-        val dateStr = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date(expiresAtMillis))
-        val envTag = if (isStaging) " [STAGING - nao confiavel no carro]" else ""
+        if (!exists) return "Not issued — tap Issue Certificate"
+        if (!valid) return "Invalid: ${error ?: "unknown error"}"
+        val dateStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(expiresAtMillis))
+        val envTag = if (isStaging) " [STAGING - not trusted in car]" else ""
         val domainWarn = if (expectedDomain.isNotBlank() && !matchesDomain) {
-            " (dominio diferente: ${domains.joinToString()})"
+            " (domain mismatch: ${domains.joinToString()})"
         } else ""
         return when {
-            daysRemaining <= 0 -> "EXPIRADO em $dateStr$envTag"
-            needsRenewal -> "Valido ($daysRemaining dias · vence $dateStr — renovar)$envTag$domainWarn"
-            else -> "Valido ($daysRemaining dias · vence $dateStr)$envTag$domainWarn"
+            daysRemaining <= 0 -> "EXPIRED on $dateStr$envTag"
+            needsRenewal -> "Valid ($daysRemaining days · expires $dateStr — renew)$envTag$domainWarn"
+            else -> "Valid ($daysRemaining days · expires $dateStr)$envTag$domainWarn"
         }
     }
 }
@@ -66,9 +66,9 @@ object CertInspector {
             val certs = cf.generateCertificates(ByteArrayInputStream(certPem.toByteArray(Charsets.UTF_8)))
                 .map { it as X509Certificate }
             val leaf = certs.firstOrNull()
-                ?: return invalidCert("fullchain.pem nao contem certificados X.509")
+                ?: return invalidCert("fullchain.pem does not contain any X.509 certificates")
 
-            // Valida se a chave privada e legivel e corresponde a chave publica do certificado
+            // Verify that the private key is readable and matches the certificate's public key
             verifyKeyMatchesCert(keyPem, leaf)
 
             val domains = extractDomains(leaf)
@@ -98,7 +98,7 @@ object CertInspector {
                 issuer = issuer,
                 expiresAtMillis = expiresAt,
                 daysRemaining = daysRemaining,
-                error = if (expiresAt <= now) "Certificado expirado" else null,
+                error = if (expiresAt <= now) "Certificate expired" else null,
             )
         } catch (err: Exception) {
             invalidCert(err.message ?: err.javaClass.simpleName)
@@ -136,8 +136,8 @@ object CertInspector {
 
     private fun verifyKeyMatchesCert(keyPem: String, cert: X509Certificate) {
         val trimmed = keyPem.trim()
-        // Aceita PKCS#8 (EC ou RSA). Para chaves SEC1/PKCS#1 importadas manualmente, o Python/OpenSSL tambem aceita,
-        // entao verificamos assinatura criptografica quando for PKCS#8 e formato PEM nos demais casos.
+        // Supports PKCS#8 (EC or RSA). For manually imported SEC1/PKCS#1 keys, Python/OpenSSL
+        // also accepts them, so we verify a cryptographic signature for PKCS#8 and PEM markers otherwise.
         if (trimmed.contains("BEGIN PRIVATE KEY")) {
             val body = trimmed
                 .replace("-----BEGIN PRIVATE KEY-----", "")
@@ -165,10 +165,10 @@ object CertInspector {
                 update(probe)
             }
             if (!verifier.verify(sigBytes)) {
-                throw IllegalArgumentException("privkey.pem nao corresponde ao certificado fullchain.pem")
+                throw IllegalArgumentException("privkey.pem does not match certificate fullchain.pem")
             }
         } else if (!trimmed.contains("PRIVATE KEY-----")) {
-            throw IllegalArgumentException("privkey.pem nao parece ser uma chave privada PEM valida")
+            throw IllegalArgumentException("privkey.pem does not look like a valid PEM private key")
         }
     }
 }
