@@ -30,6 +30,28 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+
+            <!-- Pareamento por QR com o web app do Tesla (pagina pair/ abre via intent://) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="pair"
+                    android:scheme="teslaworker" />
+            </intent-filter>
+
+            <!-- Link https do QR. Sem verificacao de dominio (github.io), o usuario pode
+                 habilitar em Info do app > Abrir por padrao > Links compativeis. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="jvitor83.github.io"
+                    android:pathPrefix="/tesla-player/pair"
+                    android:scheme="https" />
+            </intent-filter>
         </activity>
 
         <service

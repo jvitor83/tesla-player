@@ -2359,7 +2359,9 @@ a {
 
 .cf-modal-card {
   width: 100%;
-  max-width: 540px;
+  max-width: 580px;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
   background-color: var(--bg-panel);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
@@ -3755,3 +3757,113 @@ a {
 
 
 
+
+/* Worker pairing via QR code (configure from phone) */
+.worker-pairing {
+  display: flex;
+  gap: 14px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--border-strong);
+  background-color: rgba(62, 106, 225, 0.06);
+}
+
+.worker-pairing--idle {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.worker-pairing-start {
+  font-size: 0.95rem;
+}
+
+.worker-pairing--waiting {
+  align-items: flex-start;
+  border-style: solid;
+  border-color: rgba(62, 106, 225, 0.45);
+}
+
+.worker-pairing-qr-wrap {
+  flex-shrink: 0;
+  padding: 6px;
+  background-color: #ffffff;
+  border-radius: var(--radius-sm);
+  line-height: 0;
+}
+
+.worker-pairing-qr {
+  display: block;
+  image-rendering: pixelated;
+}
+
+.worker-pairing-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.worker-pairing-title {
+  color: var(--text-primary);
+  font-size: 1rem;
+}
+
+.worker-pairing-steps {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-secondary);
+  font-size: 0.84rem;
+  line-height: 1.4;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.worker-pairing-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--tesla-amber);
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.worker-pairing-spin {
+  animation: spin 1s linear infinite;
+}
+
+.worker-pairing-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.worker-pairing--success {
+  align-items: flex-start;
+  border-style: solid;
+  border-color: rgba(23, 201, 100, 0.55);
+  background-color: rgba(23, 201, 100, 0.08);
+  color: var(--tesla-green);
+}
+
+.worker-pairing--success strong {
+  display: block;
+  color: var(--tesla-green);
+  margin-bottom: 4px;
+}
+
+.worker-pairing-success-url {
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  color: var(--text-primary);
+  word-break: break-all;
+  margin-bottom: 4px;
+}
+
+@media (max-width: 640px) {
+  .worker-pairing--waiting {
+    flex-direction: column;
+    align-items: center;
+  }
+}

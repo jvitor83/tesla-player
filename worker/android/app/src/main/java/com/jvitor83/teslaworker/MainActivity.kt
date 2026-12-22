@@ -102,12 +102,22 @@ class MainActivity : AppCompatActivity() {
                 WorkerService.start(this)
             }
         }
+
+        // Em recriacao (ex.: rotacao) o intent e o mesmo: nao reabre o dialogo.
+        if (savedInstanceState == null) handlePairingIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handlePairingIntent(intent)
     }
 
     override fun onResume() {
         super.onResume()
         refreshLocalDiagnostics()
         updateStep1PermissionCards()
+        updatePairingBanners()
     }
 
     private fun setupBackNavigation() {
@@ -241,6 +251,15 @@ class MainActivity : AppCompatActivity() {
             handleWizardNext()
         }
 
+        binding.btnWizardPairingDismiss.setOnClickListener {
+            PairingStore.pending = null
+            updatePairingBanners()
+        }
+        binding.btnWizardPairingSend.setOnClickListener {
+            saveWizardFields()
+            PairingStore.pending?.let { sendPairing(it) } ?: updatePairingBanners()
+        }
+
         // Passo 1
         binding.btnStep1Notif.setOnClickListener { requestNotificationPermissionIfNeeded() }
         binding.btnStep1Battery.setOnClickListener { requestBatteryExemption() }
@@ -337,6 +356,9 @@ class MainActivity : AppCompatActivity() {
                 saveWizardFields(markCompleted = true)
                 Toast.makeText(this, "Configuracao concluida!", Toast.LENGTH_SHORT).show()
                 showDashboard()
+                PairingStore.pending?.let { pending ->
+                    if (!pending.isExpired()) sendPairing(pending) else PairingStore.pending = null
+                }
             }
         }
     }
@@ -538,6 +560,13 @@ class MainActivity : AppCompatActivity() {
     private fun setupDashboardListeners() {
         binding.btnDashOpenWizard.setOnClickListener { showWizard(startStep = 1) }
         binding.btnDashAdvanced.setOnClickListener { showAdvancedSettingsDialog() }
+        binding.btnDashPairingDismiss.setOnClickListener {
+            PairingStore.pending = null
+            updatePairingBanners()
+        }
+        binding.btnDashPairingSend.setOnClickListener {
+            PairingStore.pending?.let { sendPairing(it) } ?: updatePairingBanners()
+        }
         binding.dashBtnStartStop.setOnClickListener { toggleStartStopWorker() }
         binding.dashBtnHotspot.setOnClickListener { openHotspotSettings() }
         binding.dashBtnSyncDns.setOnClickListener { WorkerService.syncDns(this) }
@@ -771,6 +800,7 @@ class MainActivity : AppCompatActivity() {
         if (dashLogsExpanded) {
             binding.dashScrollLogs.post { binding.dashScrollLogs.fullScroll(View.FOCUS_DOWN) }
         }
+        updatePairingBanners()
     }
 
     // =========================================================================
@@ -899,6 +929,181 @@ class MainActivity : AppCompatActivity() {
             putExtra(Intent.EXTRA_TEXT, link)
         }
         startActivity(Intent.createChooser(intent, "Compartilhar link do Tesla Player"))
+    }
+
+    // =========================================================================
+    // PAREAMENTO POR QR CODE COM O TESLA
+    // =========================================================================
+
+    private fun updatePairingBanners() {
+        val pending = PairingStore.pending
+        if (pending == null || pending.isExpired()) {
+            if (pending != null) PairingStore.pending = null
+            binding.bannerWizardPairing.visibility = View.GONE
+            binding.bannerDashPairing.visibility = View.GONE
+            return
+        }
+
+        val cfg = prefs.load()
+        val ready = cfg.publicUrl().isNotBlank() && cfg.workerToken.trim().length >= 16
+
+        binding.bannerWizardPairing.visibility = View.VISIBLE
+        binding.btnWizardPairingSend.visibility = if (ready) View.VISIBLE else View.GONE
+        binding.txtWizardPairingDetail.text = if (ready) {
+            "Endereco pronto (${cfg.publicUrl()}). Toque em Enviar ou conclua o assistente para enviar ao carro."
+        } else {
+            "Conclua o assistente (dominio + certificado). Ao tocar em Concluir, enviaremos automaticamente para o carro."
+        }
+
+        binding.bannerDashPairing.visibility = View.VISIBLE
+        binding.btnDashPairingSend.visibility = if (ready) View.VISIBLE else View.GONE
+        binding.txtDashPairingDetail.text = if (ready) {
+            "Toque em Enviar p/ Tesla para mandar ${cfg.publicUrl()} + token criptografados para o carro."
+        } else {
+            "Conclua a configuracao no Assistente para enviar o Worker ao carro."
+        }
+    }
+
+    private fun handlePairingIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val data = intent.dataString ?: return
+        val req = TeslaPairing.parse(data)
+        if (req == null) {
+            Toast.makeText(this, "Link de pareamento invalido. Gere um novo QR Code no Tesla.", Toast.LENGTH_LONG).show()
+            return
+        }
+        // Evita reprocessar o mesmo QR (rotacao de tela / reabrir pelo historico).
+        if (PairingStore.isConsumed(req.topic)) return
+        if (PairingStore.pending?.topic != req.topic) {
+            PairingStore.pending = req
+            WorkerRuntimeState.appendLog("Pedido de pareamento recebido do Tesla (QR Code).")
+        }
+        updatePairingBanners()
+        promptPairing(PairingStore.pending ?: req)
+    }
+
+    private fun promptPairing(req: PairingRequest) {
+        if (isFinishing || isDestroyed) return
+        val cfg = prefs.load()
+        val url = cfg.publicUrl()
+        val token = cfg.workerToken.trim()
+
+        if (url.isBlank() || token.length < 16) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("O Tesla esta aguardando")
+                .setMessage(
+                    "Recebemos o QR Code do Tesla, mas o Worker ainda nao esta configurado neste celular.\n\n" +
+                        "Conclua o assistente (dominio + certificado). Ao tocar em \"Concluir\" no ultimo passo, " +
+                        "a configuracao sera enviada automaticamente para o Tesla.\n\n" +
+                        "O QR Code do Tesla vale por 30 minutos.",
+                )
+                .setPositiveButton("Configurar agora") { _, _ ->
+                    if (!isWizardMode) showWizard(startStep = 1)
+                }
+                .setNegativeButton("Cancelar") { _, _ ->
+                    PairingStore.pending = null
+                    updatePairingBanners()
+                }
+                .show()
+            return
+        }
+
+        val cert = CertInspector.inspect(prefs.fullchainFile, prefs.privkeyFile, cfg.normalizedDomain())
+        val certOk = cert.exists && cert.valid && cert.matchesDomain && !cert.isStaging
+        val certWarning = if (certOk) {
+            ""
+        } else {
+            "\n\n⚠ O certificado HTTPS ainda nao esta valido. O Tesla vai receber a configuracao, " +
+                "mas so conecta quando o certificado estiver OK (passo 4 do assistente)."
+        }
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Enviar configuracao para o Tesla?")
+            .setMessage(
+                "Endereco do Worker:\n$url\n\n" +
+                    "O token vai criptografado ponta a ponta: so a tela do Tesla que mostrou o QR consegue ler." +
+                    certWarning,
+            )
+            .setPositiveButton("Enviar para o Tesla") { _, _ -> sendPairing(req) }
+            .setNegativeButton("Agora nao", null)
+            .show()
+    }
+
+    private fun sendPairing(req: PairingRequest) {
+        if (req.isExpired()) {
+            PairingStore.pending = null
+            updatePairingBanners()
+            MaterialAlertDialogBuilder(this)
+                .setTitle("QR Code expirado")
+                .setMessage("No Tesla, toque em \"Novo QR Code\" e leia novamente com a camera do celular.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+        val cfg = prefs.load()
+        val url = cfg.publicUrl()
+        val token = cfg.workerToken.trim()
+        if (url.isBlank() || token.length < 16) {
+            promptPairing(req)
+            return
+        }
+
+        Toast.makeText(this, "Enviando configuracao para o Tesla...", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { TeslaPairing.send(req, url, token) }
+            }
+            result.onSuccess {
+                PairingStore.markConsumed(req.topic)
+                PairingStore.pending = null
+                updatePairingBanners()
+                WorkerRuntimeState.appendLog("Configuracao enviada ao Tesla via QR Code (criptografada).")
+                showPairingSuccessDialog()
+            }.onFailure { err ->
+                WorkerRuntimeState.appendLog("Falha ao enviar pareamento: ${err.javaClass.simpleName}: ${err.message}")
+                if (isFinishing || isDestroyed) return@onFailure
+                MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle("Nao foi possivel enviar")
+                    .setMessage(
+                        "Verifique se o celular tem internet (dados moveis) e tente de novo.\n\n" +
+                            "Detalhe: ${err.message ?: err.javaClass.simpleName}",
+                    )
+                    .setPositiveButton("Tentar de novo") { _, _ -> sendPairing(req) }
+                    .setNegativeButton("Cancelar", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun showPairingSuccessDialog() {
+        if (isFinishing || isDestroyed) return
+        val snap = WorkerRuntimeState.state.value
+        val workerRunning = snap.status == WorkerRunStatus.RUNNING || snap.status == WorkerRunStatus.STARTING
+        val hotspotOn = snap.detectedIp.isNotBlank()
+        val next = buildList {
+            if (!hotspotOn) add("• Ligue o Hotspot (roteador Wi-Fi) e conecte o Tesla nele.")
+            if (!workerRunning) add("• Inicie o Worker neste app.")
+        }
+        val message = buildString {
+            append("O Tesla recebeu o endereco e o token do Worker e ja esta configurado.")
+            if (next.isNotEmpty()) {
+                append("\n\nFalta pouco para ficar tudo verde:\n")
+                append(next.joinToString("\n"))
+            }
+        }
+        val builder = MaterialAlertDialogBuilder(this)
+            .setTitle("Enviado para o Tesla ✓")
+            .setMessage(message)
+        if (!workerRunning) {
+            builder.setPositiveButton("Iniciar Worker") { _, _ -> toggleStartStopWorker() }
+            builder.setNegativeButton("Fechar", null)
+        } else {
+            builder.setPositiveButton("OK", null)
+        }
+        if (!hotspotOn) {
+            builder.setNeutralButton("Abrir Hotspot") { _, _ -> openHotspotSettings() }
+        }
+        builder.show()
     }
 
     private fun importPemFile(uri: Uri, target: File, label: String) {

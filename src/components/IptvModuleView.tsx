@@ -52,6 +52,7 @@ import {
   setSavedCloudflareWorkerUrl,
 } from '../services/corsStreamResolver';
 import { IptvPlayerDeck } from './IptvPlayerDeck';
+import { WorkerPairingPanel } from './WorkerPairingPanel';
 import { IptvChannelPanel } from './IptvChannelPanel';
 import {
   RichText,
@@ -1202,6 +1203,20 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
             <p className="cf-modal-desc">
               <RichText text={t('iptv.workerModal.desc')} />
             </p>
+
+            <WorkerPairingPanel
+              onPaired={(pairedUrl, pairedToken) => {
+                const cleanedUrl = pairedUrl.trim().replace(/\/+$/, '');
+                const cleanedToken = pairedToken.trim();
+                setWorkerUrlInput(cleanedUrl);
+                setWorkerTokenInput(cleanedToken);
+                setSavedCloudflareWorkerUrl(cleanedUrl);
+                setSavedCloudflareWorkerToken(cleanedToken);
+                setWorkerActive(Boolean(cleanedUrl));
+                clearIptvTransportHints();
+                setReconnectNonce((n) => n + 1);
+              }}
+            />
 
             <div className="cf-modal-form-group">
               <label htmlFor="iptv-worker-url-input">

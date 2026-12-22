@@ -1,0 +1,224 @@
+:root {
+  color-scheme: dark;
+  --bg: #0b0d10;
+  --card: #151921;
+  --input: #1c222d;
+  --border: rgba(255, 255, 255, 0.12);
+  --text: #f4f6f9;
+  --muted: #a4aec0;
+  --blue: #3e6ae1;
+  --green: #17c964;
+  --amber: #f5a524;
+  --red: #f87171;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Inter', sans-serif;
+  line-height: 1.45;
+}
+
+.pair-root {
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 20px 16px calc(32px + env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.pair-header h1 {
+  font-size: 1.35rem;
+  margin: 4px 0 6px;
+}
+
+.pair-brand {
+  color: var(--blue);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.pair-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pair-card h2 {
+  font-size: 1.05rem;
+  margin: 0;
+}
+
+.pair-card p {
+  margin: 0;
+}
+
+.pair-card label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-top: 4px;
+}
+
+.pair-card input {
+  width: 100%;
+  background: var(--input);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 13px 14px;
+  color: var(--text);
+  font-size: 16px; /* avoids iOS zoom */
+  outline: none;
+}
+
+.pair-card input:focus {
+  border-color: var(--blue);
+}
+
+.pair-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.pair-muted {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.pair-warn {
+  color: var(--amber);
+  font-size: 0.9rem;
+}
+
+.pair-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 48px;
+  padding: 0 18px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  font-size: 1rem;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  color: var(--text);
+  background: transparent;
+}
+
+.pair-btn:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.pair-btn--primary {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: #fff;
+}
+
+.pair-btn--small {
+  min-height: 44px;
+  padding: 0 14px;
+  font-size: 0.85rem;
+  flex-shrink: 0;
+}
+
+.pair-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pair-actions .pair-btn {
+  flex: 1 1 160px;
+}
+
+.pair-link {
+  color: var(--blue);
+  font-size: 0.9rem;
+}
+
+.pair-message:empty {
+  display: none;
+}
+
+.pair-message {
+  font-size: 0.9rem;
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.pair-message--ok {
+  color: var(--green);
+  background: rgba(23, 201, 100, 0.1);
+}
+
+.pair-message--warn {
+  color: var(--amber);
+  background: rgba(245, 165, 36, 0.1);
+}
+
+.pair-message--error {
+  color: var(--red);
+  background: rgba(248, 113, 113, 0.1);
+}
+
+.pair-message--info {
+  color: var(--muted);
+}
+
+.pair-privacy {
+  color: var(--muted);
+  font-size: 0.8rem;
+  margin: 0;
+}
+
+.pair-card--success {
+  align-items: center;
+  text-align: center;
+  border-color: rgba(23, 201, 100, 0.55);
+  background: rgba(23, 201, 100, 0.08);
+  margin-top: 15vh;
+  padding: 28px 18px;
+}
+
+.pair-card--success h1 {
+  color: var(--green);
+  font-size: 1.4rem;
+  margin: 0;
+}
+
+.pair-success-icon {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  background: var(--green);
+  color: #04130a;
+  font-size: 2.4rem;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pair-card--error {
+  border-color: rgba(248, 113, 113, 0.5);
+  color: var(--red);
+}

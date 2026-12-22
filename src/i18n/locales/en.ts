@@ -201,6 +201,38 @@ export const en = {
   'yt.workerModal.copyLink': 'Copy Link (#)',
   'yt.workerModal.saveAndConnect': 'Save & Connect',
 
+  // Worker pairing via QR code
+  'pairing.start':
+    'Set up from my phone (QR code)',
+  'pairing.startHint':
+    'No typing on the car screen: scan a QR code with your phone and send the Worker URL + token from there.',
+  'pairing.scanTitle':
+    'Scan with your phone camera',
+  'pairing.step1':
+    'Point the phone camera at the QR code and open the link.',
+  'pairing.step2':
+    'Android with the Tesla Worker app: tap "Open in app" and send. Router/Docker/Cloudflare worker: fill in URL + token on the phone page.',
+  'pairing.step3':
+    'Done! This screen receives the settings automatically.',
+  'pairing.statusConnecting':
+    'Connecting to the pairing relay...',
+  'pairing.statusListening':
+    'Waiting for your phone...',
+  'pairing.statusReconnecting':
+    'Reconnecting to the relay (still waiting)...',
+  'pairing.statusError':
+    'Relay unavailable. Generate a new QR code.',
+  'pairing.privacy':
+    'End-to-end encrypted: the key exists only inside the QR code; the relay (ntfy.sh) only sees ciphertext. Valid for 30 minutes.',
+  'pairing.newQr':
+    'New QR code',
+  'pairing.expired':
+    'This QR code expired. Generate a new one to continue.',
+  'pairing.successTitle':
+    'Worker received from the phone and saved!',
+  'pairing.successHint':
+    'Connection settings applied. You can close this window.',
+
   // App-level YouTube status banners & API strings
   'yt.status.syncing':
     'Syncing subscriptions feed, playlists, and Liked Videos via YouTube Data API v3...',

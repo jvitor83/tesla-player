@@ -74,11 +74,26 @@ Depois de concluído, o app abre direto no **Painel Principal** enxuto (com o re
 2. **Inicie o Tesla Worker** (no app ou pelo bloco **Tesla Worker** que você pode adicionar nas **Configurações Rápidas** da barra de notificações do Android, logo ao lado do botão de Hotspot).
 3. Aguarde ~2 segundos aparecer `Sincronizacao DNS: meu-dominio -> 192.168.x.1`.
 4. Toque em **Testar /health** — se mostrar `Teste HTTPS OK: HTTP 200`, DNS + TLS estão 100% válidos!
-5. Na primeira vez, toque em **Copiar Link Tesla** e abra no navegador do carro (ou salve como favorito):
+5. Na primeira vez, configure o Tesla **sem digitar nada** pelo **QR Code** (veja a seção abaixo). Alternativa: toque em **Copiar Link Tesla** e abra no navegador do carro (ou salve como favorito):
    ```text
    https://jvitor83.github.io/tesla-player/#worker=https://SEU-DOMINIO:8787&token=SEU_TOKEN
    ```
 6. Conecte o Wi-Fi do Tesla ao Hotspot do celular e aproveite!
+
+### Configurar o Tesla pelo celular (QR Code, sem digitar)
+
+1. No Tesla, abra o Tesla Player → botão **Worker** (barra do YouTube ou do IPTV) → **Configurar pelo celular (QR Code)**.
+2. Aponte a **câmera do celular** para o QR Code e abra o link.
+3. Na página que abrir, toque em **Abrir no app Tesla Worker** → o app pergunta **Enviar configuração para o Tesla?** → **Enviar**.
+4. Em 1–2 segundos a tela do Tesla fica verde: **Worker recebido do celular e salvo!**
+
+Detalhes:
+
+- **Ainda não configurou o app?** Sem problema: leia o QR mesmo assim. O app avisa que o Tesla está aguardando, você conclui o assistente e, ao tocar em **Concluir** no passo 5, a configuração é enviada automaticamente (o QR vale 30 minutos).
+- **Abrir direto no app (sem passar pelo navegador):** em *Configurações → Apps → Tesla Worker → Abrir por padrão → Adicionar links*, marque `jvitor83.github.io`. A câmera passa a abrir o app direto.
+- **Segurança:** o QR contém um tópico aleatório e uma **chave AES-256-GCM** só no fragmento `#` da URL (nunca vai para servidor). O app cifra `{url, token}` e publica no relay público [ntfy.sh](https://ntfy.sh); o relay só vê dados cifrados e só o Tesla que mostrou o QR consegue decifrar.
+- **Worker no roteador/Docker/Cloudflare (sem o app)?** A mesma página do QR tem um formulário: digite (ou cole o link mágico) no celular e toque em **Enviar para o Tesla**.
+- O celular precisa de internet (dados móveis) no momento do envio, e o Tesla também (para receber pelo relay).
 
 ### Automação 100% sem tocar no celular (Samsung Modos e Rotinas)
 

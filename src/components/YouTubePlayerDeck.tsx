@@ -46,6 +46,7 @@ import {
 import { useAutoMaximizeOnPlay } from '../hooks/useAutoMaximizeOnPlay';
 import { useTeslaMediaSession } from '../hooks/useTeslaMediaSession';
 import { MediaSeekBar } from './MediaSeekBar';
+import { WorkerPairingPanel } from './WorkerPairingPanel';
 import { RichText, useI18n } from '../i18n';
 
 interface YouTubePlayerDeckProps {
@@ -752,6 +753,19 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
             <p className="cf-modal-desc">
               <RichText text={t('yt.workerModal.desc')} />
             </p>
+
+            <WorkerPairingPanel
+              onPaired={(pairedUrl, pairedToken) => {
+                const cleanedUrl = pairedUrl.trim().replace(/\/+$/, '');
+                const cleanedToken = pairedToken.trim();
+                setCfWorkerUrlInput(cleanedUrl);
+                setCfWorkerTokenInput(cleanedToken);
+                setSavedCloudflareWorkerUrl(cleanedUrl);
+                setSavedCloudflareWorkerToken(cleanedToken);
+                setCfWorkerActive(Boolean(cleanedUrl));
+                forceVideoDecoderResync();
+              }}
+            />
 
             <div className="cf-modal-form-group">
               <label htmlFor="cf-worker-url-input">

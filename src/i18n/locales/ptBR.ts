@@ -203,6 +203,38 @@ export const ptBR: Record<TranslationKey, string> = {
   'yt.workerModal.copyLink': 'Copiar Link (#)',
   'yt.workerModal.saveAndConnect': 'Salvar & Conectar',
 
+  // Worker pairing via QR code
+  'pairing.start':
+    'Configurar pelo celular (QR Code)',
+  'pairing.startHint':
+    'Sem digitar na tela do carro: leia um QR Code com o celular e envie a URL + token do Worker por lá.',
+  'pairing.scanTitle':
+    'Aponte a câmera do celular',
+  'pairing.step1':
+    'Abra a câmera do celular, aponte para o QR Code e abra o link.',
+  'pairing.step2':
+    'Android com o app Tesla Worker: toque em "Abrir no app" e envie. Worker no roteador/Docker/Cloudflare: preencha URL + token na página do celular.',
+  'pairing.step3':
+    'Pronto! Esta tela recebe a configuração automaticamente.',
+  'pairing.statusConnecting':
+    'Conectando ao relay de pareamento...',
+  'pairing.statusListening':
+    'Aguardando o celular...',
+  'pairing.statusReconnecting':
+    'Reconectando ao relay (ainda aguardando)...',
+  'pairing.statusError':
+    'Relay indisponível. Gere um novo QR Code.',
+  'pairing.privacy':
+    'Criptografia ponta a ponta: a chave existe só dentro do QR Code; o relay (ntfy.sh) vê apenas dados cifrados. Válido por 30 minutos.',
+  'pairing.newQr':
+    'Novo QR Code',
+  'pairing.expired':
+    'Este QR Code expirou. Gere um novo para continuar.',
+  'pairing.successTitle':
+    'Worker recebido do celular e salvo!',
+  'pairing.successHint':
+    'Configuração aplicada. Você já pode fechar esta janela.',
+
   // App-level YouTube status banners & API strings
   'yt.status.syncing':
     'Sincronizando feed de inscrições, playlists e vídeos com Gostei via YouTube Data API v3...',

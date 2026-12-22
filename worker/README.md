@@ -73,6 +73,17 @@ https://jvitor83.github.io/tesla-player/#worker=https://YOUR-HOST.ts.net&token=Y
 - The app automatically saves both URL and token to `localStorage` and immediately clears `#...` from the address bar.
 - You can also inspect, edit, or copy the setup link anytime from the **Worker** button in the top bar.
 
+## Setup from Your Phone (QR Code Pairing)
+
+Typing a long token on the car screen is painful, so the Tesla Player can receive the settings from your phone:
+
+1. In the Tesla browser: **Worker** button → **Set up from my phone (QR code)**.
+2. Scan the QR code with your phone camera and open the link (`.../tesla-player/pair/#...`).
+3. Either tap **Open in the Tesla Worker app** (Android APK, sends its own URL + token) or fill in the URL + token of any other worker (router / Docker / Cloudflare — pasting the magic link fills both fields) and tap **Send to the Tesla**.
+4. The Tesla screen receives the settings and saves them automatically.
+
+How it works: the QR fragment (`#`, never sent to servers) carries a random relay topic and an AES-256-GCM key. The phone encrypts `{worker, token}` (topic used as AAD) and publishes the ciphertext to the public [ntfy.sh](https://ntfy.sh) relay; the Tesla page subscribes to that topic (SSE + polling fallback), decrypts and stores the values. The relay only ever sees ciphertext; sessions expire after 30 minutes. Implementation: `src/services/workerPairing.ts` (web) and `worker/android/.../TeslaPairing.kt` (Android).
+
 ## Endpoints
 
 - `GET /health`: Public health check (`{"status": "ok", "auth": "required", "iptvProxy": true, ...}`).
