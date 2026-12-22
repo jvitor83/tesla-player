@@ -1,21 +1,23 @@
 /**
- * Phone-side pairing page (opened by scanning the QR code shown on the Tesla).
+ * Phone-side pairing page (opened by scanning a QR code shown in Tesla Player on any browser/device).
  *
- * Two ways to deliver the Worker settings to the waiting Tesla screen:
- *  A) Android "Tesla Worker" app installed: hand the session over to the app via an
- *     `intent://` link; the app encrypts and sends its own URL + token.
- *  B) Any other worker (router / Docker / Cloudflare): type (or paste the magic link)
- *     on the phone and send from this page.
+ * Supports two modes encoded in the `#fragment`:
+ *  - `worker` (default): delivers `{ worker, token }` either via the Android "Tesla Worker" app
+ *    (`intent://`) or via the manual form on this page.
+ *  - `iptv` (`m=iptv`): delivers `{ playlistUrl }` (M3U/M3U8 URL, Xtream `get.php` link, or built
+ *    from Xtream Server + Username + Password).
  *
- * The pairing key lives only in the URL fragment and in memory; the relay sees ciphertext.
+ * The encryption key lives only in the URL `#fragment` and in memory; the relay only sees ciphertext.
  */
 import './pair.css';
 import {
   buildPairingFragment,
+  isAcceptablePlaylistUrl,
   isAcceptableWorkerUrl,
   isPairingSupported,
   normalizeWorkerUrl,
   parsePairingParams,
+  publishIptvPairingPayload,
   publishPairingPayload,
   type PairingSession,
 } from '../services/workerPairing';
@@ -29,15 +31,17 @@ type Lang = 'en' | 'pt' | 'es';
 
 const STRINGS = {
   en: {
-    title: 'Send Worker settings to the Tesla',
-    subtitle: 'Your Tesla screen is waiting. Choose how to send the Worker URL + token:',
+    title: 'Send Worker settings to Tesla Player',
+    subtitle: 'Your player screen is waiting. Choose how to send the Worker URL + token:',
+    invalidTitle: 'Open this page from a QR Code',
     invalid:
-      'Invalid or incomplete pairing link. On the Tesla, open the Worker settings and generate a new QR code.',
+      'Invalid or incomplete pairing link. In Tesla Player (on your car, computer, or tablet), open Worker settings or IPTV → Load Playlist and generate a QR code to scan with your phone.',
+    openApp: 'Open Tesla Player',
     unsupported:
       'This browser does not support the required encryption (WebCrypto). Open the link in Chrome or Safari.',
     appTitle: 'I use the Tesla Worker app (Android Hotspot)',
     appDesc:
-      'The app sends its own HTTPS address and token to the Tesla automatically. Finish the app wizard first ("all green").',
+      'The app sends its own HTTPS address and token automatically. Finish the app wizard first ("all green").',
     appButton: 'Open in the Tesla Worker app',
     appNotAndroid: 'The Tesla Worker app is Android only. Use the option below instead.',
     appMissing:
@@ -55,29 +59,56 @@ const STRINGS = {
     test: 'Test connection',
     testing: 'Testing...',
     testOk: 'Worker online (HTTP 200).',
-    testFail: 'Could not reach {url}/health from this phone. It may still work from the Tesla network (e.g. Hotspot/LAN only). Error: {error}',
-    send: 'Send to the Tesla',
+    testFail:
+      'Could not reach {url}/health from this phone. It may still work from the player network (e.g. Hotspot/LAN only). Error: {error}',
+    send: 'Send to player',
     sending: 'Sending (encrypted)...',
-    invalidUrl: 'Enter a valid HTTPS URL (the Tesla page is HTTPS, so http:// would be blocked).',
+    invalidUrl: 'Enter a valid HTTPS URL (the player page is HTTPS, so http:// would be blocked).',
     missingToken: 'Enter the access token.',
-    sendFail: 'Failed to send through the relay: {error}. Check the phone internet connection and try again.',
-    successTitle: 'Sent! Look at the Tesla screen.',
+    sendFail:
+      'Failed to send through the relay: {error}. Check the phone internet connection and try again.',
+    successTitle: 'Sent! Look at the player screen.',
     successDesc:
-      'The Tesla received the Worker settings (end-to-end encrypted) and is already configured. You can close this page.',
+      'Tesla Player received the Worker settings (end-to-end encrypted) and saved them automatically. You can close this page.',
     privacy:
-      'Privacy: the encryption key exists only in this QR link. The relay (ntfy.sh) only carries ciphertext and the token never appears in any server URL.',
+      'Privacy: the encryption key exists only in this QR link. The relay (ntfy.sh) only carries ciphertext and your credentials never appear in any server URL.',
     guide: 'Worker documentation',
+
+    // IPTV mode
+    iptvTitle: 'Send IPTV playlist URL',
+    iptvSubtitle:
+      'Your Tesla Player screen is waiting. Paste your M3U/M3U8 or Xtream link below and send it straight to the player:',
+    iptvUrlCardTitle: 'M3U / M3U8 or Xtream link',
+    iptvUrlLabel: 'Playlist URL',
+    iptvUrlPlaceholder:
+      'http://server:8080/get.php?username=...&password=...&type=m3u_plus&output=ts',
+    iptvSend: 'Send playlist to player',
+    iptvInvalidUrl: 'Enter a valid http:// or https:// playlist URL.',
+    iptvXtreamToggle: 'Or enter Xtream Codes (Server + Username + Password)',
+    iptvXtreamDesc:
+      'If your provider gave you separate credentials instead of a single URL, fill them in below:',
+    iptvXtreamServerLabel: 'Server URL',
+    iptvXtreamServerPlaceholder: 'http://server.example.com:8080',
+    iptvXtreamUserLabel: 'Username',
+    iptvXtreamPassLabel: 'Password',
+    iptvXtreamSend: 'Build & send Xtream link',
+    iptvXtreamMissing: 'Fill in Server URL, Username, and Password.',
+    iptvSuccessTitle: 'Playlist sent! Look at the player screen.',
+    iptvSuccessDesc:
+      'Tesla Player received the playlist URL (end-to-end encrypted) and is already loading your channels. You can close this page.',
   },
   pt: {
-    title: 'Enviar configuração do Worker para o Tesla',
-    subtitle: 'A tela do Tesla está aguardando. Escolha como enviar a URL + token do Worker:',
+    title: 'Enviar configuração do Worker para o Tesla Player',
+    subtitle: 'A tela do player está aguardando. Escolha como enviar a URL + token do Worker:',
+    invalidTitle: 'Abra esta página por um QR Code',
     invalid:
-      'Link de pareamento inválido ou incompleto. No Tesla, abra as configurações do Worker e gere um novo QR Code.',
+      'Link de pareamento inválido ou incompleto. No Tesla Player (no carro, computador ou tablet), abra as configurações do Worker ou IPTV → Carregar Lista e gere um QR Code para ler com o celular.',
+    openApp: 'Abrir Tesla Player',
     unsupported:
       'Este navegador não suporta a criptografia necessária (WebCrypto). Abra o link no Chrome ou Safari.',
     appTitle: 'Uso o app Tesla Worker (Hotspot Android)',
     appDesc:
-      'O app envia o próprio endereço HTTPS e o token para o Tesla automaticamente. Conclua antes o assistente do app ("tudo verde").',
+      'O app envia o próprio endereço HTTPS e o token automaticamente. Conclua antes o assistente do app ("tudo verde").',
     appButton: 'Abrir no app Tesla Worker',
     appNotAndroid: 'O app Tesla Worker é só para Android. Use a opção abaixo.',
     appMissing:
@@ -95,29 +126,55 @@ const STRINGS = {
     test: 'Testar conexão',
     testing: 'Testando...',
     testOk: 'Worker online (HTTP 200).',
-    testFail: 'Não foi possível acessar {url}/health a partir deste celular. Pode funcionar mesmo assim na rede do Tesla (ex.: só no Hotspot/LAN). Erro: {error}',
-    send: 'Enviar para o Tesla',
+    testFail:
+      'Não foi possível acessar {url}/health a partir deste celular. Pode funcionar mesmo assim na rede do player (ex.: só no Hotspot/LAN). Erro: {error}',
+    send: 'Enviar para o player',
     sending: 'Enviando (criptografado)...',
-    invalidUrl: 'Informe uma URL HTTPS válida (a página do Tesla é HTTPS, então http:// seria bloqueado).',
+    invalidUrl: 'Informe uma URL HTTPS válida (a página do player é HTTPS, então http:// seria bloqueado).',
     missingToken: 'Informe o token de acesso.',
     sendFail: 'Falha ao enviar pelo relay: {error}. Verifique a internet do celular e tente de novo.',
-    successTitle: 'Enviado! Olhe a tela do Tesla.',
+    successTitle: 'Enviado! Olhe a tela do player.',
     successDesc:
-      'O Tesla recebeu a configuração do Worker (criptografada ponta a ponta) e já está configurado. Pode fechar esta página.',
+      'O Tesla Player recebeu a configuração do Worker (criptografada ponta a ponta) e salvou automaticamente. Pode fechar esta página.',
     privacy:
-      'Privacidade: a chave de criptografia existe só neste link do QR. O relay (ntfy.sh) só transporta dados cifrados e o token nunca aparece em URL de servidor.',
+      'Privacidade: a chave de criptografia existe só neste link do QR. O relay (ntfy.sh) só transporta dados cifrados e suas credenciais nunca aparecem em URL de servidor.',
     guide: 'Documentação do Worker',
+
+    // Modo IPTV
+    iptvTitle: 'Enviar URL da lista IPTV',
+    iptvSubtitle:
+      'A tela do Tesla Player está aguardando. Cole abaixo sua URL M3U/M3U8 ou link Xtream e envie direto para o player:',
+    iptvUrlCardTitle: 'Link M3U / M3U8 ou Xtream',
+    iptvUrlLabel: 'URL da lista',
+    iptvUrlPlaceholder:
+      'http://servidor:8080/get.php?username=...&password=...&type=m3u_plus&output=ts',
+    iptvSend: 'Enviar lista para o player',
+    iptvInvalidUrl: 'Informe uma URL válida começando com http:// ou https://.',
+    iptvXtreamToggle: 'Ou informar dados Xtream (Servidor + Usuário + Senha)',
+    iptvXtreamDesc:
+      'Se o seu provedor passou servidor, usuário e senha separados em vez de um link pronto, preencha abaixo:',
+    iptvXtreamServerLabel: 'Servidor (URL)',
+    iptvXtreamServerPlaceholder: 'http://servidor.exemplo.com:8080',
+    iptvXtreamUserLabel: 'Usuário',
+    iptvXtreamPassLabel: 'Senha',
+    iptvXtreamSend: 'Montar e enviar link Xtream',
+    iptvXtreamMissing: 'Preencha Servidor, Usuário e Senha.',
+    iptvSuccessTitle: 'Lista enviada! Olhe a tela do player.',
+    iptvSuccessDesc:
+      'O Tesla Player recebeu a URL da lista (criptografada ponta a ponta) e já está carregando os canais. Pode fechar esta página.',
   },
   es: {
-    title: 'Enviar la configuración del Worker al Tesla',
-    subtitle: 'La pantalla del Tesla está esperando. Elige cómo enviar la URL + token del Worker:',
+    title: 'Enviar la configuración del Worker a Tesla Player',
+    subtitle: 'La pantalla del reproductor está esperando. Elige cómo enviar la URL + token del Worker:',
+    invalidTitle: 'Abre esta página desde un código QR',
     invalid:
-      'Enlace de emparejamiento inválido o incompleto. En el Tesla, abre la configuración del Worker y genera un nuevo código QR.',
+      'Enlace de emparejamiento inválido o incompleto. En Tesla Player (en el coche, ordenador o tablet), abre la configuración del Worker o IPTV → Cargar lista y genera un código QR para escanear con el móvil.',
+    openApp: 'Abrir Tesla Player',
     unsupported:
       'Este navegador no soporta el cifrado necesario (WebCrypto). Abre el enlace en Chrome o Safari.',
     appTitle: 'Uso la app Tesla Worker (Hotspot Android)',
     appDesc:
-      'La app envía su propia dirección HTTPS y el token al Tesla automáticamente. Completa antes el asistente de la app ("todo verde").',
+      'La app envía su propia dirección HTTPS y el token automáticamente. Completa antes el asistente de la app ("todo verde").',
     appButton: 'Abrir en la app Tesla Worker',
     appNotAndroid: 'La app Tesla Worker es solo para Android. Usa la opción de abajo.',
     appMissing:
@@ -135,18 +192,42 @@ const STRINGS = {
     test: 'Probar conexión',
     testing: 'Probando...',
     testOk: 'Worker en línea (HTTP 200).',
-    testFail: 'No se pudo acceder a {url}/health desde este móvil. Puede funcionar igualmente en la red del Tesla (p. ej. solo Hotspot/LAN). Error: {error}',
-    send: 'Enviar al Tesla',
+    testFail:
+      'No se pudo acceder a {url}/health desde este móvil. Puede funcionar igualmente en la red del reproductor (p. ej. solo Hotspot/LAN). Error: {error}',
+    send: 'Enviar al reproductor',
     sending: 'Enviando (cifrado)...',
-    invalidUrl: 'Introduce una URL HTTPS válida (la página del Tesla es HTTPS, así que http:// sería bloqueado).',
+    invalidUrl: 'Introduce una URL HTTPS válida (la página es HTTPS, así que http:// sería bloqueado).',
     missingToken: 'Introduce el token de acceso.',
     sendFail: 'Error al enviar por el relay: {error}. Revisa la conexión del móvil e inténtalo de nuevo.',
-    successTitle: '¡Enviado! Mira la pantalla del Tesla.',
+    successTitle: '¡Enviado! Mira la pantalla del reproductor.',
     successDesc:
-      'El Tesla recibió la configuración del Worker (cifrada de extremo a extremo) y ya está configurado. Puedes cerrar esta página.',
+      'Tesla Player recibió la configuración del Worker (cifrada de extremo a extremo) y la guardó automáticamente. Puedes cerrar esta página.',
     privacy:
-      'Privacidad: la clave de cifrado existe solo en este enlace del QR. El relay (ntfy.sh) solo transporta datos cifrados y el token nunca aparece en una URL de servidor.',
+      'Privacidad: la clave de cifrado existe solo en este enlace del QR. El relay (ntfy.sh) solo transporta datos cifrados y tus credenciales nunca aparecen en ninguna URL de servidor.',
     guide: 'Documentación del Worker',
+
+    // Modo IPTV
+    iptvTitle: 'Enviar URL de lista IPTV',
+    iptvSubtitle:
+      'La pantalla de Tesla Player está esperando. Pega abajo tu URL M3U/M3U8 o enlace Xtream y envíalo al reproductor:',
+    iptvUrlCardTitle: 'Enlace M3U / M3U8 o Xtream',
+    iptvUrlLabel: 'URL de la lista',
+    iptvUrlPlaceholder:
+      'http://servidor:8080/get.php?username=...&password=...&type=m3u_plus&output=ts',
+    iptvSend: 'Enviar lista al reproductor',
+    iptvInvalidUrl: 'Introduce una URL válida que empiece con http:// o https://.',
+    iptvXtreamToggle: 'O introducir datos Xtream (Servidor + Usuario + Contraseña)',
+    iptvXtreamDesc:
+      'Si tu proveedor te dio servidor, usuario y contraseña por separado en lugar de un enlace, complétalos abajo:',
+    iptvXtreamServerLabel: 'Servidor (URL)',
+    iptvXtreamServerPlaceholder: 'http://servidor.ejemplo.com:8080',
+    iptvXtreamUserLabel: 'Usuario',
+    iptvXtreamPassLabel: 'Contraseña',
+    iptvXtreamSend: 'Generar y enviar enlace Xtream',
+    iptvXtreamMissing: 'Completa Servidor, Usuario y Contraseña.',
+    iptvSuccessTitle: '¡Lista enviada! Mira la pantalla del reproductor.',
+    iptvSuccessDesc:
+      'Tesla Player recibió la URL de la lista (cifrada de extremo a extremo) y ya está cargando tus canales. Puedes cerrar esta página.',
   },
 } as const;
 
@@ -213,27 +294,213 @@ function extractMagicLink(raw: string): { worker: string; token: string } | null
   return { worker, token: (params.get('token') || '').trim() };
 }
 
+function buildXtreamGetUrl(serverRaw: string, username: string, password: string): string | null {
+  let base = serverRaw.trim();
+  if (!base || !username.trim() || !password.trim()) return null;
+  if (!/^https?:\/\//i.test(base)) {
+    base = `http://${base}`;
+  }
+  try {
+    const parsed = new URL(base);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const cleanPath = parsed.pathname.replace(/\/+$/, '').replace(/\/get\.php$/i, '');
+    const params = new URLSearchParams({
+      username: username.trim(),
+      password: password.trim(),
+      type: 'm3u_plus',
+      output: 'ts',
+    });
+    return `${parsed.origin}${cleanPath}/get.php?${params.toString()}`;
+  } catch {
+    return null;
+  }
+}
+
 let alreadySent = false;
 
-function renderSuccess(root: HTMLElement) {
+function renderSuccess(root: HTMLElement, titleKey: StringKey, descKey: StringKey) {
   alreadySent = true;
   root.replaceChildren(
     el('section', { class: 'pair-card pair-card--success' }, [
       el('div', { class: 'pair-success-icon', 'aria-hidden': 'true' }, ['✓']),
-      el('h1', {}, [tr('successTitle')]),
-      el('p', {}, [tr('successDesc')]),
+      el('h1', {}, [tr(titleKey)]),
+      el('p', {}, [tr(descKey)]),
     ])
   );
 }
 
-function renderError(root: HTMLElement, message: string) {
+function renderError(root: HTMLElement, message: string, showOpenApp = false) {
+  const cardChildren: Array<Node | string> = [el('p', {}, [message])];
+  if (showOpenApp) {
+    cardChildren.push(
+      el('a', { class: 'pair-btn pair-btn--primary', href: '../' }, [tr('openApp')])
+    );
+  }
   root.replaceChildren(
-    el('header', { class: 'pair-header' }, [el('h1', {}, [tr('title')])]),
-    el('section', { class: 'pair-card pair-card--error' }, [el('p', {}, [message])])
+    el('header', { class: 'pair-header' }, [
+      el('div', { class: 'pair-brand' }, ['Tesla Player']),
+      el('h1', {}, [tr('invalidTitle')]),
+    ]),
+    el('section', { class: 'pair-card pair-card--error' }, cardChildren)
   );
 }
 
-function render(root: HTMLElement, session: PairingSession, rawFragment: string) {
+function renderIptv(root: HTMLElement, session: PairingSession) {
+  document.title = `Tesla Player — ${tr('iptvTitle')}`;
+
+  // --- Card 1: Direct M3U / M3U8 / Xtream URL ---
+  const urlInput = el('textarea', {
+    id: 'pair-iptv-url',
+    rows: '3',
+    inputmode: 'url',
+    autocomplete: 'off',
+    autocapitalize: 'off',
+    spellcheck: 'false',
+    placeholder: tr('iptvUrlPlaceholder'),
+  });
+
+  const message = el('p', { class: 'pair-message', role: 'status' });
+  const setMessage = (text: string, kind: 'ok' | 'warn' | 'error' | 'info') => {
+    message.textContent = text;
+    message.className = `pair-message pair-message--${kind}`;
+  };
+
+  const sendBtn = el('button', { type: 'button', class: 'pair-btn pair-btn--primary' }, [
+    tr('iptvSend'),
+  ]);
+
+  const sendPlaylistUrl = async (rawUrl: string, button: HTMLButtonElement, idleLabel: string) => {
+    const cleaned = rawUrl.trim();
+    if (!isAcceptablePlaylistUrl(cleaned)) {
+      setMessage(tr('iptvInvalidUrl'), 'error');
+      return;
+    }
+    button.disabled = true;
+    button.textContent = tr('sending');
+    setMessage('', 'info');
+    try {
+      await publishIptvPairingPayload(session, {
+        playlistUrl: cleaned,
+        source: 'phone-web',
+      });
+      renderSuccess(root, 'iptvSuccessTitle', 'iptvSuccessDesc');
+    } catch (err) {
+      setMessage(
+        tr('sendFail', { error: err instanceof Error ? err.message : String(err) }),
+        'error'
+      );
+      button.disabled = false;
+      button.textContent = idleLabel;
+    }
+  };
+
+  sendBtn.addEventListener('click', () => {
+    void sendPlaylistUrl(urlInput.value, sendBtn, tr('iptvSend'));
+  });
+
+  const urlCard = el('section', { class: 'pair-card' }, [
+    el('h2', {}, ['📺 ', tr('iptvUrlCardTitle')]),
+    el('label', { for: 'pair-iptv-url' }, [tr('iptvUrlLabel')]),
+    urlInput,
+    message,
+    sendBtn,
+  ]);
+
+  // --- Card 2: Optional Xtream Server + Username + Password builder ---
+  const xtreamServer = el('input', {
+    type: 'url',
+    id: 'pair-xtream-server',
+    inputmode: 'url',
+    autocomplete: 'off',
+    autocapitalize: 'off',
+    spellcheck: 'false',
+    placeholder: tr('iptvXtreamServerPlaceholder'),
+  });
+  const xtreamUser = el('input', {
+    type: 'text',
+    id: 'pair-xtream-user',
+    autocomplete: 'off',
+    autocapitalize: 'off',
+    spellcheck: 'false',
+  });
+  const xtreamPass = el('input', {
+    type: 'password',
+    id: 'pair-xtream-pass',
+    autocomplete: 'off',
+    autocapitalize: 'off',
+    spellcheck: 'false',
+  });
+  const togglePass = el(
+    'button',
+    { type: 'button', class: 'pair-btn pair-btn--ghost pair-btn--small' },
+    [tr('showToken')]
+  );
+  togglePass.addEventListener('click', () => {
+    const show = xtreamPass.type === 'password';
+    xtreamPass.type = show ? 'text' : 'password';
+    togglePass.textContent = show ? tr('hideToken') : tr('showToken');
+  });
+
+  const xtreamMsg = el('p', { class: 'pair-message', role: 'status' });
+  const xtreamSendBtn = el('button', { type: 'button', class: 'pair-btn pair-btn--primary' }, [
+    tr('iptvXtreamSend'),
+  ]);
+  xtreamSendBtn.addEventListener('click', async () => {
+    const built = buildXtreamGetUrl(xtreamServer.value, xtreamUser.value, xtreamPass.value);
+    if (!built) {
+      xtreamMsg.textContent = tr('iptvXtreamMissing');
+      xtreamMsg.className = 'pair-message pair-message--error';
+      return;
+    }
+    urlInput.value = built;
+    xtreamMsg.textContent = '';
+    xtreamSendBtn.disabled = true;
+    xtreamSendBtn.textContent = tr('sending');
+    try {
+      await publishIptvPairingPayload(session, {
+        playlistUrl: built,
+        source: 'phone-web-xtream',
+      });
+      renderSuccess(root, 'iptvSuccessTitle', 'iptvSuccessDesc');
+    } catch (err) {
+      xtreamMsg.textContent = tr('sendFail', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+      xtreamMsg.className = 'pair-message pair-message--error';
+      xtreamSendBtn.disabled = false;
+      xtreamSendBtn.textContent = tr('iptvXtreamSend');
+    }
+  });
+
+  const xtreamDetails = el('details', { class: 'pair-card pair-details' }, [
+    el('summary', { class: 'pair-details-summary' }, [tr('iptvXtreamToggle')]),
+    el('div', { class: 'pair-details-body' }, [
+      el('p', { class: 'pair-muted' }, [tr('iptvXtreamDesc')]),
+      el('label', { for: 'pair-xtream-server' }, [tr('iptvXtreamServerLabel')]),
+      xtreamServer,
+      el('label', { for: 'pair-xtream-user' }, [tr('iptvXtreamUserLabel')]),
+      xtreamUser,
+      el('label', { for: 'pair-xtream-pass' }, [tr('iptvXtreamPassLabel')]),
+      el('div', { class: 'pair-row' }, [xtreamPass, togglePass]),
+      xtreamMsg,
+      xtreamSendBtn,
+    ]),
+  ]);
+
+  root.replaceChildren(
+    el('header', { class: 'pair-header' }, [
+      el('div', { class: 'pair-brand' }, ['Tesla Player · IPTV']),
+      el('h1', {}, [tr('iptvTitle')]),
+      el('p', { class: 'pair-muted' }, [tr('iptvSubtitle')]),
+    ]),
+    urlCard,
+    xtreamDetails,
+    el('p', { class: 'pair-privacy' }, ['🔒 ', tr('privacy')])
+  );
+}
+
+function renderWorker(root: HTMLElement, session: PairingSession, rawFragment: string) {
+  document.title = `Tesla Player — ${tr('title')}`;
   const noApp = new URLSearchParams(rawFragment).get('noapp') === '1';
 
   // --- Card A: Android app ---
@@ -344,7 +611,7 @@ function render(root: HTMLElement, session: PairingSession, rawFragment: string)
     sendBtn.textContent = tr('sending');
     try {
       await publishPairingPayload(session, { worker: url, token, source: 'phone-web' });
-      renderSuccess(root);
+      renderSuccess(root, 'successTitle', 'successDesc');
     } catch (err) {
       setMessage(tr('sendFail', { error: err instanceof Error ? err.message : String(err) }), 'error');
       sendBtn.disabled = false;
@@ -380,7 +647,6 @@ function main() {
   if (alreadySent) return;
   const root = document.getElementById('pair-root');
   if (!root) return;
-  document.title = `Tesla Player — ${tr('title')}`;
 
   if (!isPairingSupported()) {
     renderError(root, tr('unsupported'));
@@ -389,10 +655,14 @@ function main() {
   const rawFragment = window.location.hash.replace(/^#/, '');
   const session = parsePairingParams(rawFragment);
   if (!session) {
-    renderError(root, tr('invalid'));
+    renderError(root, tr('invalid'), true);
     return;
   }
-  render(root, session, rawFragment);
+  if (session.mode === 'iptv') {
+    renderIptv(root, session);
+  } else {
+    renderWorker(root, session, rawFragment);
+  }
 }
 
 main();

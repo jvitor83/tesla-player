@@ -74,19 +74,60 @@ body {
   margin-top: 4px;
 }
 
-.pair-card input {
+.pair-card input,
+.pair-card textarea {
   width: 100%;
   background: var(--input);
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 13px 14px;
   color: var(--text);
+  font-family: inherit;
   font-size: 16px; /* avoids iOS zoom */
   outline: none;
 }
 
-.pair-card input:focus {
+.pair-card textarea {
+  resize: vertical;
+  min-height: 82px;
+  word-break: break-all;
+}
+
+.pair-card input:focus,
+.pair-card textarea:focus {
   border-color: var(--blue);
+}
+
+.pair-details-summary {
+  cursor: pointer;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--text);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.pair-details-summary::-webkit-details-marker {
+  display: none;
+}
+
+.pair-details-summary::after {
+  content: '▾';
+  color: var(--muted);
+  transition: transform 0.15s ease;
+}
+
+.pair-details[open] .pair-details-summary::after {
+  transform: rotate(180deg);
+}
+
+.pair-details-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
 }
 
 .pair-row {

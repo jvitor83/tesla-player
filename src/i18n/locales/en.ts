@@ -417,6 +417,12 @@ export const en = {
   'iptv.panel.clearUrlAria': 'Clear URL',
   'iptv.panel.loadUrlBtn': 'Load URL',
   'iptv.panel.uploadFileBtn': 'Upload .m3u / .m3u8 file',
+  'iptv.panel.loadQrBtn': 'Send URL via QR Code',
+  'iptv.qr.title': 'Send playlist URL from your phone',
+  'iptv.qr.step1': 'Point your phone camera at the QR code and open the link.',
+  'iptv.qr.step2':
+    'Paste your M3U/M3U8 or Xtream link (or enter Server + Username + Password) and tap Send.',
+  'iptv.qr.step3': 'Done! Your playlist loads here automatically.',
   'iptv.panel.configureWorkerBtn': 'Configure Worker',
   'iptv.panel.globalSearchPlaceholder':
     'Search across Channels, Movies, and Series...',

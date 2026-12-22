@@ -16,6 +16,7 @@ import {
   CheckCircle2,
   Layers,
   ChevronRight,
+  QrCode,
 } from 'lucide-react';
 import type {
   IptvChannel,
@@ -23,6 +24,8 @@ import type {
   IptvPlaylistMeta,
 } from '../types/tesla';
 import { isXtreamSeriesCatalogItem } from '../services/iptv/m3uParser';
+import { isPairingSupported } from '../services/workerPairing';
+import { IptvQrPairingPanel } from './IptvQrPairingPanel';
 import { RichText, useI18n } from '../i18n';
 
 interface IptvChannelPanelProps {
@@ -110,6 +113,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [urlInput, setUrlInput] = useState<string>(defaultUrlInput);
   const [showLoaderBox, setShowLoaderBox] = useState<boolean>(false);
+  const [showQrLoader, setShowQrLoader] = useState<boolean>(false);
   const [failedLogos, setFailedLogos] = useState<Set<string>>(() => new Set());
 
   const tabCopy: Record<
@@ -235,10 +239,10 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
     [searchResults, visibleResultsCount]
   );
 
-  const handleUrlSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = urlInput.trim();
+  const loadPlaylistUrl = async (rawUrl: string) => {
+    const trimmed = rawUrl.trim();
     if (!trimmed) return;
+    setShowQrLoader(false);
     const ok = await onLoadFromUrl(trimmed);
     if (ok) {
       setShowLoaderBox(false);
@@ -246,10 +250,21 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
     }
   };
 
+  const handleUrlSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await loadPlaylistUrl(urlInput);
+  };
+
+  const handleReceivedQrUrl = (playlistUrl: string) => {
+    setUrlInput(playlistUrl);
+    void loadPlaylistUrl(playlistUrl);
+  };
+
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    setShowQrLoader(false);
     const ok = await onLoadFromFile(file);
     if (ok) {
       setShowLoaderBox(false);
@@ -313,7 +328,12 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
             className={`touch-pill-btn ${
               isLoaderVisible ? 'touch-pill-btn--primary' : ''
             }`}
-            onClick={() => setShowLoaderBox((v) => !v)}
+            onClick={() => {
+              setShowLoaderBox((v) => {
+                if (v) setShowQrLoader(false);
+                return !v;
+              });
+            }}
           >
             <FolderPlus size={14} />
             <span>{t('iptv.panel.loadListBtn')}</span>
@@ -422,7 +442,29 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
               <Upload size={14} />
               <span>{t('iptv.panel.uploadFileBtn')}</span>
             </button>
+
+            {isPairingSupported() && (
+              <button
+                id="btn-iptv-qr-url"
+                type="button"
+                className={`touch-pill-btn iptv-loader-card__upload-btn${
+                  showQrLoader ? ' touch-pill-btn--primary' : ''
+                }`}
+                disabled={isLoadingList}
+                onClick={() => setShowQrLoader((open) => !open)}
+              >
+                <QrCode size={14} />
+                <span>{t('iptv.panel.loadQrBtn')}</span>
+              </button>
+            )}
           </div>
+
+          {showQrLoader && !isLoadingList && (
+            <IptvQrPairingPanel
+              onReceivedUrl={handleReceivedQrUrl}
+              onCancel={() => setShowQrLoader(false)}
+            />
+          )}
 
           {isLoadingList && loadProgressText && (
             <div className="iptv-loader-card__progress">

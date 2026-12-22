@@ -24,7 +24,10 @@ export const PAIRING_SESSION_TTL_MS = 30 * 60 * 1000;
 
 const TOPIC_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
 
+export type PairingMode = 'worker' | 'iptv';
+
 export interface PairingSession {
+  mode: PairingMode;
   topic: string;
   keyB64: string;
   relay: string;
@@ -34,6 +37,11 @@ export interface PairingSession {
 export interface PairingPayload {
   worker: string;
   token: string;
+  source?: string;
+}
+
+export interface IptvPairingPayload {
+  playlistUrl: string;
   source?: string;
 }
 
@@ -93,8 +101,14 @@ export function normalizeRelay(raw?: string | null): string {
   }
 }
 
-export function createPairingSession(relay?: string): PairingSession {
+export function createPairingSession(
+  options?: string | { relay?: string; mode?: PairingMode }
+): PairingSession {
+  const relay = typeof options === 'string' ? options : options?.relay;
+  const mode: PairingMode =
+    typeof options === 'object' && options?.mode === 'iptv' ? 'iptv' : 'worker';
   return {
+    mode,
     // 18 random bytes -> 24 base64url chars (144 bits), valid ntfy topic charset.
     topic: `tp${bytesToBase64Url(randomBytes(18))}`,
     keyB64: bytesToBase64Url(randomBytes(32)),
@@ -122,6 +136,10 @@ export function getAppBaseUrl(): string {
 export function buildPairingFragment(session: PairingSession): string {
   const params = new URLSearchParams();
   params.set('v', String(PAIRING_PROTOCOL_VERSION));
+  // Omit `m` for default worker mode so existing Android APK deep links stay identical.
+  if (session.mode === 'iptv') {
+    params.set('m', 'iptv');
+  }
   params.set('t', session.topic);
   params.set('k', session.keyB64);
   if (session.relay !== DEFAULT_PAIRING_RELAY) {
@@ -135,15 +153,22 @@ export function buildPairingUrl(session: PairingSession, baseUrl = getAppBaseUrl
   return `${baseUrl}pair/#${buildPairingFragment(session)}`;
 }
 
-/** Parses `v=1&t=...&k=...&r=...` (fragment or query string). */
+/** Parses `v=1[&m=iptv]&t=...&k=...[&r=...]` (fragment or query string). */
 export function parsePairingParams(raw: string): PairingSession | null {
   const cleaned = raw.replace(/^[#?]/, '');
   if (!cleaned) return null;
   const params = new URLSearchParams(cleaned);
   const version = Number(params.get('v') || '1');
+  const rawMode = (params.get('m') || '').trim().toLowerCase();
+  const mode: PairingMode | null =
+    rawMode === '' || rawMode === 'worker'
+      ? 'worker'
+      : rawMode === 'iptv'
+        ? 'iptv'
+        : null;
   const topic = (params.get('t') || '').trim();
   const keyB64 = (params.get('k') || '').trim();
-  if (version !== PAIRING_PROTOCOL_VERSION) return null;
+  if (version !== PAIRING_PROTOCOL_VERSION || !mode) return null;
   if (!TOPIC_PATTERN.test(topic)) return null;
   try {
     if (base64UrlToBytes(keyB64).length !== 32) return null;
@@ -151,6 +176,7 @@ export function parsePairingParams(raw: string): PairingSession | null {
     return null;
   }
   return {
+    mode,
     topic,
     keyB64,
     relay: normalizeRelay(params.get('r')),
@@ -183,6 +209,21 @@ export function isAcceptableWorkerUrl(raw: string): boolean {
   }
 }
 
+/** IPTV M3U/M3U8 or Xtream get.php URLs can be http:// or https:// (Worker proxies http). */
+export function isAcceptablePlaylistUrl(raw: string): boolean {
+  const value = raw.trim();
+  if (!value || value.length > 2048) return false;
+  try {
+    const parsed = new URL(value);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      Boolean(parsed.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
 function sanitizePayload(value: unknown): PairingPayload | null {
   if (!value || typeof value !== 'object') return null;
   const obj = value as Record<string, unknown>;
@@ -197,6 +238,23 @@ function sanitizePayload(value: unknown): PairingPayload | null {
   };
 }
 
+function sanitizeIptvPayload(value: unknown): IptvPairingPayload | null {
+  if (!value || typeof value !== 'object') return null;
+  const obj = value as Record<string, unknown>;
+  const rawUrl =
+    typeof obj.playlistUrl === 'string'
+      ? obj.playlistUrl
+      : typeof obj.url === 'string'
+        ? obj.url
+        : '';
+  const playlistUrl = rawUrl.trim();
+  if (!isAcceptablePlaylistUrl(playlistUrl)) return null;
+  return {
+    playlistUrl,
+    source: typeof obj.source === 'string' ? obj.source.slice(0, 32) : undefined,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Crypto (AES-256-GCM, AAD = topic)
 // ---------------------------------------------------------------------------
@@ -206,21 +264,10 @@ async function importKey(session: PairingSession, usage: KeyUsage): Promise<Cryp
   return crypto.subtle.importKey('raw', raw as BufferSource, { name: 'AES-GCM' }, false, [usage]);
 }
 
-export async function encryptPairingPayload(
-  session: PairingSession,
-  payload: PairingPayload
-): Promise<string> {
+async function encryptJson(session: PairingSession, body: Record<string, unknown>): Promise<string> {
   const key = await importKey(session, 'encrypt');
   const iv = randomBytes(12);
-  const plaintext = new TextEncoder().encode(
-    JSON.stringify({
-      v: PAIRING_PROTOCOL_VERSION,
-      worker: normalizeWorkerUrl(payload.worker),
-      token: payload.token.trim(),
-      source: payload.source || 'web',
-      ts: Date.now(),
-    })
-  );
+  const plaintext = new TextEncoder().encode(JSON.stringify(body));
   const ciphertext = new Uint8Array(
     await crypto.subtle.encrypt(
       {
@@ -236,10 +283,7 @@ export async function encryptPairingPayload(
   return `${PAIRING_MESSAGE_PREFIX}.${bytesToBase64Url(iv)}.${bytesToBase64Url(ciphertext)}`;
 }
 
-export async function decryptPairingMessage(
-  session: PairingSession,
-  message: string
-): Promise<PairingPayload | null> {
+async function decryptJson(session: PairingSession, message: string): Promise<unknown> {
   const parts = message.trim().split('.');
   if (parts.length !== 3 || parts[0] !== PAIRING_MESSAGE_PREFIX) return null;
   try {
@@ -257,22 +301,58 @@ export async function decryptPairingMessage(
       key,
       ciphertext as BufferSource
     );
-    return sanitizePayload(JSON.parse(new TextDecoder().decode(plaintext)));
+    return JSON.parse(new TextDecoder().decode(plaintext));
   } catch {
     // Wrong key / tampered / foreign message on the topic: ignore silently.
     return null;
   }
 }
 
+export async function encryptPairingPayload(
+  session: PairingSession,
+  payload: PairingPayload
+): Promise<string> {
+  return encryptJson(session, {
+    v: PAIRING_PROTOCOL_VERSION,
+    worker: normalizeWorkerUrl(payload.worker),
+    token: payload.token.trim(),
+    source: payload.source || 'web',
+    ts: Date.now(),
+  });
+}
+
+export async function decryptPairingMessage(
+  session: PairingSession,
+  message: string
+): Promise<PairingPayload | null> {
+  return sanitizePayload(await decryptJson(session, message));
+}
+
+export async function encryptIptvPairingPayload(
+  session: PairingSession,
+  payload: IptvPairingPayload
+): Promise<string> {
+  return encryptJson(session, {
+    v: PAIRING_PROTOCOL_VERSION,
+    kind: 'iptv',
+    playlistUrl: payload.playlistUrl.trim(),
+    source: payload.source || 'phone-web',
+    ts: Date.now(),
+  });
+}
+
+export async function decryptIptvPairingMessage(
+  session: PairingSession,
+  message: string
+): Promise<IptvPairingPayload | null> {
+  return sanitizeIptvPayload(await decryptJson(session, message));
+}
+
 // ---------------------------------------------------------------------------
 // Relay transport (ntfy-compatible)
 // ---------------------------------------------------------------------------
 
-export async function publishPairingPayload(
-  session: PairingSession,
-  payload: PairingPayload
-): Promise<void> {
-  const body = await encryptPairingPayload(session, payload);
+async function publishEncryptedMessage(session: PairingSession, body: string): Promise<void> {
   const response = await fetch(`${session.relay}/${encodeURIComponent(session.topic)}`, {
     method: 'POST',
     body,
@@ -286,20 +366,31 @@ export async function publishPairingPayload(
   }
 }
 
+export async function publishPairingPayload(
+  session: PairingSession,
+  payload: PairingPayload
+): Promise<void> {
+  await publishEncryptedMessage(session, await encryptPairingPayload(session, payload));
+}
+
+export async function publishIptvPairingPayload(
+  session: PairingSession,
+  payload: IptvPairingPayload
+): Promise<void> {
+  await publishEncryptedMessage(session, await encryptIptvPairingPayload(session, payload));
+}
+
 interface NtfyEvent {
   id?: string;
   event?: string;
   message?: string;
 }
 
-/**
- * Subscribes to the pairing topic. Resolves `onPayload` once with the first message that
- * decrypts correctly. Returns an unsubscribe function.
- */
-export function subscribePairing(
+function subscribeEncryptedTopic<T>(
   session: PairingSession,
+  decrypt: (message: string) => Promise<T | null>,
   handlers: {
-    onPayload: (payload: PairingPayload) => void;
+    onPayload: (payload: T) => void;
     onStatus?: (status: PairingStatus) => void;
   }
 ): () => void {
@@ -343,7 +434,7 @@ export function subscribePairing(
       if (seenIds.has(evt.id)) return;
       seenIds.add(evt.id);
     }
-    const payload = await decryptPairingMessage(session, evt.message);
+    const payload = await decrypt(evt.message);
     if (!payload || closed || delivered) return;
     delivered = true;
     stopAll();
@@ -425,4 +516,40 @@ export function subscribePairing(
     window.clearTimeout(safetyTimer);
     stopAll();
   };
+}
+
+/**
+ * Subscribes to the worker pairing topic. Resolves `onPayload` once with the first message
+ * that decrypts correctly. Returns an unsubscribe function.
+ */
+export function subscribePairing(
+  session: PairingSession,
+  handlers: {
+    onPayload: (payload: PairingPayload) => void;
+    onStatus?: (status: PairingStatus) => void;
+  }
+): () => void {
+  return subscribeEncryptedTopic(
+    session,
+    (msg) => decryptPairingMessage(session, msg),
+    handlers
+  );
+}
+
+/**
+ * Subscribes to an IPTV playlist URL pairing topic. Resolves `onPayload` once with the first
+ * valid encrypted playlist URL sent from the phone.
+ */
+export function subscribeIptvPairing(
+  session: PairingSession,
+  handlers: {
+    onPayload: (payload: IptvPairingPayload) => void;
+    onStatus?: (status: PairingStatus) => void;
+  }
+): () => void {
+  return subscribeEncryptedTopic(
+    session,
+    (msg) => decryptIptvPairingMessage(session, msg),
+    handlers
+  );
 }

@@ -420,6 +420,12 @@ export const ptBR: Record<TranslationKey, string> = {
   'iptv.panel.clearUrlAria': 'Limpar URL',
   'iptv.panel.loadUrlBtn': 'Carregar URL',
   'iptv.panel.uploadFileBtn': 'Enviar arquivo .m3u / .m3u8',
+  'iptv.panel.loadQrBtn': 'Enviar URL via QR Code',
+  'iptv.qr.title': 'Enviar URL da lista pelo celular',
+  'iptv.qr.step1': 'Aponte a câmera do celular para o QR Code e abra o link.',
+  'iptv.qr.step2':
+    'Cole o link M3U/M3U8 ou Xtream (ou informe Servidor + Usuário + Senha) e toque em Enviar.',
+  'iptv.qr.step3': 'Pronto! A lista começa a carregar aqui automaticamente.',
   'iptv.panel.configureWorkerBtn': 'Configurar Worker',
   'iptv.panel.globalSearchPlaceholder':
     'Buscar globalmente em Canais, Filmes e Séries...',
