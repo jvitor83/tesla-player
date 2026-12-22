@@ -225,7 +225,7 @@ export const es: Record<TranslationKey, string> = {
   'pairing.statusError':
     'Relay no disponible. Genera un nuevo código QR.',
   'pairing.privacy':
-    'Cifrado de extremo a extremo: la clave existe solo dentro del QR; el relay (ntfy.sh) solo ve datos cifrados. Válido por 30 minutos.',
+    'Cifrado de extremo a extremo: la clave existe solo dentro del QR; el relay (ppng.io) solo retransmite datos cifrados sin guardar nada. Válido por 30 minutos.',
   'pairing.newQr':
     'Nuevo código QR',
   'pairing.expired':

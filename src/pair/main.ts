@@ -11,6 +11,7 @@
  */
 import './pair.css';
 import {
+  PairingTimeoutError,
   buildPairingFragment,
   isAcceptablePlaylistUrl,
   isAcceptableWorkerUrl,
@@ -67,11 +68,13 @@ const STRINGS = {
     missingToken: 'Enter the access token.',
     sendFail:
       'Failed to send through the relay: {error}. Check the phone internet connection and try again.',
+    sendTimeout:
+      'Timed out waiting for the player screen to receive it. Make sure the QR code is still open on the player screen and try again.',
     successTitle: 'Sent! Look at the player screen.',
     successDesc:
       'Tesla Player received the Worker settings (end-to-end encrypted) and saved them automatically. You can close this page.',
     privacy:
-      'Privacy: the encryption key exists only in this QR link. The relay (ntfy.sh) only carries ciphertext and your credentials never appear in any server URL.',
+      'Privacy: the encryption key exists only in this QR link. The relay (ppng.io) only streams ciphertext and stores nothing and your credentials never appear in any server URL.',
     guide: 'Worker documentation',
 
     // IPTV mode
@@ -133,11 +136,13 @@ const STRINGS = {
     invalidUrl: 'Informe uma URL HTTPS válida (a página do player é HTTPS, então http:// seria bloqueado).',
     missingToken: 'Informe o token de acesso.',
     sendFail: 'Falha ao enviar pelo relay: {error}. Verifique a internet do celular e tente de novo.',
+    sendTimeout:
+      'Tempo esgotado aguardando a tela do player receber. Confirme que o QR Code ainda está aberto lá e tente de novo.',
     successTitle: 'Enviado! Olhe a tela do player.',
     successDesc:
       'O Tesla Player recebeu a configuração do Worker (criptografada ponta a ponta) e salvou automaticamente. Pode fechar esta página.',
     privacy:
-      'Privacidade: a chave de criptografia existe só neste link do QR. O relay (ntfy.sh) só transporta dados cifrados e suas credenciais nunca aparecem em URL de servidor.',
+      'Privacidade: a chave de criptografia existe só neste link do QR. O relay (ppng.io) só repassa dados cifrados sem armazenar nada e suas credenciais nunca aparecem em URL de servidor.',
     guide: 'Documentação do Worker',
 
     // Modo IPTV
@@ -199,11 +204,13 @@ const STRINGS = {
     invalidUrl: 'Introduce una URL HTTPS válida (la página es HTTPS, así que http:// sería bloqueado).',
     missingToken: 'Introduce el token de acceso.',
     sendFail: 'Error al enviar por el relay: {error}. Revisa la conexión del móvil e inténtalo de nuevo.',
+    sendTimeout:
+      'Tiempo agotado esperando a que la pantalla del reproductor lo reciba. Comprueba que el código QR siga abierto allí e inténtalo de nuevo.',
     successTitle: '¡Enviado! Mira la pantalla del reproductor.',
     successDesc:
       'Tesla Player recibió la configuración del Worker (cifrada de extremo a extremo) y la guardó automáticamente. Puedes cerrar esta página.',
     privacy:
-      'Privacidad: la clave de cifrado existe solo en este enlace del QR. El relay (ntfy.sh) solo transporta datos cifrados y tus credenciales nunca aparecen en ninguna URL de servidor.',
+      'Privacidad: la clave de cifrado existe solo en este enlace del QR. El relay (ppng.io) solo retransmite datos cifrados sin guardar nada y tus credenciales nunca aparecen en ninguna URL de servidor.',
     guide: 'Documentación del Worker',
 
     // Modo IPTV
@@ -316,6 +323,13 @@ function buildXtreamGetUrl(serverRaw: string, username: string, password: string
   }
 }
 
+function formatSendError(err: unknown): string {
+  if (err instanceof PairingTimeoutError) {
+    return tr('sendTimeout');
+  }
+  return tr('sendFail', { error: err instanceof Error ? err.message : String(err) });
+}
+
 let alreadySent = false;
 
 function renderSuccess(root: HTMLElement, titleKey: StringKey, descKey: StringKey) {
@@ -385,10 +399,7 @@ function renderIptv(root: HTMLElement, session: PairingSession) {
       });
       renderSuccess(root, 'iptvSuccessTitle', 'iptvSuccessDesc');
     } catch (err) {
-      setMessage(
-        tr('sendFail', { error: err instanceof Error ? err.message : String(err) }),
-        'error'
-      );
+      setMessage(formatSendError(err), 'error');
       button.disabled = false;
       button.textContent = idleLabel;
     }
@@ -463,9 +474,7 @@ function renderIptv(root: HTMLElement, session: PairingSession) {
       });
       renderSuccess(root, 'iptvSuccessTitle', 'iptvSuccessDesc');
     } catch (err) {
-      xtreamMsg.textContent = tr('sendFail', {
-        error: err instanceof Error ? err.message : String(err),
-      });
+      xtreamMsg.textContent = formatSendError(err);
       xtreamMsg.className = 'pair-message pair-message--error';
       xtreamSendBtn.disabled = false;
       xtreamSendBtn.textContent = tr('iptvXtreamSend');
@@ -613,7 +622,7 @@ function renderWorker(root: HTMLElement, session: PairingSession, rawFragment: s
       await publishPairingPayload(session, { worker: url, token, source: 'phone-web' });
       renderSuccess(root, 'successTitle', 'successDesc');
     } catch (err) {
-      setMessage(tr('sendFail', { error: err instanceof Error ? err.message : String(err) }), 'error');
+      setMessage(formatSendError(err), 'error');
       sendBtn.disabled = false;
       sendBtn.textContent = tr('send');
     }

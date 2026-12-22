@@ -223,7 +223,7 @@ export const en = {
   'pairing.statusError':
     'Relay unavailable. Generate a new QR code.',
   'pairing.privacy':
-    'End-to-end encrypted: the key exists only inside the QR code; the relay (ntfy.sh) only sees ciphertext. Valid for 30 minutes.',
+    'End-to-end encrypted: the key exists only inside the QR code; the relay (ppng.io) only streams ciphertext and stores nothing. Valid for 30 minutes.',
   'pairing.newQr':
     'New QR code',
   'pairing.expired':

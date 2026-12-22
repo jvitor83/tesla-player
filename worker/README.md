@@ -82,7 +82,7 @@ Typing a long token on the car screen is painful, so the Tesla Player can receiv
 3. Either tap **Open in the Tesla Worker app** (Android APK, sends its own URL + token) or fill in the URL + token of any other worker (router / Docker / Cloudflare — pasting the magic link fills both fields) and tap **Send to the Tesla**.
 4. The Tesla screen receives the settings and saves them automatically.
 
-How it works: the QR fragment (`#`, never sent to servers) carries a random relay topic and an AES-256-GCM key. The phone encrypts `{worker, token}` (topic used as AAD) and publishes the ciphertext to the public [ntfy.sh](https://ntfy.sh) relay; the Tesla page subscribes to that topic (SSE + polling fallback), decrypts and stores the values. The relay only ever sees ciphertext; sessions expire after 30 minutes. Implementation: `src/services/workerPairing.ts` (web) and `worker/android/.../TeslaPairing.kt` (Android).
+How it works: the QR fragment (`#`, never sent to servers) carries a random relay topic and an AES-256-GCM key. The phone encrypts `{worker, token}` (topic used as AAD) and sends the ciphertext through the public [ppng.io](https://ppng.io) (Piping Server) relay; the waiting browser receives it over HTTPS, decrypts and saves the values. The relay streams ciphertext in memory without storing anything; sessions expire after 30 minutes. Implementation: `src/services/workerPairing.ts` (web) and `worker/android/.../TeslaPairing.kt` (Android).
 
 ## Endpoints
 

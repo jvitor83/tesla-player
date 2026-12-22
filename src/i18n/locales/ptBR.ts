@@ -225,7 +225,7 @@ export const ptBR: Record<TranslationKey, string> = {
   'pairing.statusError':
     'Relay indisponível. Gere um novo QR Code.',
   'pairing.privacy':
-    'Criptografia ponta a ponta: a chave existe só dentro do QR Code; o relay (ntfy.sh) vê apenas dados cifrados. Válido por 30 minutos.',
+    'Criptografia ponta a ponta: a chave existe só dentro do QR Code; o relay (ppng.io) só repassa dados cifrados sem armazenar nada. Válido por 30 minutos.',
   'pairing.newQr':
     'Novo QR Code',
   'pairing.expired':

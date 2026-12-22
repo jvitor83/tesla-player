@@ -1,15 +1,16 @@
 /**
- * Worker pairing via QR code ("configure from your phone").
+ * Worker & IPTV pairing via QR code ("configure from your phone").
  *
  * Flow:
- *  1. The Tesla web app creates an ephemeral session: a random relay topic and a random
- *     AES-256-GCM key. Both go ONLY into the QR code URL fragment (`#...`), which is never
- *     sent to any server.
- *  2. The phone scans the QR, opens the pairing page (or the Android "Tesla Worker" app),
- *     encrypts `{ worker, token }` with the key and publishes the ciphertext to the relay
- *     topic (public ntfy.sh by default).
- *  3. The web app, subscribed to that topic (SSE with polling fallback), decrypts the
- *     message and saves the worker URL + token. The relay only ever sees ciphertext.
+ *  1. The web app creates an ephemeral session: a random relay pipe path (`topic`) and a
+ *     random AES-256-GCM key. Both go ONLY into the QR code URL fragment (`#...`), which is
+ *     never sent to any server.
+ *  2. The web app opens a streaming `GET <relay>/<topic>` rendezvous on Piping Server
+ *     (`https://ppng.io` by default — free, open-source, zero-storage, full CORS).
+ *  3. The phone scans the QR, opens the pairing page (or the Android "Tesla Worker" app),
+ *     encrypts the payload with the key and `POST`s the ciphertext to `<relay>/<topic>`.
+ *  4. Piping Server streams the ciphertext directly in RAM to the waiting web app and
+ *     discards it immediately. The relay only ever sees ciphertext.
  *
  * Wire format of the relay message body: `tpw1.<iv b64url>.<ciphertext+tag b64url>`
  * using AES-256-GCM (128-bit tag) with the topic string as additional authenticated data.
@@ -17,10 +18,12 @@
  */
 
 export const PAIRING_PROTOCOL_VERSION = 1;
-export const DEFAULT_PAIRING_RELAY = 'https://ntfy.sh';
+export const DEFAULT_PAIRING_RELAY = 'https://ppng.io';
 export const PAIRING_MESSAGE_PREFIX = 'tpw1';
 /** A pairing session (QR) stays valid for this long. */
 export const PAIRING_SESSION_TTL_MS = 30 * 60 * 1000;
+/** How long the sender waits for the player screen to receive the piped payload. */
+export const PAIRING_PUBLISH_TIMEOUT_MS = 20 * 1000;
 
 const TOPIC_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
 
@@ -142,9 +145,8 @@ export function buildPairingFragment(session: PairingSession): string {
   }
   params.set('t', session.topic);
   params.set('k', session.keyB64);
-  if (session.relay !== DEFAULT_PAIRING_RELAY) {
-    params.set('r', session.relay);
-  }
+  // Always include `r` so older Android APKs (which defaulted to ntfy.sh) route to ppng.io.
+  params.set('r', session.relay);
   return params.toString();
 }
 
@@ -349,20 +351,45 @@ export async function decryptIptvPairingMessage(
 }
 
 // ---------------------------------------------------------------------------
-// Relay transport (ntfy-compatible)
+// Relay transport (Piping Server — https://ppng.io, full CORS, zero storage)
 // ---------------------------------------------------------------------------
 
+export class PairingTimeoutError extends Error {
+  constructor() {
+    super('PAIRING_TIMEOUT');
+    this.name = 'PairingTimeoutError';
+  }
+}
+
 async function publishEncryptedMessage(session: PairingSession, body: string): Promise<void> {
-  const response = await fetch(`${session.relay}/${encodeURIComponent(session.topic)}`, {
-    method: 'POST',
-    body,
-    headers: {
-      'Content-Type': 'text/plain',
-    },
-    cache: 'no-store',
-  });
-  if (!response.ok) {
-    throw new Error(`Relay HTTP ${response.status}`);
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(
+    () => controller.abort(),
+    PAIRING_PUBLISH_TIMEOUT_MS
+  );
+  try {
+    // Simple CORS request (`Content-Type: text/plain`, no extra headers => no preflight).
+    const response = await fetch(`${session.relay}/${encodeURIComponent(session.topic)}`, {
+      method: 'POST',
+      body,
+      headers: {
+        'Content-Type': 'text/plain',
+      },
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      throw new Error(`Relay HTTP ${response.status}`);
+    }
+    // Piping Server streams `[INFO] All receiver(s) was/were received successfully.`
+    // only after the waiting player screen actually connects and receives the ciphertext.
+    await response.text();
+  } catch (err) {
+    if (controller.signal.aborted) {
+      throw new PairingTimeoutError();
+    }
+    throw err;
+  } finally {
+    globalThis.clearTimeout(timer);
   }
 }
 
@@ -380,10 +407,22 @@ export async function publishIptvPairingPayload(
   await publishEncryptedMessage(session, await encryptIptvPairingPayload(session, payload));
 }
 
-interface NtfyEvent {
-  id?: string;
-  event?: string;
-  message?: string;
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const timer = globalThis.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      globalThis.clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 function subscribeEncryptedTopic<T>(
@@ -396,124 +435,88 @@ function subscribeEncryptedTopic<T>(
 ): () => void {
   let closed = false;
   let delivered = false;
-  let eventSource: EventSource | null = null;
-  let pollTimer: number | null = null;
-  let pollIntervalMs = 0;
-  let backoffUntil = 0;
-  const seenIds = new Set<string>();
-  const topicUrl = `${session.relay}/${encodeURIComponent(session.topic)}`;
+  const masterAbort = new AbortController();
+  let activeFetchAbort: AbortController | null = null;
+  const pipeUrl = `${session.relay}/${encodeURIComponent(session.topic)}`;
 
-  // ntfy.sh rate limit is ~60 requests / 300s per IP. Keep polling well under that
-  // even if the user keeps the QR open for 15-30 min while finishing setup.
-  const SSE_SAFETY_POLL_MS = 15000;
-  const FALLBACK_POLL_MS = 8000;
-  const RATE_LIMIT_BACKOFF_MS = 30000;
-
-  const stopPolling = () => {
-    if (pollTimer !== null) {
-      window.clearInterval(pollTimer);
-      pollTimer = null;
-      pollIntervalMs = 0;
-    }
-  };
+  // Recycle idle GET connections periodically to guard against silent proxy/NAT drops.
+  const IDLE_RECYCLE_MS = 90 * 1000;
+  const LISTENING_CONFIRM_MS = 400;
 
   const stopAll = () => {
     closed = true;
-    if (eventSource) {
-      eventSource.close();
-      eventSource = null;
-    }
-    stopPolling();
-  };
-
-  const handleEvent = async (evt: NtfyEvent) => {
-    if (closed || delivered) return;
-    if (evt.event && evt.event !== 'message') return;
-    if (!evt.message) return;
-    if (evt.id) {
-      if (seenIds.has(evt.id)) return;
-      seenIds.add(evt.id);
-    }
-    const payload = await decrypt(evt.message);
-    if (!payload || closed || delivered) return;
-    delivered = true;
-    stopAll();
-    handlers.onPayload(payload);
-  };
-
-  const pollOnce = async () => {
-    if (closed || Date.now() < backoffUntil) return;
-    try {
-      // `since=all` is safe on a fresh 144-bit random topic and immune to car clock skew.
-      const response = await fetch(`${topicUrl}/json?poll=1&since=all`, {
-        cache: 'no-store',
-      });
-      if (response.status === 429) {
-        backoffUntil = Date.now() + RATE_LIMIT_BACKOFF_MS;
-        return;
-      }
-      if (!response.ok) return;
-      const text = await response.text();
-      for (const line of text.split('\n')) {
-        if (!line.trim()) continue;
-        try {
-          await handleEvent(JSON.parse(line) as NtfyEvent);
-        } catch {
-          // ignore malformed line
-        }
-      }
-    } catch {
-      // network hiccup: next tick retries
-    }
-  };
-
-  const setPolling = (intervalMs: number, immediate: boolean) => {
-    if (closed) return;
-    if (pollTimer !== null && pollIntervalMs === intervalMs) return;
-    stopPolling();
-    pollIntervalMs = intervalMs;
-    if (immediate) void pollOnce();
-    pollTimer = window.setInterval(() => void pollOnce(), intervalMs);
+    masterAbort.abort();
+    activeFetchAbort?.abort();
+    activeFetchAbort = null;
   };
 
   handlers.onStatus?.('connecting');
 
-  if (typeof EventSource !== 'undefined') {
-    try {
-      eventSource = new EventSource(`${topicUrl}/sse?since=all`);
-      eventSource.onopen = () => {
-        if (closed) return;
-        handlers.onStatus?.('listening');
-        // Slow back down to gentle safety poll once SSE is healthy again.
-        if (pollTimer !== null) setPolling(SSE_SAFETY_POLL_MS, false);
-      };
-      eventSource.onmessage = (e: MessageEvent<string>) => {
-        try {
-          void handleEvent(JSON.parse(e.data) as NtfyEvent);
-        } catch {
-          // ignore
-        }
-      };
-      eventSource.onerror = () => {
-        if (closed) return;
-        handlers.onStatus?.('reconnecting');
-        // EventSource retries by itself; polling makes sure we never miss the message.
-        setPolling(FALLBACK_POLL_MS, true);
-      };
-    } catch {
-      setPolling(FALLBACK_POLL_MS, true);
-    }
-  } else {
-    setPolling(FALLBACK_POLL_MS, true);
-  }
+  const listenLoop = async () => {
+    let retryDelayMs = 1500;
+    while (!closed && !delivered) {
+      const attemptAbort = new AbortController();
+      activeFetchAbort = attemptAbort;
+      let recycled = false;
 
-  // Safety net: a gentle poll even when SSE is healthy (covers silent proxy buffering).
-  const safetyTimer = window.setTimeout(() => {
-    if (pollTimer === null) setPolling(SSE_SAFETY_POLL_MS, true);
-  }, SSE_SAFETY_POLL_MS);
+      // Piping Server holds HTTP headers until the sender connects; if the GET doesn't fail
+      // immediately, the connection is open and listening for the phone.
+      const listeningTimer = globalThis.setTimeout(() => {
+        if (!closed && !delivered && !attemptAbort.signal.aborted) {
+          handlers.onStatus?.('listening');
+        }
+      }, LISTENING_CONFIRM_MS);
+
+      const recycleTimer = globalThis.setTimeout(() => {
+        recycled = true;
+        attemptAbort.abort();
+      }, IDLE_RECYCLE_MS);
+
+      try {
+        const response = await fetch(pipeUrl, {
+          method: 'GET',
+          signal: attemptAbort.signal,
+        });
+        globalThis.clearTimeout(listeningTimer);
+        globalThis.clearTimeout(recycleTimer);
+
+        if (closed || delivered) return;
+        if (!response.ok) {
+          handlers.onStatus?.('reconnecting');
+          await sleep(retryDelayMs, masterAbort.signal);
+          retryDelayMs = Math.min(retryDelayMs + 1000, 5000);
+          continue;
+        }
+
+        const body = (await response.text()).trim();
+        retryDelayMs = 1500;
+        if (!body) continue;
+
+        const payload = await decrypt(body);
+        if (!payload || closed || delivered) continue;
+
+        delivered = true;
+        stopAll();
+        handlers.onPayload(payload);
+        return;
+      } catch {
+        globalThis.clearTimeout(listeningTimer);
+        globalThis.clearTimeout(recycleTimer);
+        if (closed || delivered) return;
+        if (recycled) {
+          // Clean keepalive recycle — reconnect immediately.
+          continue;
+        }
+        handlers.onStatus?.('reconnecting');
+        await sleep(retryDelayMs, masterAbort.signal);
+        retryDelayMs = Math.min(retryDelayMs + 1000, 5000);
+      }
+    }
+  };
+
+  void listenLoop();
 
   return () => {
-    window.clearTimeout(safetyTimer);
     stopAll();
   };
 }

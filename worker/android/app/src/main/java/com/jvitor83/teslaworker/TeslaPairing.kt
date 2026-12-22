@@ -14,10 +14,10 @@ import javax.crypto.spec.SecretKeySpec
 /**
  * Pareamento por QR Code com o web app do Tesla ("configurar pelo celular").
  *
- * O Tesla mostra um QR com `.../tesla-player/pair/#v=1&t=<topico>&k=<chave>`; a pagina do
- * celular repassa a sessao para este app via `teslaworker://pair?v=1&t=...&k=...`.
- * O app cifra `{worker, token}` com AES-256-GCM (AAD = topico) e publica no relay
- * (ntfy.sh por padrao). O relay so ve texto cifrado: a chave existe apenas no QR.
+ * O player mostra um QR com `.../tesla-player/pair/#v=1&t=<topico>&k=<chave>&r=https://ppng.io`;
+ * a pagina do celular repassa a sessao para este app via `teslaworker://pair?...`.
+ * O app cifra `{worker, token}` com AES-256-GCM (AAD = topico) e envia pelo relay Piping Server
+ * (https://ppng.io por padrao, zero armazenamento). O relay so repassa texto cifrado em memoria.
  *
  * Formato identico ao do web app (src/services/workerPairing.ts):
  *   corpo = "tpw1.<iv base64url>.<ciphertext+tag base64url>"
@@ -42,7 +42,7 @@ data class PairingRequest(
 
 object TeslaPairing {
     const val PROTOCOL_VERSION = 1
-    const val DEFAULT_RELAY = "https://ntfy.sh"
+    const val DEFAULT_RELAY = "https://ppng.io"
     const val MESSAGE_PREFIX = "tpw1"
     const val SESSION_TTL_MS = 30L * 60L * 1000L
 
@@ -133,7 +133,7 @@ object TeslaPairing {
         }.getOrNull()
     }
 
-    /** Publica no relay (bloqueante: chame em Dispatchers.IO). */
+    /** Envia pelo relay Piping Server (bloqueante: chame em Dispatchers.IO). */
     fun send(request: PairingRequest, workerUrl: String, token: String) {
         val body = encrypt(request, workerUrl, token).toByteArray(Charsets.UTF_8)
         val target = "${request.relay}/${URLEncoder.encode(request.topic, "UTF-8")}"
@@ -141,10 +141,8 @@ object TeslaPairing {
             requestMethod = "POST"
             doOutput = true
             connectTimeout = 10_000
-            readTimeout = 10_000
+            readTimeout = 25_000
             setRequestProperty("Content-Type", "text/plain; charset=utf-8")
-            // Evita repassar a mensagem (mesmo cifrada) para push via Firebase.
-            setRequestProperty("X-Firebase", "no")
             setFixedLengthStreamingMode(body.size)
         }
         try {
@@ -154,6 +152,8 @@ object TeslaPairing {
                 val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty().take(200)
                 throw IllegalStateException("Relay HTTP $code ${err.trim()}")
             }
+            // Aguarda a resposta completa do Piping Server confirmando que o player recebeu.
+            conn.inputStream?.bufferedReader()?.use { it.readText() }
         } finally {
             conn.disconnect()
         }

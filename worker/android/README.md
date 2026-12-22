@@ -91,7 +91,7 @@ Detalhes:
 
 - **Ainda não configurou o app?** Sem problema: leia o QR mesmo assim. O app avisa que o Tesla está aguardando, você conclui o assistente e, ao tocar em **Concluir** no passo 5, a configuração é enviada automaticamente (o QR vale 30 minutos).
 - **Abrir direto no app (sem passar pelo navegador):** em *Configurações → Apps → Tesla Worker → Abrir por padrão → Adicionar links*, marque `jvitor83.github.io`. A câmera passa a abrir o app direto.
-- **Segurança:** o QR contém um tópico aleatório e uma **chave AES-256-GCM** só no fragmento `#` da URL (nunca vai para servidor). O app cifra `{url, token}` e publica no relay público [ntfy.sh](https://ntfy.sh); o relay só vê dados cifrados e só o Tesla que mostrou o QR consegue decifrar.
+- **Segurança:** o QR contém um tópico aleatório e uma **chave AES-256-GCM** só no fragmento `#` da URL (nunca vai para servidor). O app cifra `{url, token}` e publica no relay público [ppng.io](https://ppng.io) (Piping Server, zero armazenamento); o relay só repassa dados cifrados em memória e só o Tesla que mostrou o QR consegue decifrar.
 - **Worker no roteador/Docker/Cloudflare (sem o app)?** A mesma página do QR tem um formulário: digite (ou cole o link mágico) no celular e toque em **Enviar para o Tesla**.
 - O celular precisa de internet (dados móveis) no momento do envio, e o Tesla também (para receber pelo relay).
 
