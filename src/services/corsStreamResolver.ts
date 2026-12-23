@@ -257,6 +257,8 @@ export interface ResolvedCorsStream {
   title?: string;
   mp4Url: string;
   audioUrl?: string;
+  durationSec?: number;
+  isMuxed?: boolean;
   codecLabel: string;
   instanceName: string;
   isFallback: boolean;
@@ -763,7 +765,7 @@ export async function resolveCorsStreamsForVideo(
         if (cfWorkerToken) {
           workerHeaders.Authorization = `Bearer ${cfWorkerToken}`;
         }
-        const cfRes = await fetchWithTimeout(`${cfWorkerUrl}/info?id=${normalizedId}`, 25000, {
+        const cfRes = await fetchWithTimeout(`${cfWorkerUrl}/info?id=${normalizedId}`, 35000, {
           headers: workerHeaders,
         });
         if (cfRes.ok) {
@@ -771,6 +773,8 @@ export async function resolveCorsStreamsForVideo(
             title?: string;
             mp4StreamUrl?: string;
             audioUrl?: string;
+            durationSec?: number;
+            isMuxed?: boolean;
             codec?: string;
             source?: string;
           };
@@ -782,6 +786,18 @@ export async function resolveCorsStreamsForVideo(
               title: cfData.title || `YouTube (${normalizedId})`,
               mp4Url: cfData.mp4StreamUrl,
               audioUrl: cfData.audioUrl || cfData.mp4StreamUrl,
+              durationSec:
+                typeof cfData.durationSec === 'number' &&
+                Number.isFinite(cfData.durationSec) &&
+                cfData.durationSec > 0
+                  ? cfData.durationSec
+                  : undefined,
+              isMuxed:
+                typeof cfData.isMuxed === 'boolean'
+                  ? cfData.isMuxed
+                  : cfData.audioUrl
+                    ? cfData.audioUrl === cfData.mp4StreamUrl
+                    : undefined,
               codecLabel: cfData.codec || 'itag=18 H.264 / AAC (Stream Worker)',
               instanceName: 'Stream Worker Gateway',
               isFallback: false,

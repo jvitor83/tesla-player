@@ -479,7 +479,179 @@ def main():
             media_srv.shutdown()
             media_srv.server_close()
 
-    print("android_worker.py + server.py HTTPS/Tunnel/Reverse-Proxy/PNA/403-Resilience/hot-reload/restart: ALL TESTS PASSED!")
+        # 14. Art Track / DRM / OTF / damaged format filtering, ISO BMFF DRM box probe rejection,
+        #     per-client 403 fast-fail, and durationSec/isMuxed stream payload metadata.
+        srv_mod = android_worker._server_mod
+        keys = [c["key"] for c in srv_mod.INNERTUBE_CLIENTS]
+        assert len(keys) == len(set(keys)), f"Duplicate client keys: {keys}"
+        for expected_key in ("visionos", "ios_producer", "android_2amb", "ios_2amb", "android_vr", "tv_samsung"):
+            assert expected_key in keys, f"Missing client {expected_key} in {keys}"
+        assert keys.index("android_2amb") < keys.index("tv_samsung"), keys
+        tv_cfg = [c for c in srv_mod.INNERTUBE_CLIENTS if c["key"] == "tv_samsung"][0]
+        assert tv_cfg["client_fields"]["osVersion"] == "2.4.0", tv_cfg
+        assert tv_cfg["client_fields"]["deviceModel"] == "UKS9800", tv_cfg
+
+        # Format filters: DRM, OTF, live-segmented VOD, damaged/truncated duration
+        assert srv_mod.is_drm_format({"drmFamilies": ["WIDEVINE"], "url": "https://x.googlevideo.com/v"})
+        assert srv_mod.is_drm_format({"hasDrm": True, "url": "https://x.googlevideo.com/v"})
+        assert srv_mod.is_drm_format({"mimeType": 'video/mp4; codecs="encv"', "url": "https://x.googlevideo.com/v"})
+        assert not srv_mod.is_drm_format({"mimeType": 'video/mp4; codecs="avc1.4D4015"', "url": "https://x.googlevideo.com/v"})
+
+        assert srv_mod.is_unplayable_format({"type": "FORMAT_STREAM_TYPE_OTF", "url": "https://x.googlevideo.com/v"})
+        assert srv_mod.is_unplayable_format({"targetDurationSec": 5, "url": "https://x.googlevideo.com/v"}, is_live=False)
+        assert not srv_mod.is_unplayable_format({"targetDurationSec": 5, "url": "https://x.googlevideo.com/v"}, is_live=True)
+        assert srv_mod.is_damaged_format({"approxDurationMs": "120000"}, video_duration_sec=360)
+        assert not srv_mod.is_damaged_format({"approxDurationMs": "359000"}, video_duration_sec=360)
+
+        h264_ranked, fb_ranked = srv_mod.rank_video_candidates(
+            formats=[
+                {"itag": 18, "url": "https://rr1.googlevideo.com/drm18", "mimeType": 'video/mp4; codecs="avc1.42001E, mp4a.40.2"', "drmFamilies": ["FAIRPLAY"]},
+                {"itag": 18, "url": "https://rr1.googlevideo.com/otf18", "mimeType": 'video/mp4; codecs="avc1.42001E, mp4a.40.2"', "type": "FORMAT_STREAM_TYPE_OTF"},
+            ],
+            adaptive=[
+                {"itag": 134, "url": "https://rr1.googlevideo.com/dmg134", "mimeType": 'video/mp4; codecs="avc1.4D4015"', "height": 360, "approxDurationMs": "45000"},
+                {"itag": 135, "url": "https://rr1.googlevideo.com/ok135", "mimeType": 'video/mp4; codecs="avc1.4D4016"', "height": 480, "approxDurationMs": "360000"},
+                {"itag": 396, "url": "https://rr1.googlevideo.com/av1", "mimeType": 'video/mp4; codecs="av01.0.04M.08"', "height": 360, "approxDurationMs": "360000"},
+            ],
+            video_duration_sec=360,
+            is_live=False,
+        )
+        assert [f["url"] for f in h264_ranked] == [
+            "https://rr1.googlevideo.com/ok135",
+            "https://rr1.googlevideo.com/dmg134",
+        ], [f["url"] for f in h264_ranked]
+        assert len(fb_ranked) == 1 and fb_ranked[0]["itag"] == 396
+
+        aud_ranked = srv_mod.rank_audio_candidates(
+            [
+                {"itag": 140, "url": "https://rr1.googlevideo.com/drm140", "mimeType": 'audio/mp4; codecs="mp4a.40.2"', "hasDrm": True},
+                {"itag": 140, "url": "https://rr1.googlevideo.com/dmg140", "mimeType": 'audio/mp4; codecs="mp4a.40.2"', "approxDurationMs": "30000"},
+                {"itag": 140, "url": "https://rr1.googlevideo.com/ok140", "mimeType": 'audio/mp4; codecs="mp4a.40.2"', "approxDurationMs": "360000"},
+            ],
+            video_duration_sec=360,
+            is_live=False,
+        )
+        assert [f["url"] for f in aud_ranked] == [
+            "https://rr1.googlevideo.com/ok140",
+            "https://rr1.googlevideo.com/dmg140",
+        ], [f["url"] for f in aud_ranked]
+
+        # ISO BMFF DRM box header inspection & HTML/JSON rejection
+        def _box(fourcc, body):
+            return (len(body) + 8).to_bytes(4, "big") + fourcc + body
+
+        clean_mp4_head = _box(b"ftyp", b"isom\x00\x00\x02\x00isom") + _box(
+            b"moov",
+            _box(b"trak", _box(b"mdia", _box(b"minf", _box(b"stbl", _box(b"stsd", b"\x00" * 8 + _box(b"avc1", b"\x00" * 78))))))
+        )
+        drm_encv_head = _box(b"ftyp", b"isom\x00\x00\x02\x00isom") + _box(
+            b"moov",
+            _box(b"trak", _box(b"mdia", _box(b"minf", _box(b"stbl", _box(b"stsd", b"\x00" * 8 + _box(b"encv", b"\x00" * 78 + _box(b"sinf", b"\x00" * 8)))))))
+        )
+        drm_pssh_head = _box(b"ftyp", b"dash\x00\x00\x00\x00dash") + _box(b"moov", _box(b"pssh", b"\x00" * 20))
+
+        assert srv_mod._is_valid_probe_payload(clean_mp4_head) is True
+        assert srv_mod._is_valid_probe_payload(drm_encv_head) is False
+        assert srv_mod._is_valid_probe_payload(drm_pssh_head) is False
+        assert srv_mod._is_valid_probe_payload(b"<!DOCTYPE html><html>Error</html>") is False
+        assert srv_mod._is_valid_probe_payload(b'{"error":"forbidden"}') is False
+        assert srv_mod._is_valid_probe_payload(b"") is False
+
+        # Verify probe_stream_url rejects DRM MP4 init headers with 415 on first GET (no Range fallback!)
+        drm_hits = []
+
+        class MockDrmHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                drm_hits.append(self.headers.get("Range"))
+                body = drm_encv_head if self.path.startswith("/drm") else clean_mp4_head
+                self.send_response(200)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+        drm_port = find_free_port()
+        drm_srv = HTTPServer(("127.0.0.1", drm_port), MockDrmHandler)
+        threading.Thread(target=drm_srv.serve_forever, daemon=True).start()
+        orig_allowed2 = srv_mod.is_allowed_upstream_url
+        try:
+            srv_mod.is_allowed_upstream_url = lambda u: u.startswith(f"http://127.0.0.1:{drm_port}/")
+            ok_drm, st_drm = srv_mod.probe_stream_url(f"http://127.0.0.1:{drm_port}/drm?ip=127.0.0.1")
+            assert not ok_drm and st_drm == 415, (ok_drm, st_drm)
+            assert len(drm_hits) == 1 and drm_hits[0] is None, f"DRM reject must skip Range retry: {drm_hits}"
+
+            ok_clean, st_clean = srv_mod.probe_stream_url(f"http://127.0.0.1:{drm_port}/ok?ip=127.0.0.1")
+            assert ok_clean and st_clean == 200, (ok_clean, st_clean)
+        finally:
+            srv_mod.is_allowed_upstream_url = orig_allowed2
+            drm_srv.shutdown()
+            drm_srv.server_close()
+
+        # Verify per-client 403 fast-fail (max 2 video probes per 403'ing client) + durationSec/isMuxed metadata
+        probe_calls = []
+        orig_call_player = srv_mod.call_innertube_player
+        orig_probe_url = srv_mod.probe_stream_url
+        orig_sts = srv_mod.fetch_signature_timestamp
+        try:
+            def fake_call_player(client_cfg, video_id, visitor_data="", signature_timestamp=None):
+                k = client_cfg["key"]
+                if k == "visionos":
+                    return {
+                        "playabilityStatus": {"status": "OK"},
+                        "videoDetails": {"title": "WE ARE EMPIRE", "lengthSeconds": "360"},
+                        "streamingData": {
+                            "adaptiveFormats": [
+                                {"itag": 134, "url": "https://rr1.googlevideo.com/v_403_1", "mimeType": 'video/mp4; codecs="avc1.4D4015"', "height": 360},
+                                {"itag": 135, "url": "https://rr1.googlevideo.com/v_403_2", "mimeType": 'video/mp4; codecs="avc1.4D4016"', "height": 480},
+                                {"itag": 136, "url": "https://rr1.googlevideo.com/v_403_3", "mimeType": 'video/mp4; codecs="avc1.64001F"', "height": 720},
+                                {"itag": 396, "url": "https://rr1.googlevideo.com/av1_403", "mimeType": 'video/mp4; codecs="av01.0.04M.08"', "height": 360},
+                                {"itag": 140, "url": "https://rr1.googlevideo.com/a_403", "mimeType": 'audio/mp4; codecs="mp4a.40.2"'},
+                            ]
+                        },
+                    }
+                if k == "ios_producer":
+                    return {"playabilityStatus": {"status": "UNPLAYABLE", "reason": "Blocked"}}
+                if k == "android_2amb":
+                    return {
+                        "playabilityStatus": {"status": "OK"},
+                        "videoDetails": {"title": "WE ARE EMPIRE", "lengthSeconds": "360"},
+                        "streamingData": {
+                            "formats": [
+                                {"itag": 18, "url": "https://rr1.googlevideo.com/ok_itag18", "mimeType": 'video/mp4; codecs="avc1.42001E, mp4a.40.2"', "width": 480, "height": 480},
+                            ],
+                            "adaptiveFormats": [
+                                {"itag": 140, "url": "https://rr1.googlevideo.com/ok_a140", "mimeType": 'audio/mp4; codecs="mp4a.40.2"'},
+                            ],
+                        },
+                    }
+                return {"playabilityStatus": {"status": "ERROR"}}
+
+            def fake_probe(url, user_agent=None, timeout=6):
+                probe_calls.append(url)
+                if "ok_" in url:
+                    return True, 200
+                return False, 403
+
+            srv_mod.call_innertube_player = fake_call_player
+            srv_mod.probe_stream_url = fake_probe
+            srv_mod.fetch_signature_timestamp = lambda vid: 20802001
+
+            resolved = srv_mod._resolve_stream_with_clients("lgctWTHHpCc", "lgctWTHHpCc", "https://worker.local", "vd-init")
+            assert resolved["source"] == "innertube-android_2amb", resolved
+            assert resolved["isMuxed"] is True, resolved
+            assert resolved["durationSec"] == 360, resolved
+            assert resolved["rawMp4Url"] == "https://rr1.googlevideo.com/ok_itag18"
+            visionos_probes = [u for u in probe_calls if "403" in u]
+            assert len(visionos_probes) == 2, f"Expected fast-fail after 2 403s, got {visionos_probes}"
+        finally:
+            srv_mod.call_innertube_player = orig_call_player
+            srv_mod.probe_stream_url = orig_probe_url
+            srv_mod.fetch_signature_timestamp = orig_sts
+
+    print("android_worker.py + server.py HTTPS/Tunnel/Reverse-Proxy/PNA/403-Resilience/DRM/FastFail/hot-reload/restart: ALL TESTS PASSED!")
 
 
 if __name__ == "__main__":

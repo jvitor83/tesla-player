@@ -30,6 +30,7 @@ const KEEP_BEHIND_SEC = 25;
 const MAX_LOAD_ATTEMPTS = 3;
 const MAX_INIT_CAPTURE_BYTES = 262_144;
 const PLAYBACK_STALL_TIMEOUT_MS = 5_000;
+const INITIAL_BUFFER_STALL_TIMEOUT_MS = 12_000;
 const PLAYBACK_STALL_CHECK_INTERVAL_MS = 250;
 const STALL_RECOVERY_PAUSE_MS = 150;
 const MAX_CONSECUTIVE_STALL_RECOVERIES = 3;
@@ -67,6 +68,7 @@ interface LocalModeCanvasPlayerProps {
 
 interface ExtractedVideoSample {
   ptsSec: number;
+  ctsSec: number;
   durationSec: number;
   isSync: boolean;
   avccData: Uint8Array;
@@ -127,8 +129,12 @@ function prependAnnexBStartCode(nalu: Uint8Array): Uint8Array {
   return out;
 }
 
+function getH264NaluType(rawNalu: Uint8Array): number {
+  return rawNalu.byteLength > 0 ? rawNalu[0] & 0x1f : 0;
+}
+
 function isH264IdrNalu(rawNalu: Uint8Array): boolean {
-  return rawNalu.byteLength > 0 && (rawNalu[0] & 0x1f) === 5;
+  return getH264NaluType(rawNalu) === 5;
 }
 
 function writeBoxPayload(
@@ -235,6 +241,24 @@ function isVideoBehindAudio(
   return mediaSec - samples[nextSampleIdx].ptsSec > thresholdSec;
 }
 
+function buildSoftwareFallbackWebCodecsConfig(
+  cfg: VideoDecoderConfig,
+  stripDimensions = false
+): VideoDecoderConfig {
+  const next: VideoDecoderConfig = {
+    codec: cfg.codec,
+    hardwareAcceleration: 'prefer-software',
+  };
+  if (cfg.description) {
+    next.description = cfg.description;
+  }
+  if (!stripDimensions) {
+    if (cfg.codedWidth) next.codedWidth = cfg.codedWidth;
+    if (cfg.codedHeight) next.codedHeight = cfg.codedHeight;
+  }
+  return next;
+}
+
 async function findSupportedWebCodecsConfig(
   codec: string,
   width: number,
@@ -247,7 +271,22 @@ async function findSupportedWebCodecsConfig(
   const candidates: VideoDecoderConfig[] = [];
   if (description) {
     candidates.push(
+      {
+        codec,
+        codedWidth: width,
+        codedHeight: height,
+        description,
+        optimizeForLatency: true,
+      },
       { codec, codedWidth: width, codedHeight: height, description },
+      {
+        codec,
+        codedWidth: width,
+        codedHeight: height,
+        description,
+        hardwareAcceleration: 'prefer-software',
+        optimizeForLatency: true,
+      },
       {
         codec,
         codedWidth: width,
@@ -258,6 +297,12 @@ async function findSupportedWebCodecsConfig(
     );
     if (!isAvc) {
       candidates.push(
+        {
+          codec,
+          codedWidth: width,
+          codedHeight: height,
+          optimizeForLatency: true,
+        },
         { codec, codedWidth: width, codedHeight: height },
         {
           codec,
@@ -268,12 +313,19 @@ async function findSupportedWebCodecsConfig(
       );
     } else {
       candidates.push(
+        { codec, description, optimizeForLatency: true },
         { codec, description },
         { codec, description, hardwareAcceleration: 'prefer-software' }
       );
     }
   } else if (!isAvc) {
     candidates.push(
+      {
+        codec,
+        codedWidth: width,
+        codedHeight: height,
+        optimizeForLatency: true,
+      },
       { codec, codedWidth: width, codedHeight: height },
       {
         codec,
@@ -364,6 +416,7 @@ export const LocalModeCanvasPlayer = forwardRef<
     const webCodecsConfigRef = useRef<VideoDecoderConfig | null>(null);
     const webCodecsNeedsKeyFrameRef = useRef<boolean>(true);
     const webCodecsRecoveryCountRef = useRef<number>(0);
+    const webCodecsFallbackStageRef = useRef<number>(0);
     const usingWebCodecsRef = useRef<boolean>(false);
 
     const samplesRef = useRef<ExtractedVideoSample[]>([]);
@@ -464,11 +517,15 @@ export const LocalModeCanvasPlayer = forwardRef<
     const audioPlaySeqRef = useRef<number>(0);
     const lastGestureAudioUnlockAtRef = useRef<number>(0);
     const audioFailedRef = useRef<boolean>(false);
+    const audioErrorRetryCountRef = useRef<number>(0);
     const desiredAudioSeekRef = useRef<number | null>(null);
     const activeAudioUrlRef = useRef<string>('');
     const fallbackAudioUrlRef = useRef<string>('');
     const userInitiatedPauseRef = useRef<boolean>(false);
     const hasAudioStartedInSessionRef = useRef<boolean>(false);
+    const syncVideoOnlyToSecondsRef = useRef<(targetSec: number) => number>(
+      () => 0
+    );
     const scheduleLoadRetryRef = useRef<
       ((errorMessage: string, statusMessage?: string) => void) | null
     >(null);
@@ -737,19 +794,43 @@ export const LocalModeCanvasPlayer = forwardRef<
               }
               webCodecsRecoveryCountRef.current += 1;
               const savedCfg = webCodecsConfigRef.current;
+              let nextCfg = savedCfg;
+              // Escalate immediately from hardware -> prefer-software -> prefer-software without dimensions
+              if (
+                webCodecsFallbackStageRef.current === 0 &&
+                savedCfg.hardwareAcceleration !== 'prefer-software'
+              ) {
+                webCodecsFallbackStageRef.current = 1;
+                nextCfg = buildSoftwareFallbackWebCodecsConfig(savedCfg, false);
+              } else if (webCodecsFallbackStageRef.current <= 1) {
+                webCodecsFallbackStageRef.current = 2;
+                nextCfg = buildSoftwareFallbackWebCodecsConfig(savedCfg, true);
+              }
+              webCodecsConfigRef.current = nextCfg;
               queueMicrotask(() => {
                 if (
                   sessionId === loadSessionIdRef.current &&
-                  webCodecsConfigRef.current === savedCfg &&
+                  webCodecsConfigRef.current === nextCfg &&
                   (!webCodecsDecoderRef.current ||
                     webCodecsDecoderRef.current.state === 'closed')
                 ) {
-                  createAndConfigureWebCodecsDecoder(
-                    savedCfg,
+                  const recreated = createAndConfigureWebCodecsDecoder(
+                    nextCfg,
                     displaySizeRef.current.width || fallbackWidth,
                     displaySizeRef.current.height || fallbackHeight,
                     sessionId
                   );
+                  if (
+                    recreated &&
+                    usingWebCodecsRef.current &&
+                    samplesRef.current.length > 0 &&
+                    pendingInitialSeekRef.current === null &&
+                    pendingRangeSeekTargetRef.current === null
+                  ) {
+                    syncVideoOnlyToSecondsRef.current(
+                      pausedMediaTimeRef.current
+                    );
+                  }
                 }
               });
             },
@@ -802,15 +883,29 @@ export const LocalModeCanvasPlayer = forwardRef<
               }
             }
             try {
+              const displayPts = Number.isFinite(sample.ctsSec)
+                ? sample.ctsSec
+                : sample.ptsSec;
               const chunk = new EncodedVideoChunk({
                 type: chunkType,
-                timestamp: Math.round(sample.ptsSec * 1_000_000),
+                timestamp: Math.round(displayPts * 1_000_000),
                 duration: Math.max(1, Math.round(sample.durationSec * 1_000_000)),
                 data: sample.avccData,
               });
               wc.decode(chunk);
               if (chunkType === 'key') {
                 webCodecsNeedsKeyFrameRef.current = false;
+              }
+              // For very low-FPS / static Art Track keyframes where the next sample is also a keyframe,
+              // flush immediately so the decoded frame paints without waiting for DPB reorder depth.
+              const nextSample = samplesRef.current[idx + 1];
+              if (
+                chunkType === 'key' &&
+                sample.durationSec >= 0.1 &&
+                (!nextSample || nextSample.isSync)
+              ) {
+                webCodecsNeedsKeyFrameRef.current = true;
+                void wc.flush().catch(() => undefined);
               }
             } catch {
               webCodecsNeedsKeyFrameRef.current = true;
@@ -899,6 +994,10 @@ export const LocalModeCanvasPlayer = forwardRef<
       },
       [createAndConfigureWebCodecsDecoder, decodeSampleAtIndex, emitTimeUpdate]
     );
+
+    useEffect(() => {
+      syncVideoOnlyToSecondsRef.current = syncVideoOnlyToSeconds;
+    }, [syncVideoOnlyToSeconds]);
 
     // Align <audio>.currentTime safely (deferring to loadedmetadata if metadata is not loaded yet)
     const syncAudioCurrentTime = useCallback(
@@ -1144,6 +1243,19 @@ export const LocalModeCanvasPlayer = forwardRef<
                 session.sidxSegments = sidxInfo.segments;
                 session.initSegmentBytes = initBytes;
                 session.initByteChunks = [];
+                const lastSeg =
+                  sidxInfo.segments[sidxInfo.segments.length - 1];
+                if (
+                  lastSeg &&
+                  Number.isFinite(lastSeg.endSec) &&
+                  lastSeg.endSec > durationSecRef.current
+                ) {
+                  const displayCur =
+                    pendingRangeSeekTargetRef.current ??
+                    pendingInitialSeekRef.current ??
+                    pausedMediaTimeRef.current;
+                  emitTimeUpdate(displayCur, lastSeg.endSec);
+                }
               }
             }
           }
@@ -1308,7 +1420,7 @@ export const LocalModeCanvasPlayer = forwardRef<
           }
         }
       },
-      [emitBufferUpdate, trimOldSamplesBehindPlayback]
+      [emitBufferUpdate, emitTimeUpdate, trimOldSamplesBehindPlayback]
     );
 
     // Seek to any point in a long MP4 via sidx (fragmented DASH) or mp4box.seek (progressive) + HTTP Range request
@@ -1511,19 +1623,35 @@ export const LocalModeCanvasPlayer = forwardRef<
       ]
     );
 
-    // Stream and demux an MP4 (itag=18) URL progressively with mp4box.js -> TinyH264 WASM Worker / WebCodecs -> WebGL <canvas>
+    // Stream and demux an MP4 URL progressively with mp4box.js -> TinyH264 WASM Worker / WebCodecs -> WebGL <canvas>
     const streamAndDemuxMp4Url = useCallback(
       async (
         mp4Url: string,
         audioSourceUrl: string,
         sessionId: number,
-        abortSignal?: AbortSignal
+        abortSignal?: AbortSignal,
+        streamMeta?: { durationSec?: number; isMuxed?: boolean }
       ): Promise<boolean> => {
         if (sessionId !== loadSessionIdRef.current) return false;
 
         activeAudioUrlRef.current = audioSourceUrl;
-        fallbackAudioUrlRef.current = mp4Url;
+        const initialIsMuxed = Boolean(
+          streamMeta?.isMuxed ?? mp4Url === audioSourceUrl
+        );
+        fallbackAudioUrlRef.current = initialIsMuxed ? mp4Url : '';
         audioFailedRef.current = false;
+        audioErrorRetryCountRef.current = 0;
+
+        if (
+          typeof streamMeta?.durationSec === 'number' &&
+          Number.isFinite(streamMeta.durationSec) &&
+          streamMeta.durationSec > durationSecRef.current
+        ) {
+          emitTimeUpdate(
+            pendingInitialSeekRef.current ?? pausedMediaTimeRef.current,
+            streamMeta.durationSec
+          );
+        }
 
         // Stream URL is now resolved; start tracking progress clock during fetch/demux & playback
         isResolvingStreamRef.current = false;
@@ -1532,6 +1660,23 @@ export const LocalModeCanvasPlayer = forwardRef<
         const res = await fetch(mp4Url, { mode: 'cors', signal: abortSignal });
         if (!res.ok) {
           throw new Error(`HTTP ${res.status}`);
+        }
+        if (sessionId !== loadSessionIdRef.current) return false;
+
+        // Preload separate adaptive <audio> (e.g. fragmented itag=140) in parallel with video demuxing
+        // so audio metadata/buffers are already warm when video frame 0 is ready.
+        if (
+          audioRef.current &&
+          audioSourceUrl &&
+          pendingInitialSeekRef.current === null
+        ) {
+          audioRef.current.src = audioSourceUrl;
+          audioRef.current.muted = isMutedRef.current;
+          try {
+            audioRef.current.load();
+          } catch {
+            // ignore
+          }
         }
 
         const mp4boxfile = createFile();
@@ -1546,6 +1691,7 @@ export const LocalModeCanvasPlayer = forwardRef<
         let trackHeight = 360;
         let playbackStarted = false;
         let wcReadyFlag = false;
+        let fatalDemuxError: string | null = null;
 
         samplesRef.current = [];
         isStreamCompleteRef.current = false;
@@ -1647,20 +1793,46 @@ export const LocalModeCanvasPlayer = forwardRef<
           targetMp4: ReturnType<typeof createFile>,
           isSeekRebuild: boolean
         ) => {
+          targetMp4.onError = (_module, message) => {
+            if (sessionId !== loadSessionIdRef.current) return;
+            if (targetMp4 !== session.mp4boxfile) return;
+            if (!playbackStarted && !fatalDemuxError) {
+              fatalDemuxError = message || 'MP4 demux error';
+              session.rangeAbortController?.abort();
+            }
+          };
+
           targetMp4.onReady = (info) => {
             const vTrack = info.videoTracks?.[0];
             if (!vTrack) {
+              if (!isSeekRebuild && !fatalDemuxError) {
+                fatalDemuxError = 'No video track found in MP4 stream';
+                session.rangeAbortController?.abort();
+              }
               return;
             }
 
             session.videoTrackId = vTrack.id;
-            const infoAny = info as unknown as { isFragmented?: boolean };
+            const infoAny = info as unknown as {
+              isFragmented?: boolean;
+              fragment_duration?: { num?: number; den?: number };
+            };
             const mp4Any = targetMp4 as unknown as { isFragmented?: boolean };
             if (infoAny.isFragmented || mp4Any.isFragmented) {
               session.isFragmented = true;
             }
 
             if (!isSeekRebuild) {
+              // Only allow mp4Url as an <audio> fallback when the MP4 container actually has an audio track
+              const containerHasAudio = Boolean(
+                info.audioTracks && info.audioTracks.length > 0
+              );
+              if (containerHasAudio) {
+                fallbackAudioUrlRef.current = mp4Url;
+              } else if (audioSourceUrl !== mp4Url) {
+                fallbackAudioUrlRef.current = '';
+              }
+
               codecString = vTrack.codec || 'avc1.42E01E';
               trackWidth = vTrack.video?.width || vTrack.track_width || 640;
               trackHeight = vTrack.video?.height || vTrack.track_height || 360;
@@ -1668,13 +1840,28 @@ export const LocalModeCanvasPlayer = forwardRef<
               let knownDuration = 0;
               if (info.duration && info.timescale) {
                 knownDuration = Math.max(1, info.duration / info.timescale);
+              } else if (
+                infoAny.fragment_duration?.num &&
+                infoAny.fragment_duration?.den
+              ) {
+                knownDuration = Math.max(
+                  1,
+                  infoAny.fragment_duration.num / infoAny.fragment_duration.den
+                );
               } else if (vTrack.duration && vTrack.timescale) {
                 knownDuration = Math.max(1, vTrack.duration / vTrack.timescale);
+              } else if (
+                typeof streamMeta?.durationSec === 'number' &&
+                streamMeta.durationSec > 0
+              ) {
+                knownDuration = streamMeta.durationSec;
               }
 
               const trak = targetMp4.getTrackById(vTrack.id);
 
-              // Anchor firstPtsOffsetRef from track sample 0 so immediate Range Seeks preserve exact timeline
+              // Anchor firstPtsOffsetRef from track sample 0 when available (progressive MP4).
+              // For fragmented MP4s, trak.samples is empty during onReady, so leave null until
+              // the first moof sample arrives in onSamples (preserves non-zero tfdt normalization).
               if (firstPtsOffsetRef.current === null) {
                 const firstSample = (
                   trak as unknown as {
@@ -1689,8 +1876,6 @@ export const LocalModeCanvasPlayer = forwardRef<
                   const ts = firstSample.timescale || vTrack.timescale || 1000;
                   const rawFirst = (firstSample.dts ?? firstSample.cts ?? 0) / ts;
                   firstPtsOffsetRef.current = rawFirst > 0.2 ? rawFirst : 0;
-                } else {
-                  firstPtsOffsetRef.current = 0;
                 }
               }
 
@@ -1712,7 +1897,10 @@ export const LocalModeCanvasPlayer = forwardRef<
                   pendingInitialSeekRef.current !== null
                     ? Math.min(pendingInitialSeekRef.current, knownDuration)
                     : pausedMediaTimeRef.current;
-                emitTimeUpdate(displayCur, knownDuration);
+                emitTimeUpdate(
+                  displayCur,
+                  Math.max(durationSecRef.current, knownDuration)
+                );
                 if (pendingInitialSeekRef.current !== null) {
                   setStatusText(
                     t('localPlayer.resumingAt', {
@@ -1723,12 +1911,20 @@ export const LocalModeCanvasPlayer = forwardRef<
               }
 
               const lowerCodec = codecString.toLowerCase();
+              if (lowerCodec.startsWith('encv')) {
+                fatalDemuxError = 'DRM encrypted video stream (encv) cannot be decoded';
+                session.rangeAbortController?.abort();
+                return;
+              }
               isAvcTrack =
                 lowerCodec.startsWith('avc1') || lowerCodec.startsWith('avc3');
 
               const entries = trak?.mdia?.minf?.stbl?.stsd?.entries || [];
               for (const entry of entries) {
                 const typedEntry = entry as unknown as {
+                  type?: string;
+                  sinf?: unknown;
+                  sinfs?: unknown[];
                   avcC?: {
                     AVCProfileIndication?: number;
                     lengthSizeMinusOne?: number;
@@ -1746,6 +1942,16 @@ export const LocalModeCanvasPlayer = forwardRef<
                     write?: (ds: InstanceType<typeof DataStream>) => void;
                   };
                 };
+
+                if (
+                  typedEntry.type === 'encv' ||
+                  Boolean(typedEntry.sinf) ||
+                  Boolean(typedEntry.sinfs && typedEntry.sinfs.length > 0)
+                ) {
+                  fatalDemuxError = 'DRM encrypted video stream (encv) cannot be decoded';
+                  session.rangeAbortController?.abort();
+                  return;
+                }
 
                 if (typedEntry.avcC) {
                   isAvcTrack = true;
@@ -1789,14 +1995,14 @@ export const LocalModeCanvasPlayer = forwardRef<
               if (!sample.data || sample.data.byteLength === 0) continue;
               const data = sample.data;
               const timescale = sample.timescale || 1000;
-              const rawPts = (sample.dts ?? sample.cts ?? 0) / timescale;
+              const rawDts = (sample.dts ?? sample.cts ?? 0) / timescale;
+              const rawCts = (sample.cts ?? sample.dts ?? 0) / timescale;
               if (firstPtsOffsetRef.current === null) {
-                firstPtsOffsetRef.current = rawPts > 0.2 ? rawPts : 0;
+                firstPtsOffsetRef.current = rawDts > 0.2 ? rawDts : 0;
               }
-              const normalizedPts = Math.max(
-                0,
-                rawPts - (firstPtsOffsetRef.current || 0)
-              );
+              const offsetBase = firstPtsOffsetRef.current || 0;
+              const normalizedPts = Math.max(0, rawDts - offsetBase);
+              const normalizedCts = Math.max(0, rawCts - offsetBase);
 
               if (isAvcTrack) {
                 const view = new DataView(
@@ -1807,6 +2013,8 @@ export const LocalModeCanvasPlayer = forwardRef<
                 let offset = 0;
                 const sampleNalus: Uint8Array[] = [];
                 let hasIdrNalu = false;
+                let hasNonIdrSlice = false;
+                let hasInlineSps = false;
 
                 while (offset + nalLengthSize <= data.byteLength) {
                   let naluLen = 0;
@@ -1816,8 +2024,18 @@ export const LocalModeCanvasPlayer = forwardRef<
                   offset += nalLengthSize;
                   if (naluLen > 0 && offset + naluLen <= data.byteLength) {
                     const rawNalu = data.subarray(offset, offset + naluLen);
+                    const naluType = getH264NaluType(rawNalu);
                     if (isH264IdrNalu(rawNalu)) {
                       hasIdrNalu = true;
+                    } else if (naluType >= 1 && naluType <= 4) {
+                      hasNonIdrSlice = true;
+                    } else if (naluType === 7) {
+                      hasInlineSps = true;
+                      if (spsList.length === 0) {
+                        spsList.push(prependAnnexBStartCode(rawNalu));
+                      }
+                    } else if (naluType === 8 && ppsList.length === 0) {
+                      ppsList.push(prependAnnexBStartCode(rawNalu));
                     }
                     sampleNalus.push(prependAnnexBStartCode(rawNalu));
                   }
@@ -1825,10 +2043,17 @@ export const LocalModeCanvasPlayer = forwardRef<
                 }
 
                 if (sampleNalus.length > 0) {
+                  // In fragmented MP4s without explicit sample_flags, mp4box marks every frame is_sync=true.
+                  // Rely on actual H.264 IDR/slice NALU types so non-IDR P/B frames are never fed as type:'key'.
+                  const sampleIsSync =
+                    hasIdrNalu ||
+                    (Boolean(sample.is_sync) &&
+                      (!hasNonIdrSlice || hasInlineSps));
                   samplesRef.current.push({
                     ptsSec: normalizedPts,
+                    ctsSec: normalizedCts,
                     durationSec: (sample.duration || 33) / timescale,
-                    isSync: Boolean(sample.is_sync) || hasIdrNalu,
+                    isSync: sampleIsSync,
                     avccData: new Uint8Array(data),
                     nalus: sampleNalus,
                   });
@@ -1837,6 +2062,7 @@ export const LocalModeCanvasPlayer = forwardRef<
                 // Non-AVC MP4 codecs (e.g. AV1 av01 / VP9 vp09) decoded directly via WebCodecs
                 samplesRef.current.push({
                   ptsSec: normalizedPts,
+                  ctsSec: normalizedCts,
                   durationSec: (sample.duration || 33) / timescale,
                   isSync: Boolean(sample.is_sync),
                   avccData: new Uint8Array(data),
@@ -1939,6 +2165,7 @@ export const LocalModeCanvasPlayer = forwardRef<
           webCodecsConfigRef.current = null;
           webCodecsNeedsKeyFrameRef.current = true;
           webCodecsRecoveryCountRef.current = 0;
+          webCodecsFallbackStageRef.current = 0;
           usingWebCodecsRef.current = false;
           decodedCountRef.current = 0;
 
@@ -1969,6 +2196,8 @@ export const LocalModeCanvasPlayer = forwardRef<
 
           if (!isAvcTrack) {
             if (!wcReady) {
+              fatalDemuxError = `Unsupported video codec (${codecString}) for WebCodecs`;
+              session.rangeAbortController?.abort();
               return;
             }
             usingWebCodecsRef.current = true;
@@ -1996,7 +2225,9 @@ export const LocalModeCanvasPlayer = forwardRef<
             const targetResume = pendingInitialSeekRef.current;
             if (audioRef.current) {
               desiredAudioSeekRef.current = targetResume;
-              audioRef.current.src = audioSourceUrl;
+              if (audioRef.current.getAttribute('src') !== audioSourceUrl) {
+                audioRef.current.src = audioSourceUrl;
+              }
               audioRef.current.muted = isMutedRef.current;
             }
             const last = samplesRef.current[samplesRef.current.length - 1];
@@ -2052,6 +2283,59 @@ export const LocalModeCanvasPlayer = forwardRef<
           decodeSampleAtIndex(0);
           currentSampleIdxRef.current = 1;
 
+          // For Main/High Profile B-frame streams or low-FPS Art Tracks on WebCodecs:
+          // 1) After 250ms, if frame 0 is still held in DPB reorder buffer, prime up to 3 lookahead frames.
+          // 2) After 1000ms, if hardware WebCodecs still emitted 0 frames (e.g. square 360x360 GPU issue),
+          //    automatically switch to prefer-software and re-decode from frame 0.
+          if (usingWebCodecsRef.current) {
+            window.setTimeout(() => {
+              if (
+                sessionId !== loadSessionIdRef.current ||
+                !usingWebCodecsRef.current ||
+                decodedCountRef.current > 0 ||
+                pendingInitialSeekRef.current !== null ||
+                pendingRangeSeekTargetRef.current !== null
+              ) {
+                return;
+              }
+              const primeLimit = Math.min(samplesRef.current.length, 4);
+              while (currentSampleIdxRef.current < primeLimit) {
+                decodeSampleAtIndex(currentSampleIdxRef.current);
+                currentSampleIdxRef.current += 1;
+              }
+            }, 250);
+
+            window.setTimeout(() => {
+              if (
+                sessionId !== loadSessionIdRef.current ||
+                !usingWebCodecsRef.current ||
+                decodedCountRef.current > 0 ||
+                pendingInitialSeekRef.current !== null ||
+                pendingRangeSeekTargetRef.current !== null ||
+                !webCodecsConfigRef.current
+              ) {
+                return;
+              }
+              const curCfg = webCodecsConfigRef.current;
+              if (curCfg.hardwareAcceleration !== 'prefer-software') {
+                webCodecsFallbackStageRef.current = 1;
+                const swCfg = buildSoftwareFallbackWebCodecsConfig(
+                  curCfg,
+                  false
+                );
+                const recreated = createAndConfigureWebCodecsDecoder(
+                  swCfg,
+                  displaySizeRef.current.width,
+                  displaySizeRef.current.height,
+                  sessionId
+                );
+                if (recreated) {
+                  syncVideoOnlyToSecondsRef.current(pausedMediaTimeRef.current);
+                }
+              }
+            }, 1000);
+          }
+
           const isWebGL = webglRendererRef.current?.isWebGLActive() ?? true;
           setStatusText(
             t('localPlayer.streaming', {
@@ -2061,7 +2345,9 @@ export const LocalModeCanvasPlayer = forwardRef<
           );
 
           if (audioRef.current) {
-            audioRef.current.src = audioSourceUrl;
+            if (audioRef.current.getAttribute('src') !== audioSourceUrl) {
+              audioRef.current.src = audioSourceUrl;
+            }
             audioRef.current.muted = isMutedRef.current;
             if (isPlayingRef.current) {
               attemptAudioPlaySynced(0, sessionId);
@@ -2088,10 +2374,18 @@ export const LocalModeCanvasPlayer = forwardRef<
           },
         });
 
+        if (!playbackStarted && fatalDemuxError) {
+          throw new Error(fatalDemuxError);
+        }
+
         if (!playbackStarted && samplesRef.current.length > 0) {
           await initializeDecoderAndStartPlayback();
         } else if (session.decoderReady && pendingInitialSeekRef.current !== null) {
           completePendingInitialSeek();
+        }
+
+        if (!playbackStarted && fatalDemuxError) {
+          throw new Error(fatalDemuxError);
         }
 
         return playbackStarted;
@@ -2128,6 +2422,7 @@ export const LocalModeCanvasPlayer = forwardRef<
       audioPlayInFlightRef.current = false;
       lastGestureAudioUnlockAtRef.current = 0;
       audioFailedRef.current = false;
+      audioErrorRetryCountRef.current = 0;
       desiredAudioSeekRef.current = null;
       activeAudioUrlRef.current = '';
       fallbackAudioUrlRef.current = '';
@@ -2146,6 +2441,7 @@ export const LocalModeCanvasPlayer = forwardRef<
       webCodecsConfigRef.current = null;
       webCodecsNeedsKeyFrameRef.current = true;
       webCodecsRecoveryCountRef.current = 0;
+      webCodecsFallbackStageRef.current = 0;
       emitTimeUpdate(0, 0);
       emitBufferUpdate();
       streamErrorRef.current = null;
@@ -2308,7 +2604,11 @@ export const LocalModeCanvasPlayer = forwardRef<
                 resolved.mp4Url,
                 resolved.audioUrl || resolved.mp4Url,
                 sessionId,
-                abortController.signal
+                abortController.signal,
+                {
+                  durationSec: resolved.durationSec,
+                  isMuxed: resolved.isMuxed,
+                }
               );
               if (
                 !ok &&
@@ -2351,7 +2651,8 @@ export const LocalModeCanvasPlayer = forwardRef<
               catalogEntry.mp4Url,
               catalogEntry.mp4Url,
               sessionId,
-              abortController.signal
+              abortController.signal,
+              { isMuxed: true }
             );
             if (
               !ok &&
@@ -2398,7 +2699,11 @@ export const LocalModeCanvasPlayer = forwardRef<
               resolved.mp4Url,
               resolved.audioUrl || resolved.mp4Url,
               sessionId,
-              abortController.signal
+              abortController.signal,
+              {
+                durationSec: resolved.durationSec,
+                isMuxed: resolved.isMuxed,
+              }
             );
             if (
               !ok &&
@@ -2750,9 +3055,17 @@ export const LocalModeCanvasPlayer = forwardRef<
           recordPlaybackProgress(pausedMediaTimeRef.current);
         }
 
+        const isStartingUp =
+          !activeMp4SessionRef.current?.decoderReady ||
+          (!hasAudioStartedInSessionRef.current &&
+            pausedMediaTimeRef.current === 0);
+        const stallTimeoutMs = isStartingUp
+          ? INITIAL_BUFFER_STALL_TIMEOUT_MS
+          : PLAYBACK_STALL_TIMEOUT_MS;
+
         if (
           performance.now() - lastProgressWallMsRef.current >=
-          PLAYBACK_STALL_TIMEOUT_MS
+          stallTimeoutMs
         ) {
           triggerStallStopAndPlayRecovery(loadSessionIdRef.current);
         }
@@ -2781,6 +3094,7 @@ export const LocalModeCanvasPlayer = forwardRef<
       const checkAndSyncAudioVideo = (fromUserGesture = false) => {
         if (
           !isPlayingRef.current ||
+          !activeMp4SessionRef.current?.decoderReady ||
           pendingInitialSeekRef.current !== null ||
           pendingRangeSeekTargetRef.current !== null ||
           samplesRef.current.length === 0 ||
@@ -3195,6 +3509,17 @@ export const LocalModeCanvasPlayer = forwardRef<
           preload="auto"
           style={{ display: 'none' }}
           onLoadedMetadata={() => {
+            const audio = audioRef.current;
+            if (
+              audio &&
+              Number.isFinite(audio.duration) &&
+              audio.duration > durationSecRef.current + 0.5
+            ) {
+              emitTimeUpdate(
+                pendingInitialSeekRef.current ?? pausedMediaTimeRef.current,
+                audio.duration
+              );
+            }
             if (desiredAudioSeekRef.current !== null) {
               const target = isPlayingRef.current
                 ? pausedMediaTimeRef.current
@@ -3203,9 +3528,10 @@ export const LocalModeCanvasPlayer = forwardRef<
             }
             if (
               isPlayingRef.current &&
+              Boolean(activeMp4SessionRef.current?.decoderReady) &&
               pendingInitialSeekRef.current === null &&
               pendingRangeSeekTargetRef.current === null &&
-              audioRef.current?.paused
+              audio?.paused
             ) {
               attemptAudioPlaySynced(
                 pausedMediaTimeRef.current,
@@ -3213,9 +3539,23 @@ export const LocalModeCanvasPlayer = forwardRef<
               );
             }
           }}
+          onDurationChange={() => {
+            const audio = audioRef.current;
+            if (
+              audio &&
+              Number.isFinite(audio.duration) &&
+              audio.duration > durationSecRef.current + 0.5
+            ) {
+              emitTimeUpdate(
+                pendingInitialSeekRef.current ?? pausedMediaTimeRef.current,
+                audio.duration
+              );
+            }
+          }}
           onCanPlay={() => {
             if (
               isPlayingRef.current &&
+              Boolean(activeMp4SessionRef.current?.decoderReady) &&
               pendingInitialSeekRef.current === null &&
               pendingRangeSeekTargetRef.current === null &&
               audioRef.current?.paused &&
@@ -3231,6 +3571,7 @@ export const LocalModeCanvasPlayer = forwardRef<
           onSeeked={() => {
             if (
               isPlayingRef.current &&
+              Boolean(activeMp4SessionRef.current?.decoderReady) &&
               pendingInitialSeekRef.current === null &&
               pendingRangeSeekTargetRef.current === null &&
               audioRef.current?.paused &&
@@ -3369,12 +3710,44 @@ export const LocalModeCanvasPlayer = forwardRef<
               audio.src = fallbackUrl;
               audio.muted = isMutedRef.current;
               audio.load();
-              if (isPlayingRef.current) {
+              if (
+                isPlayingRef.current &&
+                Boolean(activeMp4SessionRef.current?.decoderReady)
+              ) {
                 attemptAudioPlaySynced(
                   pausedMediaTimeRef.current,
                   loadSessionIdRef.current
                 );
               }
+            } else if (
+              activeAudioUrlRef.current &&
+              audioErrorRetryCountRef.current < 1
+            ) {
+              audioErrorRetryCountRef.current += 1;
+              const retrySessionId = loadSessionIdRef.current;
+              const retryUrl = activeAudioUrlRef.current;
+              window.setTimeout(() => {
+                if (
+                  retrySessionId !== loadSessionIdRef.current ||
+                  !audioRef.current ||
+                  activeAudioUrlRef.current !== retryUrl
+                ) {
+                  return;
+                }
+                desiredAudioSeekRef.current = pausedMediaTimeRef.current;
+                audioRef.current.src = retryUrl;
+                audioRef.current.muted = isMutedRef.current;
+                audioRef.current.load();
+                if (
+                  isPlayingRef.current &&
+                  Boolean(activeMp4SessionRef.current?.decoderReady)
+                ) {
+                  attemptAudioPlaySynced(
+                    pausedMediaTimeRef.current,
+                    retrySessionId
+                  );
+                }
+              }, 400);
             } else {
               audioFailedRef.current = true;
             }

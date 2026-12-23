@@ -187,31 +187,39 @@ export class WebGLYuvRenderer {
       this.imageDataCache = null;
     }
 
-    if (this.gl && this.program && this.yTexture) {
-      const gl = this.gl;
-      gl.viewport(0, 0, w, h);
-      gl.useProgram(this.program);
-      gl.uniform1f(gl.getUniformLocation(this.program, 'u_cropRight'), 1.0);
-      gl.uniform1f(gl.getUniformLocation(this.program, 'u_cropBottom'), 1.0);
-      gl.uniform1f(gl.getUniformLocation(this.program, 'u_isRgb'), 1.0);
+    if (this.gl && !this.gl.isContextLost() && this.program && this.yTexture) {
+      try {
+        const gl = this.gl;
+        gl.viewport(0, 0, w, h);
+        gl.useProgram(this.program);
+        gl.uniform1f(gl.getUniformLocation(this.program, 'u_cropRight'), 1.0);
+        gl.uniform1f(gl.getUniformLocation(this.program, 'u_cropBottom'), 1.0);
+        gl.uniform1f(gl.getUniformLocation(this.program, 'u_isRgb'), 1.0);
 
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, this.yTexture);
-      gl.texImage2D(
-        gl.TEXTURE_2D,
-        0,
-        gl.RGBA,
-        gl.RGBA,
-        gl.UNSIGNED_BYTE,
-        source
-      );
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      return;
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this.yTexture);
+        gl.texImage2D(
+          gl.TEXTURE_2D,
+          0,
+          gl.RGBA,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          source
+        );
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        return;
+      } catch {
+        // Fallback to 2D context if WebGL VideoFrame upload fails on driver/context edge case
+      }
     }
 
     const ctx = this.canvas.getContext('2d');
     if (ctx) {
-      ctx.drawImage(source as CanvasImageSource, 0, 0, w, h);
+      try {
+        ctx.drawImage(source as CanvasImageSource, 0, 0, w, h);
+      } catch {
+        // ignore closed frame
+      }
     }
   }
 
