@@ -19,10 +19,17 @@ import {
 } from '../i18n';
 import { readDisclaimerAcceptance } from '../services/disclaimerStorage';
 import { DisclaimerModal } from './DisclaimerModal';
+import { WorkerSettingsModal } from './WorkerSettingsModal';
 
 interface SettingsViewProps {
   userProfile: GoogleUserProfile | null;
   cloudConfig: CloudConfig;
+  workerUrl: string;
+  hasWorkerToken: boolean;
+  isWorkerModalOpen: boolean;
+  onOpenWorkerModal: () => void;
+  onCloseWorkerModal: () => void;
+  onWorkerConfigChanged: () => void;
   onOpenCloudConfig: () => void;
   onReturnToPlayer: () => void;
 }
@@ -30,6 +37,12 @@ interface SettingsViewProps {
 export const SettingsView: React.FC<SettingsViewProps> = ({
   userProfile,
   cloudConfig,
+  workerUrl,
+  hasWorkerToken,
+  isWorkerModalOpen,
+  onOpenWorkerModal,
+  onCloseWorkerModal,
+  onWorkerConfigChanged,
   onOpenCloudConfig,
   onReturnToPlayer,
 }) => {
@@ -44,6 +57,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   } = useI18n();
 
   const [showDisclaimerPreview, setShowDisclaimerPreview] = useState(false);
+  const workerActive = Boolean(workerUrl);
 
   const detectedGoogleLocale = userProfile?.locale || googleLocale || null;
   const mappedGoogleLang = resolveSupportedLanguage(detectedGoogleLocale);
@@ -226,6 +240,64 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
+        {/* Stream Worker Gateway (YouTube & IPTV) Card */}
+        <div className="settings-card" id="settings-worker-card">
+          <div className="settings-card__header">
+            <div
+              className={`settings-card__icon ${
+                workerActive ? 'settings-card__icon--active' : ''
+              }`}
+            >
+              <Cloud size={20} />
+            </div>
+            <div>
+              <h2>{t('settings.worker.title')}</h2>
+              <span>{t('settings.worker.subtitle')}</span>
+            </div>
+          </div>
+
+          <div className="settings-info-box">
+            <div className="settings-info-box__text">
+              <div>
+                <RichText
+                  text={
+                    workerActive
+                      ? t('settings.worker.statusActive', { url: workerUrl })
+                      : t('settings.worker.statusMissing')
+                  }
+                />
+              </div>
+              {workerActive && (
+                <div>
+                  <RichText
+                    text={
+                      hasWorkerToken
+                        ? t('settings.worker.tokenConfigured')
+                        : t('settings.worker.tokenNotSet')
+                    }
+                  />
+                </div>
+              )}
+            </div>
+            <button
+              id="btn-settings-open-worker"
+              type="button"
+              className={`settings-btn ${
+                workerActive ? 'settings-btn--active' : ''
+              }`}
+              onClick={onOpenWorkerModal}
+              title={t('yt.player.workerTitle')}
+            >
+              <Cloud size={15} />
+              <span>
+                {workerActive
+                  ? t('yt.player.workerActive')
+                  : t('yt.player.workerInactive')}
+              </span>
+            </button>
+          </div>
+        </div>
+
         {/* Google Cloud & OAuth Shortcut Card */}
         <div className="settings-card">
           <div className="settings-card__header">
@@ -309,6 +381,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
       </div>
+
+      {isWorkerModalOpen && (
+        <WorkerSettingsModal
+          onClose={onCloseWorkerModal}
+          onConfigChanged={onWorkerConfigChanged}
+        />
+      )}
 
       {showDisclaimerPreview && (
         <DisclaimerModal

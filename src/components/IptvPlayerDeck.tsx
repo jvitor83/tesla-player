@@ -11,7 +11,6 @@ import {
   VolumeX,
   Maximize,
   Minimize,
-  Cloud,
   Radio,
   ListVideo,
   Search,
@@ -65,8 +64,6 @@ interface IptvPlayerDeckProps {
   channelSearchQuery: string;
   showChannelDrawer: boolean;
   isViewportMaximized: boolean;
-  isWorkerModalOpen: boolean;
-  cfWorkerActive: boolean;
   reconnectNonce: number;
   selectedSeries: IptvChannel | null;
   seriesSeasons: IptvSeriesSeason[];
@@ -83,7 +80,7 @@ interface IptvPlayerDeckProps {
   onSetViewportMaximized: (maximized: boolean) => void;
   onNextChannel: () => void;
   onPrevChannel: () => void;
-  onOpenWorkerModal: () => void;
+  onOpenWorkerSettings: () => void;
 }
 
 export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
@@ -96,8 +93,6 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
   channelSearchQuery,
   showChannelDrawer,
   isViewportMaximized,
-  isWorkerModalOpen,
-  cfWorkerActive,
   reconnectNonce,
   selectedSeries,
   seriesSeasons,
@@ -114,7 +109,7 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
   onSetViewportMaximized,
   onNextChannel,
   onPrevChannel,
-  onOpenWorkerModal,
+  onOpenWorkerSettings,
 }) => {
   const { t, formatNumber } = useI18n();
   const playerRef = useRef<IptvCanvasPlayerHandle | null>(null);
@@ -398,7 +393,7 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
     mediaKey: channelKey,
     isActivelyPlaying: isLivePlaying,
     isViewportMaximized,
-    isModalOpen: isWorkerModalOpen,
+    isModalOpen: false,
     delayMs: 3000,
     onAutoMaximize: handleAutoMaximize,
   });
@@ -428,7 +423,7 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
           onTimeUpdate={handleVodTimeUpdate}
           onBufferUpdate={handleVodBufferUpdate}
           onSeekingStateChange={handleVodSeekingChange}
-          onOpenWorkerSettings={onOpenWorkerModal}
+          onOpenWorkerSettings={onOpenWorkerSettings}
         />
 
         {/* Transparent Canvas Heartbeat */}
@@ -644,23 +639,6 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
             <ListVideo size={16} />
             <span className="transport-btn__badge">
               {formatNumber(channelsInGroup.length)}
-            </span>
-          </button>
-
-          <button
-            id="btn-iptv-worker-settings"
-            type="button"
-            className={`touch-pill-btn ${
-              cfWorkerActive ? 'touch-pill-btn--mode-local' : ''
-            }`}
-            onClick={onOpenWorkerModal}
-            title={t('iptv.deck.workerTitle')}
-          >
-            <Cloud size={14} />
-            <span>
-              {cfWorkerActive
-                ? t('yt.player.workerActive')
-                : t('yt.player.workerInactive')}
             </span>
           </button>
         </div>

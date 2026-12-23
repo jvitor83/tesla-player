@@ -43,7 +43,7 @@ export const en = {
   'settings.eyebrow': 'CONFIGURATION',
   'settings.title': 'Application Settings',
   'settings.subtitle':
-    'Configure display language, Google Account language sync, cloud credentials, and legal notice details.',
+    'Configure display language, Stream Worker Gateway, Google Account language sync, cloud credentials, and legal notice details.',
   'settings.backToPlayer': 'Back to Player',
 
   'settings.language.title': 'Language',
@@ -63,6 +63,17 @@ export const en = {
     'Sign in with your Google Account in YouTube to automatically match your Google Account language (when available).',
   'settings.language.useGoogleBtn': 'Use Google Account language ({language})',
   'settings.language.resetDefaultBtn': 'Reset to Default (English)',
+
+  'settings.worker.title': 'Stream Worker Gateway (YouTube & IPTV)',
+  'settings.worker.subtitle':
+    'Configure the shared Stream Worker URL and Access Token used to stream YouTube and proxy CORS / HTTP IPTV channels.',
+  'settings.worker.statusActive': 'Active Worker URL: `{url}`',
+  'settings.worker.statusMissing':
+    'Not configured yet (using direct connection / public fallback).',
+  'settings.worker.tokenConfigured': 'Access Token (Bearer Auth): **Configured**',
+  'settings.worker.tokenNotSet': 'Access Token (Bearer Auth): **Not set**',
+  'settings.worker.modalDesc':
+    'Configure the URL and access token of your Stream Worker (`worker/server.py`, Android app, or Docker) for both YouTube and IPTV (`/iptv/proxy`). You can also configure everything in 1 click by opening `#worker=URL&token=YOUR_TOKEN` in the Tesla browser.',
 
   'settings.cloud.title': 'Google Cloud & YouTube OAuth 2.0',
   'settings.cloud.subtitle':
@@ -591,7 +602,7 @@ export const en = {
 
   'iptv.transport.timeout': 'Timed out after {seconds}s',
   'iptv.transport.mixedContent':
-    'This link uses HTTP (insecure) and is blocked by Tesla\'s HTTPS browser. Configure Stream Worker (Worker button) to proxy it securely.',
+    'This link uses HTTP (insecure) and is blocked by Tesla\'s HTTPS browser. Configure Stream Worker in Settings to proxy it securely.',
   'iptv.transport.corsBlocked':
     'The IPTV server blocked direct access (CORS). Configure Stream Worker to play this channel.',
   'iptv.transport.workerUnreachable':

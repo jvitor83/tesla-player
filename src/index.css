@@ -3600,6 +3600,12 @@ a {
   color: var(--tesla-amber);
 }
 
+.settings-card__icon--active {
+  background-color: rgba(62, 106, 225, 0.2);
+  border-color: rgba(114, 152, 255, 0.65);
+  color: #93b4ff;
+}
+
 .settings-card__header h2 {
   font-size: 1.02rem;
 }
@@ -3750,6 +3756,17 @@ a {
 
 .settings-btn:hover {
   background-color: var(--bg-card-hover);
+  border-color: var(--tesla-blue);
+}
+
+.settings-btn--active {
+  background-color: rgba(62, 106, 225, 0.24);
+  border-color: rgba(114, 152, 255, 0.65);
+  color: #93b4ff;
+}
+
+.settings-btn--active:hover {
+  background-color: rgba(62, 106, 225, 0.34);
   border-color: var(--tesla-blue);
 }
 

@@ -21,10 +21,6 @@ import {
   ExternalLink,
   Repeat,
   Repeat1,
-  Cloud,
-  KeyRound,
-  Copy,
-  Check,
 } from 'lucide-react';
 import type { RepeatMode, YouTubeVideo } from '../types/tesla';
 import {
@@ -35,19 +31,10 @@ import {
   LocalModeCanvasPlayer,
   type CanvasPlayerHandle,
 } from './LocalModeCanvasPlayer';
-import {
-  getSavedCloudflareWorkerUrl,
-  setSavedCloudflareWorkerUrl,
-  getSavedCloudflareWorkerToken,
-  setSavedCloudflareWorkerToken,
-  applyWorkerConfigFromUrlHash,
-  buildWorkerMagicLink,
-} from '../services/corsStreamResolver';
 import { useAutoMaximizeOnPlay } from '../hooks/useAutoMaximizeOnPlay';
 import { useTeslaMediaSession } from '../hooks/useTeslaMediaSession';
 import { MediaSeekBar } from './MediaSeekBar';
-import { WorkerPairingPanel } from './WorkerPairingPanel';
-import { RichText, useI18n } from '../i18n';
+import { useI18n } from '../i18n';
 
 interface YouTubePlayerDeckProps {
   currentVideo: YouTubeVideo;
@@ -56,6 +43,7 @@ interface YouTubePlayerDeckProps {
   activePlaylistTitle?: string;
   initialStartSeconds?: number;
   resumeKey?: number;
+  workerConfigVersion?: number;
   isViewportMaximized: boolean;
   isLiked: boolean;
   repeatMode: RepeatMode;
@@ -79,6 +67,7 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
   activePlaylistTitle,
   initialStartSeconds = 0,
   resumeKey = 0,
+  workerConfigVersion = 0,
   isViewportMaximized,
   isLiked,
   repeatMode,
@@ -103,17 +92,6 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [showQueueDrawer, setShowQueueDrawer] = useState<boolean>(true);
   const [wakeLockActive, setWakeLockActive] = useState<boolean>(false);
-  const [showCfModal, setShowCfModal] = useState<boolean>(false);
-  const [cfWorkerUrlInput, setCfWorkerUrlInput] = useState<string>(() =>
-    getSavedCloudflareWorkerUrl()
-  );
-  const [cfWorkerTokenInput, setCfWorkerTokenInput] = useState<string>(() =>
-    getSavedCloudflareWorkerToken()
-  );
-  const [cfWorkerActive, setCfWorkerActive] = useState<boolean>(() =>
-    Boolean(getSavedCloudflareWorkerUrl())
-  );
-  const [copiedMagicLink, setCopiedMagicLink] = useState<boolean>(false);
   const [playbackState, setPlaybackState] = useState<{
     videoId: string;
     current: number;
@@ -177,26 +155,14 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
     [currentVideo.id]
   );
 
-  // Force video decoder resync at current timestamp
-  const forceVideoDecoderResync = useCallback(() => {
-    canvasPlayerRef.current?.resync();
-    setIsPlaying(true);
-  }, []);
-
-  // Support applying #worker=...&token=... dynamically if pasted while app is open
+  // Resync stream if Worker config changes while YouTube is mounted (e.g. via #worker=... hash)
+  const prevWorkerConfigVersionRef = useRef<number>(workerConfigVersion);
   useEffect(() => {
-    const onHashChange = () => {
-      const result = applyWorkerConfigFromUrlHash();
-      if (result.applied) {
-        setCfWorkerUrlInput(result.workerUrl);
-        setCfWorkerTokenInput(result.workerToken);
-        setCfWorkerActive(Boolean(result.workerUrl));
-        forceVideoDecoderResync();
-      }
-    };
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
-  }, [forceVideoDecoderResync]);
+    if (workerConfigVersion !== prevWorkerConfigVersionRef.current) {
+      prevWorkerConfigVersionRef.current = workerConfigVersion;
+      canvasPlayerRef.current?.resync();
+    }
+  }, [workerConfigVersion]);
 
   // Install OS/Browser Drive Video Guard & WebAudio Keep-Alive (only while playing)
   useEffect(() => {
@@ -358,7 +324,7 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
     mediaKey: currentVideo.id,
     isActivelyPlaying: isPlaying && playbackTime.duration > 0,
     isViewportMaximized,
-    isModalOpen: showCfModal,
+    isModalOpen: false,
     delayMs: 3000,
     onAutoMaximize: handleAutoMaximize,
   });
@@ -651,23 +617,6 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
           >
             <ExternalLink size={15} />
           </a>
-
-          <button
-            id="btn-open-cf-worker-settings"
-            type="button"
-            className={`touch-pill-btn ${
-              cfWorkerActive ? 'touch-pill-btn--mode-local' : ''
-            }`}
-            onClick={() => setShowCfModal(true)}
-            title={t('yt.player.workerTitle')}
-          >
-            <Cloud size={14} />
-            <span>
-              {cfWorkerActive
-                ? t('yt.player.workerActive')
-                : t('yt.player.workerInactive')}
-            </span>
-          </button>
         </div>
       </div>
 
@@ -722,148 +671,6 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
                 </button>
               );
             })}
-          </div>
-        </div>
-      )}
-
-      {/* Stream Worker Gateway Modal */}
-      {showCfModal && (
-        <div
-          className="cf-modal-backdrop"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShowCfModal(false);
-          }}
-        >
-          <div className="cf-modal-card">
-            <div className="cf-modal-header">
-              <div className="cf-modal-title">
-                <Cloud size={20} className="cf-modal-icon" />
-                <h3>{t('yt.workerModal.title')}</h3>
-              </div>
-              <button
-                type="button"
-                className="cf-modal-close-btn"
-                onClick={() => setShowCfModal(false)}
-                aria-label={t('app.close')}
-              >
-                ✕
-              </button>
-            </div>
-
-            <p className="cf-modal-desc">
-              <RichText text={t('yt.workerModal.desc')} />
-            </p>
-
-            <WorkerPairingPanel
-              onPaired={(pairedUrl, pairedToken) => {
-                const cleanedUrl = pairedUrl.trim().replace(/\/+$/, '');
-                const cleanedToken = pairedToken.trim();
-                setCfWorkerUrlInput(cleanedUrl);
-                setCfWorkerTokenInput(cleanedToken);
-                setSavedCloudflareWorkerUrl(cleanedUrl);
-                setSavedCloudflareWorkerToken(cleanedToken);
-                setCfWorkerActive(Boolean(cleanedUrl));
-                forceVideoDecoderResync();
-              }}
-            />
-
-            <div className="cf-modal-form-group">
-              <label htmlFor="cf-worker-url-input">
-                {t('yt.workerModal.urlLabel')}
-              </label>
-              <input
-                id="cf-worker-url-input"
-                type="url"
-                placeholder={t('yt.workerModal.urlPlaceholder')}
-                value={cfWorkerUrlInput}
-                onChange={(e) => setCfWorkerUrlInput(e.target.value)}
-                className="cf-modal-input"
-              />
-            </div>
-
-            <div className="cf-modal-form-group">
-              <label htmlFor="cf-worker-token-input">
-                <KeyRound
-                  size={12}
-                  style={{ verticalAlign: 'middle', marginRight: 5 }}
-                />
-                {t('yt.workerModal.tokenLabel')}
-              </label>
-              <input
-                id="cf-worker-token-input"
-                type="password"
-                placeholder={t('yt.workerModal.tokenPlaceholder')}
-                value={cfWorkerTokenInput}
-                onChange={(e) => setCfWorkerTokenInput(e.target.value)}
-                className="cf-modal-input"
-                autoComplete="off"
-              />
-              <span className="cf-modal-hint">
-                <RichText text={t('yt.workerModal.hint')} />
-              </span>
-            </div>
-
-            <div className="cf-modal-actions">
-              {cfWorkerUrlInput.trim() && (
-                <button
-                  type="button"
-                  className="touch-pill-btn"
-                  onClick={() => {
-                    const link = buildWorkerMagicLink(
-                      cfWorkerUrlInput,
-                      cfWorkerTokenInput
-                    );
-                    if (navigator.clipboard) {
-                      navigator.clipboard.writeText(link).catch(() => undefined);
-                      setCopiedMagicLink(true);
-                      window.setTimeout(() => setCopiedMagicLink(false), 2500);
-                    }
-                  }}
-                  title={t('yt.workerModal.copyMagicLinkTitle')}
-                >
-                  {copiedMagicLink ? <Check size={13} /> : <Copy size={13} />}
-                  <span>
-                    {copiedMagicLink
-                      ? t('yt.workerModal.linkCopied')
-                      : t('yt.workerModal.copyLink')}
-                  </span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                className="touch-pill-btn touch-pill-btn--danger"
-                onClick={() => {
-                  setSavedCloudflareWorkerUrl('');
-                  setSavedCloudflareWorkerToken('');
-                  setCfWorkerUrlInput('');
-                  setCfWorkerTokenInput('');
-                  setCfWorkerActive(false);
-                  setShowCfModal(false);
-                  forceVideoDecoderResync();
-                }}
-              >
-                {t('app.remove')}
-              </button>
-
-              <button
-                type="button"
-                className="touch-pill-btn touch-pill-btn--primary"
-                onClick={() => {
-                  const cleanedUrl = cfWorkerUrlInput
-                    .trim()
-                    .replace(/\/+$/, '');
-                  const cleanedToken = cfWorkerTokenInput.trim();
-                  setSavedCloudflareWorkerUrl(cleanedUrl);
-                  setSavedCloudflareWorkerToken(cleanedToken);
-                  setCfWorkerActive(Boolean(cleanedUrl));
-                  setShowCfModal(false);
-                  forceVideoDecoderResync();
-                }}
-              >
-                {t('yt.workerModal.saveAndConnect')}
-              </button>
-            </div>
           </div>
         </div>
       )}

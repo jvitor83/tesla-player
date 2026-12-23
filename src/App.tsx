@@ -45,6 +45,12 @@ import {
 import { RoadmapAndCloudView } from './components/RoadmapAndCloudView';
 import { IptvModuleView } from './components/IptvModuleView';
 import { SettingsView } from './components/SettingsView';
+import {
+  applyWorkerConfigFromUrlHash,
+  getSavedCloudflareWorkerToken,
+  getSavedCloudflareWorkerUrl,
+} from './services/corsStreamResolver';
+import { clearIptvTransportHints } from './services/iptv/iptvTransport';
 import { getCurrentRegionCode, t, useI18n } from './i18n';
 
 const STORAGE_KEYS = {
@@ -278,6 +284,43 @@ export function App() {
     return 'home';
   });
   const [isViewportMaximized, setIsViewportMaximized] = useState<boolean>(false);
+
+  // Global Stream Worker Gateway state (shared by YouTube & IPTV, configured in Settings)
+  const [workerUrl, setWorkerUrl] = useState<string>(() =>
+    getSavedCloudflareWorkerUrl()
+  );
+  const [hasWorkerToken, setHasWorkerToken] = useState<boolean>(() =>
+    Boolean(getSavedCloudflareWorkerToken())
+  );
+  const [workerConfigVersion, setWorkerConfigVersion] = useState<number>(0);
+  const [isWorkerModalOpen, setIsWorkerModalOpen] = useState<boolean>(false);
+
+  const handleWorkerConfigChanged = useCallback(() => {
+    setWorkerUrl(getSavedCloudflareWorkerUrl());
+    setHasWorkerToken(Boolean(getSavedCloudflareWorkerToken()));
+    setWorkerConfigVersion((v) => v + 1);
+  }, []);
+
+  const handleOpenWorkerSettings = useCallback(() => {
+    setIsViewportMaximized(false);
+    setIsWorkerModalOpen(true);
+    setActiveModule('settings');
+  }, []);
+
+  // Support applying #worker=...&token=... dynamically on any screen
+  useEffect(() => {
+    const onHashChange = () => {
+      const result = applyWorkerConfigFromUrlHash();
+      if (result.applied) {
+        clearIptvTransportHints();
+        setWorkerUrl(result.workerUrl);
+        setHasWorkerToken(Boolean(result.workerToken));
+        setWorkerConfigVersion((v) => v + 1);
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
   useEffect(() => {
     if (activeModule === 'youtube' || activeModule === 'iptv') {
@@ -1884,6 +1927,7 @@ export function App() {
             flushActiveAccountResume();
           }
           setIsViewportMaximized(false);
+          setIsWorkerModalOpen(false);
           setActiveModule(mod);
         }}
       />
@@ -1900,6 +1944,7 @@ export function App() {
               activePlaylistTitle={activePlaylistTitle}
               initialStartSeconds={resumeStartSeconds}
               resumeKey={resumeKey}
+              workerConfigVersion={workerConfigVersion}
               isViewportMaximized={isViewportMaximized}
               isLiked={isCurrentVideoLiked}
               repeatMode={repeatMode}
@@ -1969,10 +2014,12 @@ export function App() {
         {activeModule === 'iptv' && (
           <IptvModuleView
             isViewportMaximized={isViewportMaximized}
+            workerConfigVersion={workerConfigVersion}
             onToggleViewportMaximize={() =>
               setIsViewportMaximized((prev) => !prev)
             }
             onSetViewportMaximized={setIsViewportMaximized}
+            onOpenWorkerSettings={handleOpenWorkerSettings}
           />
         )}
 
@@ -1994,8 +2041,20 @@ export function App() {
           <SettingsView
             userProfile={userProfile}
             cloudConfig={cloudConfig}
-            onOpenCloudConfig={() => setActiveModule('roadmap')}
-            onReturnToPlayer={() => setActiveModule(lastMediaModuleRef.current)}
+            workerUrl={workerUrl}
+            hasWorkerToken={hasWorkerToken}
+            isWorkerModalOpen={isWorkerModalOpen}
+            onOpenWorkerModal={() => setIsWorkerModalOpen(true)}
+            onCloseWorkerModal={() => setIsWorkerModalOpen(false)}
+            onWorkerConfigChanged={handleWorkerConfigChanged}
+            onOpenCloudConfig={() => {
+              setIsWorkerModalOpen(false);
+              setActiveModule('roadmap');
+            }}
+            onReturnToPlayer={() => {
+              setIsWorkerModalOpen(false);
+              setActiveModule(lastMediaModuleRef.current);
+            }}
           />
         )}
       </main>

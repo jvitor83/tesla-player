@@ -6,7 +6,6 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { Cloud, KeyRound, Copy, Check } from 'lucide-react';
 import type {
   IptvChannel,
   IptvContentType,
@@ -38,24 +37,10 @@ import {
   saveLastIptvGroup,
   saveStoredIptvPlaylist,
 } from '../services/iptv/iptvStorage';
-import {
-  clearIptvTransportHints,
-  iptvFetch,
-  IptvTransportError,
-} from '../services/iptv/iptvTransport';
-import {
-  applyWorkerConfigFromUrlHash,
-  buildWorkerMagicLink,
-  getSavedCloudflareWorkerToken,
-  getSavedCloudflareWorkerUrl,
-  setSavedCloudflareWorkerToken,
-  setSavedCloudflareWorkerUrl,
-} from '../services/corsStreamResolver';
+import { iptvFetch, IptvTransportError } from '../services/iptv/iptvTransport';
 import { IptvPlayerDeck } from './IptvPlayerDeck';
-import { WorkerPairingPanel } from './WorkerPairingPanel';
 import { IptvChannelPanel } from './IptvChannelPanel';
 import {
-  RichText,
   formatLocaleDecimal,
   formatLocaleNumber,
   t as trGlobal,
@@ -64,8 +49,10 @@ import {
 
 interface IptvModuleViewProps {
   isViewportMaximized: boolean;
+  workerConfigVersion: number;
   onToggleViewportMaximize: () => void;
   onSetViewportMaximized: (maximized: boolean) => void;
+  onOpenWorkerSettings: () => void;
 }
 
 function derivePlaylistNameFromUrl(rawUrl: string): string {
@@ -111,8 +98,10 @@ function findMatchingChannel(
 
 export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
   isViewportMaximized,
+  workerConfigVersion,
   onToggleViewportMaximize,
   onSetViewportMaximized,
+  onOpenWorkerSettings,
 }) => {
   const { language, t } = useI18n();
   const [playlistMeta, setPlaylistMeta] = useState<IptvPlaylistMeta | null>(
@@ -189,20 +178,6 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
     selectedGroupByTabRef.current = selectedGroupByTab;
   }, [selectedGroupByTab]);
 
-  // Shared Stream Worker Gateway modal state
-  const [showWorkerModal, setShowWorkerModal] = useState<boolean>(false);
-  const [workerUrlInput, setWorkerUrlInput] = useState<string>(() =>
-    getSavedCloudflareWorkerUrl()
-  );
-  const [workerTokenInput, setWorkerTokenInput] = useState<string>(() =>
-    getSavedCloudflareWorkerToken()
-  );
-  const [workerActive, setWorkerActive] = useState<boolean>(() =>
-    Boolean(getSavedCloudflareWorkerUrl())
-  );
-  const [copiedMagicLink, setCopiedMagicLink] = useState<boolean>(false);
-  const [reconnectNonce, setReconnectNonce] = useState<number>(0);
-
   // Cancel any in-flight playlist/series download on unmount
   useEffect(() => {
     return () => {
@@ -222,22 +197,6 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isViewportMaximized]);
-
-  // Support #worker=...&token=... magic links while IPTV module is open
-  useEffect(() => {
-    const onHashChange = () => {
-      const result = applyWorkerConfigFromUrlHash();
-      if (result.applied) {
-        setWorkerUrlInput(result.workerUrl);
-        setWorkerTokenInput(result.workerToken);
-        setWorkerActive(Boolean(result.workerUrl));
-        clearIptvTransportHints();
-        setReconnectNonce((n) => n + 1);
-      }
-    };
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
-  }, []);
 
   const playlistSourceType = playlistMeta?.sourceType;
   const playlistSourceUrl = playlistMeta?.sourceUrl;
@@ -1115,9 +1074,7 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         channelSearchQuery={channelSearchQuery}
         showChannelDrawer={showChannelDrawer}
         isViewportMaximized={isViewportMaximized}
-        isWorkerModalOpen={showWorkerModal}
-        cfWorkerActive={workerActive}
-        reconnectNonce={reconnectNonce}
+        reconnectNonce={workerConfigVersion}
         selectedSeries={selectedSeries}
         seriesSeasons={seriesSeasons}
         selectedSeasonNumber={selectedSeasonNumber}
@@ -1137,7 +1094,7 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         onSetViewportMaximized={onSetViewportMaximized}
         onNextChannel={handleNextChannel}
         onPrevChannel={handlePrevChannel}
-        onOpenWorkerModal={() => setShowWorkerModal(true)}
+        onOpenWorkerSettings={onOpenWorkerSettings}
       />
 
       <IptvChannelPanel
@@ -1173,147 +1130,8 @@ export const IptvModuleView: React.FC<IptvModuleViewProps> = ({
         onCancelLoad={handleCancelLoad}
         onRefreshUrlPlaylist={handleRefreshUrlPlaylist}
         onClearPlaylist={handleClearPlaylist}
-        onOpenWorkerModal={() => setShowWorkerModal(true)}
+        onOpenWorkerModal={onOpenWorkerSettings}
       />
-
-      {/* Shared Stream Worker Gateway Settings Modal */}
-      {showWorkerModal && (
-        <div
-          className="cf-modal-backdrop"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShowWorkerModal(false);
-          }}
-        >
-          <div className="cf-modal-card">
-            <div className="cf-modal-header">
-              <div className="cf-modal-title">
-                <Cloud size={20} className="cf-modal-icon" />
-                <h3>{t('iptv.workerModal.title')}</h3>
-              </div>
-              <button
-                type="button"
-                className="cf-modal-close-btn"
-                onClick={() => setShowWorkerModal(false)}
-                aria-label={t('app.close')}
-              >
-                ✕
-              </button>
-            </div>
-
-            <p className="cf-modal-desc">
-              <RichText text={t('iptv.workerModal.desc')} />
-            </p>
-
-            <WorkerPairingPanel
-              onPaired={(pairedUrl, pairedToken) => {
-                const cleanedUrl = pairedUrl.trim().replace(/\/+$/, '');
-                const cleanedToken = pairedToken.trim();
-                setWorkerUrlInput(cleanedUrl);
-                setWorkerTokenInput(cleanedToken);
-                setSavedCloudflareWorkerUrl(cleanedUrl);
-                setSavedCloudflareWorkerToken(cleanedToken);
-                setWorkerActive(Boolean(cleanedUrl));
-                clearIptvTransportHints();
-                setReconnectNonce((n) => n + 1);
-              }}
-            />
-
-            <div className="cf-modal-form-group">
-              <label htmlFor="iptv-worker-url-input">
-                {t('yt.workerModal.urlLabel')}
-              </label>
-              <input
-                id="iptv-worker-url-input"
-                type="url"
-                placeholder={t('yt.workerModal.urlPlaceholder')}
-                value={workerUrlInput}
-                onChange={(e) => setWorkerUrlInput(e.target.value)}
-                className="cf-modal-input"
-              />
-            </div>
-
-            <div className="cf-modal-form-group">
-              <label htmlFor="iptv-worker-token-input">
-                <KeyRound
-                  size={12}
-                  style={{ verticalAlign: 'middle', marginRight: 5 }}
-                />
-                {t('yt.workerModal.tokenLabel')}
-              </label>
-              <input
-                id="iptv-worker-token-input"
-                type="password"
-                placeholder={t('yt.workerModal.tokenPlaceholder')}
-                value={workerTokenInput}
-                onChange={(e) => setWorkerTokenInput(e.target.value)}
-                className="cf-modal-input"
-                autoComplete="off"
-              />
-            </div>
-
-            <div className="cf-modal-actions">
-              {workerUrlInput.trim() && (
-                <button
-                  type="button"
-                  className="touch-pill-btn"
-                  onClick={() => {
-                    const link = buildWorkerMagicLink(
-                      workerUrlInput,
-                      workerTokenInput
-                    );
-                    if (navigator.clipboard) {
-                      navigator.clipboard.writeText(link).catch(() => undefined);
-                      setCopiedMagicLink(true);
-                      window.setTimeout(() => setCopiedMagicLink(false), 2500);
-                    }
-                  }}
-                >
-                  {copiedMagicLink ? <Check size={13} /> : <Copy size={13} />}
-                  <span>
-                    {copiedMagicLink
-                      ? t('yt.workerModal.linkCopied')
-                      : t('yt.workerModal.copyLink')}
-                  </span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                className="touch-pill-btn touch-pill-btn--danger"
-                onClick={() => {
-                  setSavedCloudflareWorkerUrl('');
-                  setSavedCloudflareWorkerToken('');
-                  setWorkerUrlInput('');
-                  setWorkerTokenInput('');
-                  setWorkerActive(false);
-                  clearIptvTransportHints();
-                  setShowWorkerModal(false);
-                  setReconnectNonce((n) => n + 1);
-                }}
-              >
-                {t('app.remove')}
-              </button>
-
-              <button
-                type="button"
-                className="touch-pill-btn touch-pill-btn--primary"
-                onClick={() => {
-                  const cleanedUrl = workerUrlInput.trim().replace(/\/+$/, '');
-                  const cleanedToken = workerTokenInput.trim();
-                  setSavedCloudflareWorkerUrl(cleanedUrl);
-                  setSavedCloudflareWorkerToken(cleanedToken);
-                  setWorkerActive(Boolean(cleanedUrl));
-                  clearIptvTransportHints();
-                  setShowWorkerModal(false);
-                  setReconnectNonce((n) => n + 1);
-                }}
-              >
-                {t('iptv.workerModal.saveAndReconnect')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };
