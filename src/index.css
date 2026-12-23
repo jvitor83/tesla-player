@@ -814,18 +814,6 @@ a {
   color: #6ef0a6;
 }
 
-.transport-btn--liked {
-  background-color: rgba(232, 33, 39, 0.2);
-  border-color: var(--tesla-red);
-  color: #ff696e;
-}
-
-.transport-btn--alert {
-  background-color: rgba(245, 165, 36, 0.22);
-  border-color: var(--tesla-amber);
-  color: var(--tesla-amber);
-}
-
 .transport-btn__sub {
   font-size: 0.62rem;
   font-family: var(--font-mono);
@@ -1240,37 +1228,6 @@ a {
   display: flex;
   flex-direction: column;
   gap: 12px;
-}
-
-.custom-playlist-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  background-color: var(--bg-panel);
-  padding: 6px 10px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-}
-
-.custom-playlist-bar__input {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--text-secondary);
-}
-
-.custom-playlist-bar__input input {
-  width: 100%;
-  min-height: 32px;
-  background: transparent;
-  border: none;
-  color: var(--text-primary);
-  font-size: 0.76rem;
-}
-
-.custom-playlist-bar__input input:focus {
-  outline: none;
 }
 
 .yt-playlists-grid {

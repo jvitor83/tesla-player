@@ -12,12 +12,9 @@ import {
   SkipForward,
   RotateCcw,
   RotateCw,
-  Volume2,
-  VolumeX,
   Maximize,
   Minimize,
   ListMusic,
-  Heart,
   ExternalLink,
   Repeat,
   Repeat1,
@@ -45,7 +42,6 @@ interface YouTubePlayerDeckProps {
   resumeKey?: number;
   workerConfigVersion?: number;
   isViewportMaximized: boolean;
-  isLiked: boolean;
   repeatMode: RepeatMode;
   canSkipOnLoadError: boolean;
   onToggleViewportMaximize: () => void;
@@ -56,7 +52,6 @@ interface YouTubePlayerDeckProps {
   onVideoEnded: () => void;
   onLoadFailedSkip: () => boolean;
   onCycleRepeatMode: () => void;
-  onToggleLike: (video: YouTubeVideo) => void;
   onPlaybackProgress?: (currentTimeSec: number, durationSec: number) => void;
 }
 
@@ -69,7 +64,6 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
   resumeKey = 0,
   workerConfigVersion = 0,
   isViewportMaximized,
-  isLiked,
   repeatMode,
   canSkipOnLoadError,
   onToggleViewportMaximize,
@@ -80,7 +74,6 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
   onVideoEnded,
   onLoadFailedSkip,
   onCycleRepeatMode,
-  onToggleLike,
   onPlaybackProgress,
 }) => {
   const { t } = useI18n();
@@ -546,32 +539,6 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
         </div>
 
         <div className="player-deck__utility-buttons">
-          <button
-            id="btn-player-mute"
-            type="button"
-            className={`transport-btn ${isMuted ? 'transport-btn--alert' : ''}`}
-            onClick={handleToggleMute}
-            aria-label={
-              isMuted ? t('yt.player.unmuteAria') : t('yt.player.muteAria')
-            }
-            title={
-              isMuted ? t('yt.player.unmuteTitle') : t('yt.player.muteTitle')
-            }
-          >
-            {isMuted ? <VolumeX size={16} /> : <Volume2 size={16} />}
-          </button>
-
-          <button
-            id="btn-player-Like"
-            type="button"
-            className={`transport-btn ${isLiked ? 'transport-btn--liked' : ''}`}
-            onClick={() => onToggleLike(currentVideo)}
-            aria-label={t('yt.player.likeAria')}
-            title={t('yt.player.likeTitle')}
-          >
-            <Heart size={16} fill={isLiked ? 'currentColor' : 'none'} />
-          </button>
-
           <button
             id="btn-player-repeat-mode"
             type="button"

@@ -893,18 +893,6 @@ export function App() {
     return true;
   }, [advanceToQueueIndex, currentQueueIndex, queue.length, repeatMode]);
 
-  // Toggle Like in Library
-  const handleToggleLike = useCallback((video: YouTubeVideo) => {
-    setLikedVideos((prev) => {
-      const exists = prev.some((v) => v.id === video.id);
-      const updated = exists
-        ? prev.filter((v) => v.id !== video.id)
-        : [video, ...prev];
-      localStorage.setItem(STORAGE_KEYS.LIKED_VIDEOS, JSON.stringify(updated));
-      return updated;
-    });
-  }, []);
-
   // Keep built-in demo catalog localized when switching languages while logged out
   useEffect(() => {
     if (userProfile) return;
@@ -1649,63 +1637,6 @@ export function App() {
     [userProfile, cloudConfig.youtubeApiKey, handleSelectVideo, t]
   );
 
-  // Load any custom YouTube Playlist ID via playlistItems.list
-  const handleLoadCustomPlaylistId = useCallback(
-    async (rawInput: string) => {
-      let playlistId = rawInput.trim();
-      try {
-        const url = new URL(playlistId);
-        const listParam = url.searchParams.get('list');
-        if (listParam) playlistId = listParam;
-      } catch {
-        // already a raw playlist ID
-      }
-
-      if (!userProfile?.accessToken && !cloudConfig.youtubeApiKey) {
-        setApiStatusBanner(t('yt.status.importRequiresAuth'));
-        return;
-      }
-
-      setIsLoadingApi(true);
-      try {
-        const items = await fetchPlaylistItems(
-          playlistId,
-          userProfile?.accessToken,
-          cloudConfig.youtubeApiKey
-        );
-        if (items.length === 0) {
-          setApiStatusBanner(t('yt.status.playlistEmpty', { id: playlistId }));
-          return;
-        }
-        const customPl: YouTubePlaylist = {
-          id: playlistId,
-          title: t('yt.status.importedPlaylistTitle', {
-            id: playlistId.slice(0, 10),
-          }),
-          description: t('yt.status.importedPlaylistDesc'),
-          thumbnail: items[0].thumbnail,
-          itemCount: items.length,
-          channelTitle: items[0].channelTitle,
-          lastModifiedAt: getPlaylistLastModifiedAt({}, items),
-          items,
-        };
-        setPlaylists((prev) => [customPl, ...prev]);
-        setSelectedPlaylist(customPl);
-        handleSelectVideo(items[0], items, customPl.title, {
-          repeatMode: 'queue',
-        });
-        setApiStatusBanner(null);
-      } catch (err) {
-        setApiStatusBanner(
-          err instanceof Error ? err.message : t('yt.status.playlistLoadFailed')
-        );
-      } finally {
-        setIsLoadingApi(false);
-      }
-    },
-    [userProfile, cloudConfig.youtubeApiKey, handleSelectVideo, t]
-  );
-
   // Switch Home tab to Subscription Feed
   const handleSelectHomeFeed = useCallback(() => {
     setActiveYoutubeTab('home');
@@ -1911,7 +1842,6 @@ export function App() {
     localStorage.setItem(STORAGE_KEYS.CLOUD_CONFIG, JSON.stringify(newConfig));
   }, []);
 
-  const isCurrentVideoLiked = likedVideos.some((v) => v.id === currentVideo.id);
   const canSkipOnLoadError =
     queue.length > 1 &&
     consecutiveLoadSkips < queue.length - 1 &&
@@ -1946,7 +1876,6 @@ export function App() {
               resumeKey={resumeKey}
               workerConfigVersion={workerConfigVersion}
               isViewportMaximized={isViewportMaximized}
-              isLiked={isCurrentVideoLiked}
               repeatMode={repeatMode}
               canSkipOnLoadError={canSkipOnLoadError}
               onToggleViewportMaximize={() =>
@@ -1959,7 +1888,6 @@ export function App() {
               onVideoEnded={handleVideoEnded}
               onLoadFailedSkip={handleVideoLoadFailed}
               onCycleRepeatMode={handleCycleRepeatMode}
-              onToggleLike={handleToggleLike}
               onPlaybackProgress={handlePlaybackProgress}
             />
 
@@ -1993,7 +1921,6 @@ export function App() {
               onSearchSubmit={handleSearchSubmit}
               onSelectVideo={handleSelectVideo}
               onSelectPlaylist={handleSelectPlaylist}
-              onLoadCustomPlaylistId={handleLoadCustomPlaylistId}
               onSelectSubscriptionChannel={handleSelectSubscriptionChannel}
               onTriggerGoogleLogin={handleTriggerGoogleLogin}
               onSwitchAccount={handleSwitchAccount}

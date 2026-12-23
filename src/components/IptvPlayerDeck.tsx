@@ -7,8 +7,6 @@ import {
   RotateCcw,
   RotateCw,
   RefreshCw,
-  Volume2,
-  VolumeX,
   Maximize,
   Minimize,
   Radio,
@@ -611,21 +609,6 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
         </div>
 
         <div className="player-deck__utility-buttons">
-          <button
-            id="btn-iptv-mute"
-            type="button"
-            className={`transport-btn ${isMuted ? 'transport-btn--alert' : ''}`}
-            onClick={handleToggleMute}
-            aria-label={
-              isMuted ? t('yt.player.unmuteAria') : t('yt.player.muteAria')
-            }
-            title={
-              isMuted ? t('yt.player.unmuteTitle') : t('yt.player.muteTitle')
-            }
-          >
-            {isMuted ? <VolumeX size={16} /> : <Volume2 size={16} />}
-          </button>
-
           <button
             id="btn-iptv-toggle-channels"
             type="button"

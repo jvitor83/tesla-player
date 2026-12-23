@@ -13,8 +13,6 @@ import {
   Settings,
   CheckCircle2,
   AlertCircle,
-  Link2,
-  ListPlus,
   Flame,
   ChevronDown,
   UserPlus,
@@ -58,7 +56,6 @@ interface YouTubeModulePanelProps {
     options?: { repeatMode?: RepeatMode }
   ) => void;
   onSelectPlaylist: (playlist: YouTubePlaylist) => void;
-  onLoadCustomPlaylistId: (playlistId: string) => void;
   onSelectSubscriptionChannel: (sub: YouTubeSubscription) => void;
   onTriggerGoogleLogin: () => void;
   onSwitchAccount: (account: GoogleUserProfile) => void;
@@ -98,7 +95,6 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
   onSearchSubmit,
   onSelectVideo,
   onSelectPlaylist,
-  onLoadCustomPlaylistId,
   onSelectSubscriptionChannel,
   onTriggerGoogleLogin,
   onSwitchAccount,
@@ -111,7 +107,6 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
 }) => {
   const { t } = useI18n();
   const [searchText, setSearchText] = useState('');
-  const [customPlaylistInput, setCustomPlaylistInput] = useState('');
   const [librarySubView, setLibrarySubView] = useState<'liked' | 'history'>('liked');
   const [showAccountsModal, setShowAccountsModal] = useState(false);
   const [accountsCheckTs, setAccountsCheckTs] = useState(0);
@@ -124,13 +119,6 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     onSearchSubmit(searchText);
-  };
-
-  const handleCustomPlaylistSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!customPlaylistInput.trim()) return;
-    onLoadCustomPlaylistId(customPlaylistInput.trim());
-    setCustomPlaylistInput('');
   };
 
   return (
@@ -409,31 +397,6 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
         {/* TAB 2: PLAYLISTS (playlists.list + playlistItems.list) */}
         {activeTab === 'playlists' && (
           <div className="yt-playlists-view">
-            {/* Custom Playlist ID Loader */}
-            <form
-              onSubmit={handleCustomPlaylistSubmit}
-              className="custom-playlist-bar"
-            >
-              <div className="custom-playlist-bar__input">
-                <Link2 size={18} />
-                <input
-                  id="input-custom-playlist-id"
-                  type="text"
-                  value={customPlaylistInput}
-                  onChange={(e) => setCustomPlaylistInput(e.target.value)}
-                  placeholder={t('yt.playlists.importPlaceholder')}
-                />
-              </div>
-              <button
-                id="btn-load-custom-playlist"
-                type="submit"
-                className="touch-pill-btn touch-pill-btn--primary"
-              >
-                <ListPlus size={17} />
-                <span>{t('yt.playlists.loadBtn')}</span>
-              </button>
-            </form>
-
             <div className="yt-playlists-grid">
               {playlists.map((pl) => {
                 const isSelected = selectedPlaylist?.id === pl.id;
