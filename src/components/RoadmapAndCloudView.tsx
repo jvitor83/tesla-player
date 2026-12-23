@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Cloud,
   KeyRound,
@@ -16,9 +16,12 @@ import {
   Info,
   ZoomIn,
   X,
+  QrCode,
 } from 'lucide-react';
 import type { CloudConfig, GoogleUserProfile } from '../types/tesla';
 import { YOUTUBE_READONLY_SCOPE } from '../services/youtubeApi';
+import { isPairingSupported } from '../services/workerPairing';
+import { OauthQrPairingPanel } from './OauthQrPairingPanel';
 import { RichText, useI18n } from '../i18n';
 import step01ProjectSvg from '../assets/google-cloud/step-01-project.svg?raw';
 import step02EnableApiSvg from '../assets/google-cloud/step-02-enable-api.svg?raw';
@@ -93,9 +96,13 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
   const { t } = useI18n();
   const [clientId, setClientId] = useState(cloudConfig.googleClientId);
   const [apiKey, setApiKey] = useState(cloudConfig.youtubeApiKey);
-  const [savedBanner, setSavedBanner] = useState(false);
+  const [savedBannerMessage, setSavedBannerMessage] = useState<string | null>(
+    null
+  );
+  const [showClientIdQr, setShowClientIdQr] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [zoomedStepId, setZoomedStepId] = useState<string | null>(null);
+  const bannerTimerRef = useRef<number | null>(null);
 
   const currentOrigin =
     typeof window !== 'undefined'
@@ -108,6 +115,14 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
     currentOrigin.startsWith('http://127.0.0.1');
 
   useEffect(() => {
+    return () => {
+      if (bannerTimerRef.current !== null) {
+        window.clearTimeout(bannerTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     if (!zoomedStepId) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -118,14 +133,35 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [zoomedStepId]);
 
+  const showSavedBanner = (message: string, durationMs = 4000) => {
+    if (bannerTimerRef.current !== null) {
+      window.clearTimeout(bannerTimerRef.current);
+    }
+    setSavedBannerMessage(message);
+    bannerTimerRef.current = window.setTimeout(() => {
+      setSavedBannerMessage(null);
+      bannerTimerRef.current = null;
+    }, durationMs);
+  };
+
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     onSaveCloudConfig({
       googleClientId: clientId.trim(),
       youtubeApiKey: apiKey.trim(),
     });
-    setSavedBanner(true);
-    setTimeout(() => setSavedBanner(false), 4000);
+    showSavedBanner(t('cloud.savedBanner'));
+  };
+
+  const handleReceivedQrClientId = (receivedClientId: string) => {
+    const cleaned = receivedClientId.trim();
+    setClientId(cleaned);
+    setShowClientIdQr(false);
+    onSaveCloudConfig({
+      googleClientId: cleaned,
+      youtubeApiKey: apiKey.trim(),
+    });
+    showSavedBanner(t('cloud.qr.receivedBanner'), 6000);
   };
 
   const handleCopyText = (key: string, value: string) => {
@@ -334,10 +370,25 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
 
           <form onSubmit={handleSave} className="cloud-config-form">
             <div className="form-group">
-              <label htmlFor="input-google-client-id">
-                <KeyRound size={16} />
-                <span>{t('cloud.clientIdLabel')}</span>
-              </label>
+              <div className="form-group__label-row">
+                <label htmlFor="input-google-client-id">
+                  <KeyRound size={16} />
+                  <span>{t('cloud.clientIdLabel')}</span>
+                </label>
+                {isPairingSupported() && (
+                  <button
+                    id="btn-cloud-client-id-qr"
+                    type="button"
+                    className={`touch-pill-btn${
+                      showClientIdQr ? ' touch-pill-btn--primary' : ''
+                    }`}
+                    onClick={() => setShowClientIdQr((open) => !open)}
+                  >
+                    <QrCode size={14} />
+                    <span>{t('cloud.qr.openBtn')}</span>
+                  </button>
+                )}
+              </div>
               <input
                 id="input-google-client-id"
                 type="text"
@@ -346,6 +397,12 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
                 placeholder={t('cloud.clientIdPlaceholder')}
                 className="tesla-input"
               />
+              {showClientIdQr && (
+                <OauthQrPairingPanel
+                  onReceivedClientId={handleReceivedQrClientId}
+                  onCancel={() => setShowClientIdQr(false)}
+                />
+              )}
               <small>
                 <RichText
                   text={t('cloud.clientIdHint', {
@@ -438,6 +495,7 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
                 onClick={() => {
                   setClientId('');
                   setApiKey('');
+                  setShowClientIdQr(false);
                   onSaveCloudConfig({ googleClientId: '', youtubeApiKey: '' });
                 }}
               >
@@ -446,12 +504,12 @@ export const RoadmapAndCloudView: React.FC<RoadmapAndCloudViewProps> = ({
               </button>
             </div>
 
-            {savedBanner && (
+            {savedBannerMessage && (
               <div
                 className="config-toast config-toast--success"
                 role="status"
               >
-                {t('cloud.savedBanner')}
+                {savedBannerMessage}
               </div>
             )}
 

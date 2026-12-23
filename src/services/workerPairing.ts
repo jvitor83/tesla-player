@@ -1,5 +1,5 @@
 /**
- * Worker & IPTV pairing via QR code ("configure from your phone").
+ * Worker, IPTV & Google OAuth pairing via QR code ("configure from your phone").
  *
  * Flow:
  *  1. The web app creates an ephemeral session: a random relay pipe path (`topic`) and a
@@ -26,8 +26,9 @@ export const PAIRING_SESSION_TTL_MS = 30 * 60 * 1000;
 export const PAIRING_PUBLISH_TIMEOUT_MS = 20 * 1000;
 
 const TOPIC_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
+const OAUTH_CLIENT_ID_PATTERN = /^[A-Za-z0-9._-]{10,256}$/;
 
-export type PairingMode = 'worker' | 'iptv';
+export type PairingMode = 'worker' | 'iptv' | 'oauth';
 
 export interface PairingSession {
   mode: PairingMode;
@@ -45,6 +46,11 @@ export interface PairingPayload {
 
 export interface IptvPairingPayload {
   playlistUrl: string;
+  source?: string;
+}
+
+export interface OauthPairingPayload {
+  clientId: string;
   source?: string;
 }
 
@@ -108,8 +114,9 @@ export function createPairingSession(
   options?: string | { relay?: string; mode?: PairingMode }
 ): PairingSession {
   const relay = typeof options === 'string' ? options : options?.relay;
+  const rawMode = typeof options === 'object' ? options?.mode : undefined;
   const mode: PairingMode =
-    typeof options === 'object' && options?.mode === 'iptv' ? 'iptv' : 'worker';
+    rawMode === 'iptv' || rawMode === 'oauth' ? rawMode : 'worker';
   return {
     mode,
     // 18 random bytes -> 24 base64url chars (144 bits), valid ntfy topic charset.
@@ -156,8 +163,8 @@ export function buildPairingFragment(session: PairingSession): string {
   const params = new URLSearchParams();
   params.set('v', String(PAIRING_PROTOCOL_VERSION));
   // Omit `m` for default worker mode so existing Android APK deep links stay identical.
-  if (session.mode === 'iptv') {
-    params.set('m', 'iptv');
+  if (session.mode !== 'worker') {
+    params.set('m', session.mode);
   }
   params.set('t', session.topic);
   params.set('k', session.keyB64);
@@ -171,7 +178,7 @@ export function buildPairingUrl(session: PairingSession, baseUrl = getAppBaseUrl
   return `${baseUrl}pair/#${buildPairingFragment(session)}`;
 }
 
-/** Parses `v=1[&m=iptv]&t=...&k=...[&r=...]` (fragment or query string). */
+/** Parses `v=1[&m=iptv|oauth]&t=...&k=...[&r=...]` (fragment or query string). */
 export function parsePairingParams(raw: string): PairingSession | null {
   const cleaned = raw.replace(/^[#?]/, '');
   if (!cleaned) return null;
@@ -183,7 +190,9 @@ export function parsePairingParams(raw: string): PairingSession | null {
       ? 'worker'
       : rawMode === 'iptv'
         ? 'iptv'
-        : null;
+        : rawMode === 'oauth'
+          ? 'oauth'
+          : null;
   const topic = (params.get('t') || '').trim();
   const keyB64 = (params.get('k') || '').trim();
   if (version !== PAIRING_PROTOCOL_VERSION || !mode) return null;
@@ -242,6 +251,13 @@ export function isAcceptablePlaylistUrl(raw: string): boolean {
   }
 }
 
+/** Validates a Google OAuth 2.0 Web Client ID (e.g. `123456-abc.apps.googleusercontent.com`). */
+export function isAcceptableOauthClientId(raw: string): boolean {
+  const value = raw.trim();
+  if (!OAUTH_CLIENT_ID_PATTERN.test(value)) return false;
+  return value.includes('.');
+}
+
 function sanitizePayload(value: unknown): PairingPayload | null {
   if (!value || typeof value !== 'object') return null;
   const obj = value as Record<string, unknown>;
@@ -269,6 +285,17 @@ function sanitizeIptvPayload(value: unknown): IptvPairingPayload | null {
   if (!isAcceptablePlaylistUrl(playlistUrl)) return null;
   return {
     playlistUrl,
+    source: typeof obj.source === 'string' ? obj.source.slice(0, 32) : undefined,
+  };
+}
+
+function sanitizeOauthPayload(value: unknown): OauthPairingPayload | null {
+  if (!value || typeof value !== 'object') return null;
+  const obj = value as Record<string, unknown>;
+  const clientId = typeof obj.clientId === 'string' ? obj.clientId.trim() : '';
+  if (!isAcceptableOauthClientId(clientId)) return null;
+  return {
+    clientId,
     source: typeof obj.source === 'string' ? obj.source.slice(0, 32) : undefined,
   };
 }
@@ -366,6 +393,26 @@ export async function decryptIptvPairingMessage(
   return sanitizeIptvPayload(await decryptJson(session, message));
 }
 
+export async function encryptOauthPairingPayload(
+  session: PairingSession,
+  payload: OauthPairingPayload
+): Promise<string> {
+  return encryptJson(session, {
+    v: PAIRING_PROTOCOL_VERSION,
+    kind: 'oauth',
+    clientId: payload.clientId.trim(),
+    source: payload.source || 'phone-web',
+    ts: Date.now(),
+  });
+}
+
+export async function decryptOauthPairingMessage(
+  session: PairingSession,
+  message: string
+): Promise<OauthPairingPayload | null> {
+  return sanitizeOauthPayload(await decryptJson(session, message));
+}
+
 // ---------------------------------------------------------------------------
 // Relay transport (Piping Server — https://ppng.io, full CORS, zero storage)
 // ---------------------------------------------------------------------------
@@ -421,6 +468,13 @@ export async function publishIptvPairingPayload(
   payload: IptvPairingPayload
 ): Promise<void> {
   await publishEncryptedMessage(session, await encryptIptvPairingPayload(session, payload));
+}
+
+export async function publishOauthPairingPayload(
+  session: PairingSession,
+  payload: OauthPairingPayload
+): Promise<void> {
+  await publishEncryptedMessage(session, await encryptOauthPairingPayload(session, payload));
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -569,6 +623,24 @@ export function subscribeIptvPairing(
   return subscribeEncryptedTopic(
     session,
     (msg) => decryptIptvPairingMessage(session, msg),
+    handlers
+  );
+}
+
+/**
+ * Subscribes to a Google OAuth 2.0 Client ID pairing topic. Resolves `onPayload` once with the
+ * first valid encrypted Client ID sent from another device.
+ */
+export function subscribeOauthPairing(
+  session: PairingSession,
+  handlers: {
+    onPayload: (payload: OauthPairingPayload) => void;
+    onStatus?: (status: PairingStatus) => void;
+  }
+): () => void {
+  return subscribeEncryptedTopic(
+    session,
+    (msg) => decryptOauthPairingMessage(session, msg),
     handlers
   );
 }

@@ -621,6 +621,14 @@ export const en = {
   'cloud.clientIdPlaceholder': 'e.g. 1234567890-abcdefg.apps.googleusercontent.com',
   'cloud.clientIdHint':
     'Required for Google Identity Services sign-in with scope `{scope}`',
+  'cloud.qr.openBtn': 'Paste via QR Code',
+  'cloud.qr.title': 'Send Google OAuth 2.0 Client ID from another device',
+  'cloud.qr.step1': 'Scan the QR code with your phone camera and open the link.',
+  'cloud.qr.step2':
+    'Paste your Google OAuth 2.0 Client ID (or downloaded JSON) and tap Send.',
+  'cloud.qr.step3': 'Done! The Client ID is filled in and saved here automatically.',
+  'cloud.qr.receivedBanner':
+    'Google OAuth 2.0 Client ID received via QR Code and saved! You can now sign in with Google.',
   'cloud.apiKeyLabel': 'YouTube Data API v3 Key (Optional for public search without login)',
   'cloud.apiKeyPlaceholder': 'e.g. AIzaSyD...',
   'cloud.apiKeyHint':

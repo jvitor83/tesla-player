@@ -624,6 +624,14 @@ export const es: Record<TranslationKey, string> = {
   'cloud.clientIdPlaceholder': 'Ej: 1234567890-abcdefg.apps.googleusercontent.com',
   'cloud.clientIdHint':
     'Necesario para iniciar sesión con Google Identity Services con el alcance `{scope}`',
+  'cloud.qr.openBtn': 'Pegar vía código QR',
+  'cloud.qr.title': 'Enviar Google OAuth 2.0 Client ID desde otro dispositivo',
+  'cloud.qr.step1': 'Escanea el código QR con la cámara del móvil y abre el enlace.',
+  'cloud.qr.step2':
+    'Pega tu Google OAuth 2.0 Client ID (o el JSON descargado) y pulsa Enviar.',
+  'cloud.qr.step3': '¡Listo! El Client ID se rellena y guarda aquí automáticamente.',
+  'cloud.qr.receivedBanner':
+    '¡Google OAuth 2.0 Client ID recibido por código QR y guardado! Ahora puedes iniciar sesión con Google.',
   'cloud.apiKeyLabel': 'YouTube Data API v3 Key (Opcional para búsqueda pública sin sesión)',
   'cloud.apiKeyPlaceholder': 'Ej: AIzaSyD...',
   'cloud.apiKeyHint':

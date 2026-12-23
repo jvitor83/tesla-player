@@ -1806,6 +1806,14 @@ a {
   gap: 4px;
 }
 
+.form-group__label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .form-group label {
   display: flex;
   align-items: center;
@@ -3782,6 +3790,16 @@ a {
   align-items: flex-start;
   border-style: solid;
   border-color: rgba(62, 106, 225, 0.45);
+}
+
+.worker-pairing--compact {
+  flex-direction: column;
+  align-items: center;
+  margin-top: 6px;
+}
+
+.worker-pairing--compact .worker-pairing-body {
+  width: 100%;
 }
 
 .worker-pairing-qr-wrap {

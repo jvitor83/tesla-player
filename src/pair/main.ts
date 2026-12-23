@@ -1,11 +1,12 @@
 /**
  * Phone-side pairing page (opened by scanning a QR code shown in Tesla Player on any browser/device).
  *
- * Supports two modes encoded in the `#fragment`:
+ * Supports three modes encoded in the `#fragment`:
  *  - `worker` (default): delivers `{ worker, token }` either via the Android "Tesla Worker" app
  *    (`intent://`) or via the manual form on this page.
  *  - `iptv` (`m=iptv`): delivers `{ playlistUrl }` (M3U/M3U8 URL, Xtream `get.php` link, or built
  *    from Xtream Server + Username + Password).
+ *  - `oauth` (`m=oauth`): delivers `{ clientId }` (Google OAuth 2.0 Web Client ID).
  *
  * The encryption key lives only in the URL `#fragment` and in memory; the relay only sees ciphertext.
  */
@@ -13,12 +14,14 @@ import './pair.css';
 import {
   PairingTimeoutError,
   buildPairingFragment,
+  isAcceptableOauthClientId,
   isAcceptablePlaylistUrl,
   isAcceptableWorkerUrl,
   isPairingSupported,
   normalizeWorkerUrl,
   parsePairingParams,
   publishIptvPairingPayload,
+  publishOauthPairingPayload,
   publishPairingPayload,
   type PairingSession,
 } from '../services/workerPairing';
@@ -36,7 +39,7 @@ const STRINGS = {
     subtitle: 'Your player screen is waiting. Choose how to send the Worker URL + token:',
     invalidTitle: 'Open this page from a QR Code',
     invalid:
-      'Invalid or incomplete pairing link. In Tesla Player (on your car, computer, or tablet), open Worker settings or IPTV → Load Playlist and generate a QR code to scan with your phone.',
+      'Invalid or incomplete pairing link. In Tesla Player (on your car, computer, or tablet), open Worker settings, IPTV → Load Playlist, or Google Cloud → OAuth Client ID and generate a QR code to scan with your phone.',
     openApp: 'Open Tesla Player',
     unsupported:
       'This browser does not support the required encryption (WebCrypto). Open the link in Chrome or Safari.',
@@ -99,13 +102,29 @@ const STRINGS = {
     iptvSuccessTitle: 'Playlist sent! Look at the player screen.',
     iptvSuccessDesc:
       'Tesla Player received the playlist URL (end-to-end encrypted) and is already loading your channels. You can close this page.',
+
+    // Google OAuth 2.0 Client ID mode
+    oauthTitle: 'Send Google OAuth 2.0 Client ID',
+    oauthSubtitle:
+      'Your Tesla Player screen is waiting. Paste your Google OAuth 2.0 Client ID below and send it straight to the player:',
+    oauthCardTitle: 'Google OAuth 2.0 Client ID (Web Application)',
+    oauthCardDesc:
+      'Tip: paste the Client ID directly (ending in .apps.googleusercontent.com) or paste the JSON downloaded from Google Cloud Console.',
+    oauthClientIdLabel: 'OAuth 2.0 Client ID',
+    oauthClientIdPlaceholder: '1234567890-abcdefg.apps.googleusercontent.com',
+    oauthSend: 'Send Client ID to player',
+    oauthInvalidClientId:
+      'Enter a valid Google OAuth 2.0 Client ID (e.g. 1234567890-abcdefg.apps.googleusercontent.com).',
+    oauthSuccessTitle: 'Client ID sent! Look at the player screen.',
+    oauthSuccessDesc:
+      'Tesla Player received your Google OAuth 2.0 Client ID (end-to-end encrypted) and saved it automatically. You can close this page.',
   },
   pt: {
     title: 'Enviar configuração do Worker para o Tesla Player',
     subtitle: 'A tela do player está aguardando. Escolha como enviar a URL + token do Worker:',
     invalidTitle: 'Abra esta página por um QR Code',
     invalid:
-      'Link de pareamento inválido ou incompleto. No Tesla Player (no carro, computador ou tablet), abra as configurações do Worker ou IPTV → Carregar Lista e gere um QR Code para ler com o celular.',
+      'Link de pareamento inválido ou incompleto. No Tesla Player (no carro, computador ou tablet), abra as configurações do Worker, IPTV → Carregar Lista ou Google Cloud → OAuth Client ID e gere um QR Code para ler com o celular.',
     openApp: 'Abrir Tesla Player',
     unsupported:
       'Este navegador não suporta a criptografia necessária (WebCrypto). Abra o link no Chrome ou Safari.',
@@ -167,13 +186,29 @@ const STRINGS = {
     iptvSuccessTitle: 'Lista enviada! Olhe a tela do player.',
     iptvSuccessDesc:
       'O Tesla Player recebeu a URL da lista (criptografada ponta a ponta) e já está carregando os canais. Pode fechar esta página.',
+
+    // Modo Google OAuth 2.0 Client ID
+    oauthTitle: 'Enviar Google OAuth 2.0 Client ID',
+    oauthSubtitle:
+      'A tela do Tesla Player está aguardando. Cole abaixo seu Google OAuth 2.0 Client ID e envie direto para o player:',
+    oauthCardTitle: 'Google OAuth 2.0 Client ID (Web Application)',
+    oauthCardDesc:
+      'Dica: cole o Client ID diretamente (terminando em .apps.googleusercontent.com) ou cole o JSON baixado do Google Cloud Console.',
+    oauthClientIdLabel: 'OAuth 2.0 Client ID',
+    oauthClientIdPlaceholder: '1234567890-abcdefg.apps.googleusercontent.com',
+    oauthSend: 'Enviar Client ID para o player',
+    oauthInvalidClientId:
+      'Informe um Google OAuth 2.0 Client ID válido (ex.: 1234567890-abcdefg.apps.googleusercontent.com).',
+    oauthSuccessTitle: 'Client ID enviado! Olhe a tela do player.',
+    oauthSuccessDesc:
+      'O Tesla Player recebeu seu Google OAuth 2.0 Client ID (criptografado ponta a ponta) e salvou automaticamente. Pode fechar esta página.',
   },
   es: {
     title: 'Enviar la configuración del Worker a Tesla Player',
     subtitle: 'La pantalla del reproductor está esperando. Elige cómo enviar la URL + token del Worker:',
     invalidTitle: 'Abre esta página desde un código QR',
     invalid:
-      'Enlace de emparejamiento inválido o incompleto. En Tesla Player (en el coche, ordenador o tablet), abre la configuración del Worker o IPTV → Cargar lista y genera un código QR para escanear con el móvil.',
+      'Enlace de emparejamiento inválido o incompleto. En Tesla Player (en el coche, ordenador o tablet), abre la configuración del Worker, IPTV → Cargar lista o Google Cloud → OAuth Client ID y genera un código QR para escanear con el móvil.',
     openApp: 'Abrir Tesla Player',
     unsupported:
       'Este navegador no soporta el cifrado necesario (WebCrypto). Abre el enlace en Chrome o Safari.',
@@ -235,6 +270,22 @@ const STRINGS = {
     iptvSuccessTitle: '¡Lista enviada! Mira la pantalla del reproductor.',
     iptvSuccessDesc:
       'Tesla Player recibió la URL de la lista (cifrada de extremo a extremo) y ya está cargando tus canales. Puedes cerrar esta página.',
+
+    // Modo Google OAuth 2.0 Client ID
+    oauthTitle: 'Enviar Google OAuth 2.0 Client ID',
+    oauthSubtitle:
+      'La pantalla de Tesla Player está esperando. Pega abajo tu Google OAuth 2.0 Client ID y envíalo al reproductor:',
+    oauthCardTitle: 'Google OAuth 2.0 Client ID (Web Application)',
+    oauthCardDesc:
+      'Consejo: pega el Client ID directamente (terminado en .apps.googleusercontent.com) o pega el JSON descargado de Google Cloud Console.',
+    oauthClientIdLabel: 'OAuth 2.0 Client ID',
+    oauthClientIdPlaceholder: '1234567890-abcdefg.apps.googleusercontent.com',
+    oauthSend: 'Enviar Client ID al reproductor',
+    oauthInvalidClientId:
+      'Introduce un Google OAuth 2.0 Client ID válido (p. ej. 1234567890-abcdefg.apps.googleusercontent.com).',
+    oauthSuccessTitle: '¡Client ID enviado! Mira la pantalla del reproductor.',
+    oauthSuccessDesc:
+      'Tesla Player recibió tu Google OAuth 2.0 Client ID (cifrado de extremo a extremo) y lo guardó automáticamente. Puedes cerrar esta página.',
   },
 } as const;
 
@@ -508,6 +559,96 @@ function renderIptv(root: HTMLElement, session: PairingSession) {
   );
 }
 
+/** Extracts a `*.apps.googleusercontent.com` Client ID if the user pastes JSON or quoted text. */
+function extractGoogleClientId(raw: string): string {
+  const match = raw.match(/[A-Za-z0-9._-]+\.apps\.googleusercontent\.com/i);
+  if (match) return match[0];
+  return raw.trim().replace(/^["']+|["']+$/g, '');
+}
+
+function renderOauth(root: HTMLElement, session: PairingSession) {
+  document.title = `Tesla Player — ${tr('oauthTitle')}`;
+
+  const clientIdInput = el('textarea', {
+    id: 'pair-oauth-client-id',
+    rows: '3',
+    autocomplete: 'off',
+    autocapitalize: 'off',
+    spellcheck: 'false',
+    placeholder: tr('oauthClientIdPlaceholder'),
+  });
+
+  const message = el('p', { class: 'pair-message', role: 'status' });
+  const setMessage = (text: string, kind: 'ok' | 'warn' | 'error' | 'info') => {
+    message.textContent = text;
+    message.className = `pair-message pair-message--${kind}`;
+  };
+
+  const applyClientIdExtract = () => {
+    const extracted = extractGoogleClientId(clientIdInput.value);
+    if (extracted && extracted !== clientIdInput.value) {
+      clientIdInput.value = extracted;
+    }
+  };
+  clientIdInput.addEventListener('paste', () => window.setTimeout(applyClientIdExtract, 0));
+
+  const sendBtn = el('button', { type: 'button', class: 'pair-btn pair-btn--primary' }, [
+    tr('oauthSend'),
+  ]);
+
+  const submitClientId = async () => {
+    const cleaned = extractGoogleClientId(clientIdInput.value);
+    clientIdInput.value = cleaned;
+    if (!isAcceptableOauthClientId(cleaned)) {
+      setMessage(tr('oauthInvalidClientId'), 'error');
+      return;
+    }
+    sendBtn.disabled = true;
+    sendBtn.textContent = tr('sending');
+    setMessage('', 'info');
+    try {
+      await publishOauthPairingPayload(session, {
+        clientId: cleaned,
+        source: 'phone-web',
+      });
+      renderSuccess(root, 'oauthSuccessTitle', 'oauthSuccessDesc');
+    } catch (err) {
+      setMessage(formatSendError(err), 'error');
+      sendBtn.disabled = false;
+      sendBtn.textContent = tr('oauthSend');
+    }
+  };
+
+  sendBtn.addEventListener('click', () => {
+    void submitClientId();
+  });
+  clientIdInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      void submitClientId();
+    }
+  });
+
+  const oauthCard = el('section', { class: 'pair-card' }, [
+    el('h2', {}, ['🔑 ', tr('oauthCardTitle')]),
+    el('p', { class: 'pair-muted' }, [tr('oauthCardDesc')]),
+    el('label', { for: 'pair-oauth-client-id' }, [tr('oauthClientIdLabel')]),
+    clientIdInput,
+    message,
+    sendBtn,
+  ]);
+
+  root.replaceChildren(
+    el('header', { class: 'pair-header' }, [
+      el('div', { class: 'pair-brand' }, ['Tesla Player · Google OAuth']),
+      el('h1', {}, [tr('oauthTitle')]),
+      el('p', { class: 'pair-muted' }, [tr('oauthSubtitle')]),
+    ]),
+    oauthCard,
+    el('p', { class: 'pair-privacy' }, ['🔒 ', tr('privacy')])
+  );
+}
+
 function renderWorker(root: HTMLElement, session: PairingSession, rawFragment: string) {
   document.title = `Tesla Player — ${tr('title')}`;
   const noApp = new URLSearchParams(rawFragment).get('noapp') === '1';
@@ -669,6 +810,8 @@ function main() {
   }
   if (session.mode === 'iptv') {
     renderIptv(root, session);
+  } else if (session.mode === 'oauth') {
+    renderOauth(root, session);
   } else {
     renderWorker(root, session, rawFragment);
   }
