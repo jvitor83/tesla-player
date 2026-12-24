@@ -4,8 +4,6 @@ import {
   Pause,
   SkipBack,
   SkipForward,
-  RotateCcw,
-  RotateCw,
   RefreshCw,
   Maximize,
   Minimize,
@@ -307,10 +305,6 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
     playerRef.current?.toggleMute();
   }, []);
 
-  const handleSeekOffset = useCallback((deltaSeconds: number) => {
-    playerRef.current?.seekBy(deltaSeconds);
-  }, []);
-
   const handleSeekBackward = useCallback((offsetSeconds: number) => {
     playerRef.current?.seekBy(-Math.abs(offsetSeconds));
   }, []);
@@ -539,20 +533,6 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
             <SkipBack size={16} />
           </button>
 
-          {isVodSeekable && (
-            <button
-              id="btn-iptv-rewind-15"
-              type="button"
-              className="transport-btn"
-              onClick={() => handleSeekOffset(-15)}
-              aria-label={t('yt.player.rewindAria')}
-              title={t('yt.player.rewindTitle')}
-            >
-              <RotateCcw size={15} />
-              <span className="transport-btn__sub">-15s</span>
-            </button>
-          )}
-
           <button
             id="btn-iptv-play-pause"
             type="button"
@@ -568,20 +548,6 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
           >
             {isPlaying ? <Pause size={18} /> : <Play size={18} />}
           </button>
-
-          {isVodSeekable && (
-            <button
-              id="btn-iptv-forward-15"
-              type="button"
-              className="transport-btn"
-              onClick={() => handleSeekOffset(15)}
-              aria-label={t('yt.player.forwardAria')}
-              title={t('yt.player.forwardTitle')}
-            >
-              <RotateCw size={15} />
-              <span className="transport-btn__sub">+15s</span>
-            </button>
-          )}
 
           <button
             id="btn-iptv-next"

@@ -10,8 +10,6 @@ import {
   Pause,
   SkipBack,
   SkipForward,
-  RotateCcw,
-  RotateCw,
   Maximize,
   Minimize,
   ListMusic,
@@ -233,10 +231,6 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
 
   const handleTogglePlay = useCallback(() => {
     canvasPlayerRef.current?.togglePlay();
-  }, []);
-
-  const handleSeekOffset = useCallback((deltaSeconds: number) => {
-    canvasPlayerRef.current?.seekBy(deltaSeconds);
   }, []);
 
   const handleSeekBackward = useCallback((offsetSeconds: number) => {
@@ -502,18 +496,6 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
           </button>
 
           <button
-            id="btn-player-rewind-15"
-            type="button"
-            className="transport-btn"
-            onClick={() => handleSeekOffset(-15)}
-            aria-label={t('yt.player.rewindAria')}
-            title={t('yt.player.rewindTitle')}
-          >
-            <RotateCcw size={15} />
-            <span className="transport-btn__sub">-15s</span>
-          </button>
-
-          <button
             id="btn-player-play-pause"
             type="button"
             className="transport-btn transport-btn--primary"
@@ -526,18 +508,6 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
             }
           >
             {isPlaying ? <Pause size={18} /> : <Play size={18} />}
-          </button>
-
-          <button
-            id="btn-player-forward-15"
-            type="button"
-            className="transport-btn"
-            onClick={() => handleSeekOffset(15)}
-            aria-label={t('yt.player.forwardAria')}
-            title={t('yt.player.forwardTitle')}
-          >
-            <RotateCw size={15} />
-            <span className="transport-btn__sub">+15s</span>
           </button>
 
           <button
