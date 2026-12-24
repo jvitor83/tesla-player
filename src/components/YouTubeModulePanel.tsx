@@ -147,9 +147,10 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
             type="submit"
             className="tesla-btn tesla-btn--primary yt-search-form__btn"
             disabled={isLoadingApi}
+            aria-label={t('yt.search.button')}
+            title={t('yt.search.button')}
           >
             {isLoadingApi ? <RefreshCw size={15} className="spin-icon" /> : <Search size={15} />}
-            <span>{t('yt.search.button')}</span>
           </button>
         </form>
 

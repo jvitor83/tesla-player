@@ -450,29 +450,43 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
 
       {/* Compact Touch Controls Bar */}
       <div className="player-deck__controls-bar">
-        <div className="player-deck__now-playing-info">
-          <div className="player-deck__title-row">
-            <h2 className="player-deck__video-title" title={currentVideo.title}>
-              {currentVideo.title}
-            </h2>
-          </div>
-          <div className="player-deck__subtitle-row">
-            <span className="player-deck__channel">
-              {currentVideo.channelTitle}
-            </span>
-            {activePlaylistTitle && (
-              <span className="player-deck__playlist-badge">
-                {currentQueueIndex + 1}/{queue.length}
+        <div className="player-deck__now-playing-info player-deck__now-playing-info--with-action">
+          <div className="player-deck__now-playing-meta">
+            <div className="player-deck__title-row">
+              <h2 className="player-deck__video-title" title={currentVideo.title}>
+                {currentVideo.title}
+              </h2>
+            </div>
+            <div className="player-deck__subtitle-row">
+              <span className="player-deck__channel">
+                {currentVideo.channelTitle}
               </span>
-            )}
-            {wakeLockActive && (
-              <span className="player-deck__wakelock-tag">WakeLock</span>
-            )}
-            <span className="player-deck__time-badge">
-              {formatPlaybackTime(playbackTime.current)} /{' '}
-              {formatPlaybackTime(playbackTime.duration)}
-            </span>
+              {activePlaylistTitle && (
+                <span className="player-deck__playlist-badge">
+                  {currentQueueIndex + 1}/{queue.length}
+                </span>
+              )}
+              {wakeLockActive && (
+                <span className="player-deck__wakelock-tag">WakeLock</span>
+              )}
+              <span className="player-deck__time-badge">
+                {formatPlaybackTime(playbackTime.current)} /{' '}
+                {formatPlaybackTime(playbackTime.duration)}
+              </span>
+            </div>
           </div>
+
+          <a
+            id="link-open-embed-tab"
+            href={`https://www.youtube.com/watch?v=${currentVideo.id}`}
+            target="_blank"
+            rel="noreferrer"
+            className="transport-btn player-deck__external-link"
+            aria-label={t('yt.player.openExternalTitle')}
+            title={t('yt.player.openExternalTitle')}
+          >
+            <ExternalLink size={15} />
+          </a>
         </div>
 
         <div className="player-deck__transport-buttons">
@@ -573,17 +587,6 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
             <ListMusic size={16} />
             <span className="transport-btn__badge">{queue.length}</span>
           </button>
-
-          <a
-            id="link-open-embed-tab"
-            href={`https://www.youtube.com/watch?v=${currentVideo.id}`}
-            target="_blank"
-            rel="noreferrer"
-            className="transport-btn"
-            title={t('yt.player.openExternalTitle')}
-          >
-            <ExternalLink size={15} />
-          </a>
         </div>
       </div>
 

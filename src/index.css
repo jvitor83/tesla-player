@@ -709,6 +709,23 @@ a {
   overflow: hidden;
 }
 
+.player-deck__now-playing-info--with-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.player-deck__now-playing-meta {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.player-deck__external-link {
+  flex-shrink: 0;
+}
+
 .player-deck__video-title {
   font-size: 0.82rem;
   font-weight: 600;
@@ -978,6 +995,11 @@ a {
 .yt-search-form__input:focus {
   outline: none;
   border-color: var(--tesla-blue);
+}
+
+.yt-search-form__btn {
+  padding: 0;
+  flex-shrink: 0;
 }
 
 .yt-panel__auth-box {
