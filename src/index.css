@@ -712,12 +712,12 @@ a {
 .player-deck__now-playing-info--with-action {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 8px;
 }
 
 .player-deck__now-playing-meta {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
 }
@@ -739,12 +739,22 @@ a {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   margin-top: 2px;
   font-size: 0.7rem;
   color: var(--text-secondary);
 }
 
+.player-deck__channel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .player-deck__playlist-badge {
+  flex-shrink: 0;
+  white-space: nowrap;
   background-color: var(--bg-card);
   padding: 1px 6px;
   border-radius: 4px;
@@ -754,6 +764,8 @@ a {
 }
 
 .player-deck__wakelock-tag {
+  flex-shrink: 0;
+  white-space: nowrap;
   background-color: rgba(23, 201, 100, 0.14);
   color: var(--tesla-green);
   padding: 1px 6px;
@@ -763,6 +775,8 @@ a {
 }
 
 .player-deck__time-badge {
+  flex-shrink: 0;
+  white-space: nowrap;
   background-color: var(--bg-card);
   color: var(--text-primary);
   border: 1px solid var(--border-subtle);
@@ -779,6 +793,23 @@ a {
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
+}
+
+@media (min-width: 640px) {
+  .player-deck--maximized .player-deck__controls-bar {
+    flex-wrap: nowrap;
+    gap: 16px;
+  }
+
+  .player-deck--maximized .player-deck__now-playing-info {
+    flex: 0 1 auto;
+  }
+
+  .player-deck--maximized .player-deck__transport-buttons,
+  .player-deck--maximized .player-deck__utility-buttons {
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+  }
 }
 
 .player-deck__transport-buttons .touch-pill-btn,
