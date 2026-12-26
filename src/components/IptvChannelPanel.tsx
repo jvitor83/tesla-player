@@ -173,14 +173,28 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
       ? groupPagination.count
       : GROUPS_PAGE_SIZE;
 
+  const activeResultIndex = useMemo(() => {
+    if (!isGlobalSearchActive) return -1;
+    return searchResults.findIndex((ch) =>
+      isXtreamSeriesCatalogItem(ch)
+        ? Boolean(ch.seriesId && selectedSeriesId === ch.seriesId)
+        : Boolean(currentChannelId && currentChannelId === ch.id)
+    );
+  }, [currentChannelId, isGlobalSearchActive, searchResults, selectedSeriesId]);
+
+  const minVisibleResults =
+    activeResultIndex >= 0
+      ? Math.max(RESULTS_PAGE_SIZE, activeResultIndex + 20)
+      : RESULTS_PAGE_SIZE;
+
   const [resultsPagination, setResultsPagination] = useState<{
     key: string;
     count: number;
   }>({ key: paginationKey, count: RESULTS_PAGE_SIZE });
   const visibleResultsCount =
     resultsPagination.key === paginationKey
-      ? resultsPagination.count
-      : RESULTS_PAGE_SIZE;
+      ? Math.max(resultsPagination.count, minVisibleResults)
+      : minVisibleResults;
 
   const tabMeta = tabCopy[contentTab];
   const activeTabItemCount =

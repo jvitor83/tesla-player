@@ -1,4 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   Play,
   Pause,
@@ -50,13 +58,19 @@ const formatPlaybackTime = (sec: number): string => {
   return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
 };
 
+export interface IptvPlayerDeckHandle {
+  preparePlaybackFromGesture: () => void;
+}
+
 interface IptvPlayerDeckProps {
   currentChannel: IptvChannel | null;
+  playRequestNonce: number;
   contentTab: IptvContentType;
   channelsInGroup: IptvChannel[];
   selectedGroupLabel: string;
   channelIndex: number;
   totalChannels: number;
+  canNavigateQueue?: boolean;
   channelSearchQuery: string;
   showChannelDrawer: boolean;
   isViewportMaximized: boolean;
@@ -76,47 +90,58 @@ interface IptvPlayerDeckProps {
   onSetViewportMaximized: (maximized: boolean) => void;
   onNextChannel: () => void;
   onPrevChannel: () => void;
+  onStreamEnded: () => boolean;
   onOpenWorkerSettings: () => void;
 }
 
-export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
-  currentChannel,
-  contentTab,
-  channelsInGroup,
-  selectedGroupLabel,
-  channelIndex,
-  totalChannels,
-  channelSearchQuery,
-  showChannelDrawer,
-  isViewportMaximized,
-  reconnectNonce,
-  selectedSeries,
-  seriesSeasons,
-  selectedSeasonNumber,
-  isLoadingSeries,
-  seriesError,
-  onSelectSeason,
-  onCloseSeries,
-  onRetrySeries,
-  onChannelSearchChange,
-  onSelectChannel,
-  onToggleChannelDrawer,
-  onToggleViewportMaximize,
-  onSetViewportMaximized,
-  onNextChannel,
-  onPrevChannel,
-  onOpenWorkerSettings,
-}) => {
-  const { t, formatNumber } = useI18n();
-  const playerRef = useRef<IptvCanvasPlayerHandle | null>(null);
-  const compositorCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const drawerScrollRef = useRef<HTMLDivElement | null>(null);
+export const IptvPlayerDeck = forwardRef<
+  IptvPlayerDeckHandle,
+  IptvPlayerDeckProps
+>(
+  (
+    {
+      currentChannel,
+      playRequestNonce,
+      contentTab,
+      channelsInGroup,
+      selectedGroupLabel,
+      channelIndex,
+      totalChannels,
+      canNavigateQueue,
+      channelSearchQuery,
+      showChannelDrawer,
+      isViewportMaximized,
+      reconnectNonce,
+      selectedSeries,
+      seriesSeasons,
+      selectedSeasonNumber,
+      isLoadingSeries,
+      seriesError,
+      onSelectSeason,
+      onCloseSeries,
+      onRetrySeries,
+      onChannelSearchChange,
+      onSelectChannel,
+      onToggleChannelDrawer,
+      onToggleViewportMaximize,
+      onSetViewportMaximized,
+      onNextChannel,
+      onPrevChannel,
+      onStreamEnded,
+      onOpenWorkerSettings,
+    },
+    ref
+  ) => {
+    const { t, formatNumber } = useI18n();
+    const playerRef = useRef<IptvCanvasPlayerHandle | null>(null);
+    const compositorCanvasRef = useRef<HTMLCanvasElement | null>(null);
+    const drawerScrollRef = useRef<HTMLDivElement | null>(null);
 
-  const channelKey = currentChannel
-    ? `${currentChannel.id}\0${currentChannel.url}`
-    : '';
+    const channelKey = currentChannel
+      ? `${currentChannel.id}\0${currentChannel.url}\0${playRequestNonce}`
+      : '';
 
-  const [isPlaying, setIsPlaying] = useState<boolean>(true);
+    const [isPlaying, setIsPlaying] = useState<boolean>(true);
   const isPlayingRef = useRef<boolean>(isPlaying);
   const currentChannelRef = useRef<IptvChannel | null>(currentChannel);
   const [isMuted, setIsMuted] = useState<boolean>(false);
@@ -208,12 +233,51 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
       : minVisibleForActive;
   const [failedLogos, setFailedLogos] = useState<Set<string>>(() => new Set());
 
+  useImperativeHandle(
+    ref,
+    () => ({
+      preparePlaybackFromGesture: () => {
+        setIsPlaying(true);
+        isPlayingRef.current = true;
+        playerRef.current?.preparePlaybackFromGesture();
+      },
+    }),
+    []
+  );
+
   // Scroll drawer back to top when switching selected group or search
+  const prevFilterKeyRef = useRef<string>(filterKey);
   useEffect(() => {
-    if (drawerScrollRef.current) {
-      drawerScrollRef.current.scrollTop = 0;
+    if (prevFilterKeyRef.current !== filterKey) {
+      prevFilterKeyRef.current = filterKey;
+      if (drawerScrollRef.current && channelIndex < 0) {
+        drawerScrollRef.current.scrollTop = 0;
+      }
     }
-  }, [filterKey]);
+  }, [channelIndex, filterKey]);
+
+  const drawerVisible = showChannelDrawer && !isViewportMaximized;
+
+  // Keep active queue item scrolled into view when restoring queue or advancing episodes
+  useEffect(() => {
+    if (
+      !drawerVisible ||
+      channelIndex < 0 ||
+      !currentChannel?.id ||
+      !drawerScrollRef.current
+    ) {
+      return;
+    }
+    const activeEl = drawerScrollRef.current.querySelector<HTMLElement>(
+      '.iptv-drawer-row--active'
+    );
+    activeEl?.scrollIntoView({ block: 'nearest' });
+  }, [
+    channelIndex,
+    channelsInGroup.length,
+    currentChannel?.id,
+    drawerVisible,
+  ]);
 
   // Trigger reconnect when parent bumps reconnectNonce (e.g. after saving Worker settings)
   const prevReconnectNonceRef = useRef<number>(reconnectNonce);
@@ -354,6 +418,8 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
     [isVodSeekable, vodCurrentSec, vodDurationSec]
   );
 
+  const canNavigate = canNavigateQueue ?? totalChannels > 1;
+
   useTeslaMediaSession({
     enabled: Boolean(currentChannel),
     isPlaying,
@@ -363,8 +429,8 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
     onPause: handlePause,
     onTogglePlay: handleTogglePlay,
     onStop: handlePause,
-    onNextTrack: totalChannels > 1 ? onNextChannel : undefined,
-    onPreviousTrack: totalChannels > 1 ? onPrevChannel : undefined,
+    onNextTrack: canNavigate ? onNextChannel : undefined,
+    onPreviousTrack: canNavigate ? onPrevChannel : undefined,
     onSeekBackward: isVodSeekable ? handleSeekBackward : undefined,
     onSeekForward: isVodSeekable ? handleSeekForward : undefined,
     onSeekTo: isVodSeekable ? handleSeekTo : undefined,
@@ -379,7 +445,6 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
   );
 
   const isLivePlaying = streamInfo.state === 'playing' && isPlaying;
-  const drawerVisible = showChannelDrawer && !isViewportMaximized;
 
   useAutoMaximizeOnPlay({
     mediaKey: channelKey,
@@ -407,6 +472,7 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
         <IptvCanvasPlayer
           ref={playerRef}
           channel={currentChannel}
+          playRequestNonce={playRequestNonce}
           isPlaying={isPlaying}
           isMuted={isMuted}
           onPlayStateChange={setIsPlaying}
@@ -415,6 +481,7 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
           onTimeUpdate={handleVodTimeUpdate}
           onBufferUpdate={handleVodBufferUpdate}
           onSeekingStateChange={handleVodSeekingChange}
+          onEnded={onStreamEnded}
           onOpenWorkerSettings={onOpenWorkerSettings}
         />
 
@@ -526,7 +593,7 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
             type="button"
             className="transport-btn"
             onClick={onPrevChannel}
-            disabled={totalChannels <= 1}
+            disabled={!canNavigate}
             aria-label={t('iptv.deck.prevAria')}
             title={t('iptv.deck.prevTitle')}
           >
@@ -554,7 +621,7 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
             type="button"
             className="transport-btn"
             onClick={onNextChannel}
-            disabled={totalChannels <= 1}
+            disabled={!canNavigate}
             aria-label={t('iptv.deck.nextAria')}
             title={t('iptv.deck.nextTitle')}
           >
@@ -892,4 +959,7 @@ export const IptvPlayerDeck: React.FC<IptvPlayerDeckProps> = ({
       )}
     </section>
   );
-};
+  }
+);
+
+IptvPlayerDeck.displayName = 'IptvPlayerDeck';

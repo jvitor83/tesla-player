@@ -190,7 +190,10 @@ export class Fmp4StreamDemuxer {
     this.mp4boxfile.appendBuffer(mp4Buf);
   }
 
-  public seek(targetSec: number): { offset: number; timeSec: number } | null {
+  public seek(
+    targetSec: number,
+    onBeforeStart?: () => void
+  ): { offset: number; timeSec: number } | null {
     if (!this.isSeekable || this.durationSec <= 0) return null;
     const clampedTarget = Math.max(
       0,
@@ -234,6 +237,7 @@ export class Fmp4StreamDemuxer {
         return null;
       }
 
+      onBeforeStart?.();
       this.fileOffset = finalSeek.offset;
       this.mp4boxfile.start();
       return {

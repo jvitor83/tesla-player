@@ -16,11 +16,19 @@ const LAST_GROUP_KEY = 'tesla_play_iptv_last_group_v1';
 const LAST_CONTENT_TAB_KEY = 'tesla_play_iptv_last_content_tab_v1';
 const LAST_URL_KEY = 'tesla_play_iptv_last_playlist_url_v1';
 const LAST_ACTIVE_SOURCE_KEY = 'tesla_play_iptv_active_source_v1';
+const LAST_GLOBAL_SEARCH_KEY = 'tesla_play_iptv_last_global_search_v1';
+const LAST_CHANNEL_SEARCH_KEY = 'tesla_play_iptv_last_channel_search_v1';
+const LAST_SELECTED_SERIES_KEY = 'tesla_play_iptv_last_selected_series_v1';
 
 export interface StoredIptvActiveSource {
   sourceType: 'url' | 'file';
   sourceUrl?: string;
   name?: string;
+}
+
+export interface StoredIptvSelectedSeries {
+  series: IptvChannel;
+  seasonNumber: number;
 }
 
 function openIptvDatabase(): Promise<IDBDatabase> {
@@ -128,6 +136,9 @@ export async function clearStoredIptvPlaylist(): Promise<void> {
     localStorage.removeItem(LAST_GROUP_KEY);
     localStorage.removeItem(LAST_CONTENT_TAB_KEY);
     localStorage.removeItem(LAST_ACTIVE_SOURCE_KEY);
+    localStorage.removeItem(LAST_GLOBAL_SEARCH_KEY);
+    localStorage.removeItem(LAST_CHANNEL_SEARCH_KEY);
+    localStorage.removeItem(LAST_SELECTED_SERIES_KEY);
   } catch {
     // ignore
   }
@@ -314,6 +325,112 @@ export function saveLastActiveIptvSource(
       localStorage.setItem(LAST_ACTIVE_SOURCE_KEY, JSON.stringify(source));
     } else {
       localStorage.removeItem(LAST_ACTIVE_SOURCE_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function loadLastIptvGlobalSearch(): string {
+  try {
+    return localStorage.getItem(LAST_GLOBAL_SEARCH_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveLastIptvGlobalSearch(query: string): void {
+  try {
+    if (query) {
+      localStorage.setItem(LAST_GLOBAL_SEARCH_KEY, query);
+    } else {
+      localStorage.removeItem(LAST_GLOBAL_SEARCH_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function loadLastIptvChannelSearch(): string {
+  try {
+    return localStorage.getItem(LAST_CHANNEL_SEARCH_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveLastIptvChannelSearch(query: string): void {
+  try {
+    if (query) {
+      localStorage.setItem(LAST_CHANNEL_SEARCH_KEY, query);
+    } else {
+      localStorage.removeItem(LAST_CHANNEL_SEARCH_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function loadLastIptvSelectedSeries(): StoredIptvSelectedSeries | null {
+  try {
+    const raw = localStorage.getItem(LAST_SELECTED_SERIES_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredIptvSelectedSeries> | null;
+    const s = parsed?.series as Partial<IptvChannel> | undefined;
+    if (
+      s &&
+      typeof s.id === 'string' &&
+      s.id &&
+      typeof s.name === 'string' &&
+      typeof s.seriesId === 'string' &&
+      s.seriesId
+    ) {
+      const seasonNum =
+        typeof parsed?.seasonNumber === 'number' &&
+        Number.isFinite(parsed.seasonNumber) &&
+        parsed.seasonNumber > 0
+          ? Math.floor(parsed.seasonNumber)
+          : 1;
+      return {
+        series: {
+          id: s.id,
+          name: s.name,
+          url: typeof s.url === 'string' ? s.url : '',
+          group:
+            typeof s.group === 'string' && s.group
+              ? s.group
+              : t('iptv.defaultGroupSeries'),
+          logo: typeof s.logo === 'string' ? s.logo : undefined,
+          streamKind:
+            s.streamKind === 'hls' ||
+            s.streamKind === 'ts' ||
+            s.streamKind === 'mp4'
+              ? s.streamKind
+              : 'unknown',
+          contentType: 'series',
+          seriesId: s.seriesId,
+          plot: typeof s.plot === 'string' ? s.plot : undefined,
+          rating: typeof s.rating === 'string' ? s.rating : undefined,
+          releaseDate:
+            typeof s.releaseDate === 'string' ? s.releaseDate : undefined,
+        },
+        seasonNumber: seasonNum,
+      };
+    }
+  } catch {
+    // ignore malformed storage
+  }
+  return null;
+}
+
+export function saveLastIptvSelectedSeries(
+  state: StoredIptvSelectedSeries | null
+): void {
+  try {
+    if (state && state.series?.seriesId) {
+      localStorage.setItem(LAST_SELECTED_SERIES_KEY, JSON.stringify(state));
+    } else {
+      localStorage.removeItem(LAST_SELECTED_SERIES_KEY);
     }
   } catch {
     // ignore

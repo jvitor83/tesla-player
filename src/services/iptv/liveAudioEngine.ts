@@ -35,6 +35,7 @@ export class LiveAudioEngine {
   private activeConfigKey = '';
   private webCodecsSupported: boolean | null = null;
   private configuring = false;
+  private flushing = false;
   private consecutiveDecodeErrors = 0;
 
   private isMuted = false;
@@ -179,8 +180,62 @@ export class LiveAudioEngine {
     );
   }
 
+  public hasPendingWork(): boolean {
+    if (this.closed) return false;
+    if (this.configuring || this.flushing || this.pendingFrames.length > 0) {
+      return true;
+    }
+    if (this.fallbackBatch.length > 0 || this.fallbackInFlightDurationSec > 0.01) {
+      return true;
+    }
+    if (
+      this.decoder &&
+      this.decoder.state === 'configured' &&
+      this.decoder.decodeQueueSize > 0
+    ) {
+      return true;
+    }
+    if (this.getScheduledAheadSec() > 0.02) {
+      return true;
+    }
+    if (
+      this.audioCtx &&
+      this.audioCtx.state === 'running' &&
+      this.activeSources.size > 0 &&
+      this.nextPlayTimeSec > 0 &&
+      this.audioCtx.currentTime < this.nextPlayTimeSec + 0.25
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  public flush(): void {
+    if (this.closed) return;
+    if (this.fallbackBatch.length > 0) {
+      this.flushFallbackBatch();
+    }
+    if (
+      this.decoder &&
+      this.decoder.state === 'configured' &&
+      !this.flushing
+    ) {
+      const epoch = this.timelineEpoch;
+      this.flushing = true;
+      void this.decoder
+        .flush()
+        .catch(() => undefined)
+        .finally(() => {
+          if (epoch === this.timelineEpoch) {
+            this.flushing = false;
+          }
+        });
+    }
+  }
+
   public resetTimeline(): void {
     this.timelineEpoch += 1;
+    this.flushing = false;
     this.stopScheduledSources();
     this.clockAnchor = null;
     this.nextPlayTimeSec = 0;
@@ -460,7 +515,11 @@ export class LiveAudioEngine {
   private enqueueFallbackBatch(frame: DemuxedAudioFrame): void {
     this.fallbackBatch.push(frame);
     if (this.fallbackBatch.length < FALLBACK_BATCH_FRAMES) return;
+    this.flushFallbackBatch();
+  }
 
+  private flushFallbackBatch(): void {
+    if (this.fallbackBatch.length === 0) return;
     const batch = this.fallbackBatch.splice(0);
     const firstPtsSec = batch[0].ptsSec;
     let totalLen = 0;
