@@ -9,7 +9,10 @@ import { t } from '../../i18n';
 export interface Fmp4DemuxerCallbacks {
   onVideoFrame: (frame: DemuxedVideoFrame) => void;
   onAudioFrame: (frame: DemuxedAudioFrame) => void;
-  onReady?: (info: { durationSec: number; isSeekable: boolean }) => void;
+  onReady?: (info: {
+    durationSec: number;
+    isSeekable: boolean;
+  }) => { handledStart?: boolean } | void;
   onUnsupportedAudio?: (codec: DemuxedAudioCodec, label: string) => void;
 }
 
@@ -449,12 +452,14 @@ export class Fmp4StreamDemuxer {
           primaryTrak.samples.length > 0
       );
       this.isSeekable = this.durationSec > 1 && hasSampleTable;
-      this.callbacks.onReady?.({
+      const readyResult = this.callbacks.onReady?.({
         durationSec: this.durationSec,
         isSeekable: this.isSeekable,
       });
 
-      this.mp4boxfile.start();
+      if (!readyResult?.handledStart) {
+        this.mp4boxfile.start();
+      }
     };
 
     this.mp4boxfile.onSamples = (trackId, _user, samples) => {

@@ -205,7 +205,11 @@ export function selectBestHlsVariant(variants: HlsVariant[]): HlsVariant | null 
 export interface HlsSessionCallbacks {
   onStatus?: (message: string) => void;
   onViaWorkerChange?: (viaWorker: boolean) => void;
-  onManifestInfo?: (info: { isLive: boolean }) => void;
+  onManifestInfo?: (info: {
+    isLive: boolean;
+    durationSec?: number;
+    startOffsetSec?: number;
+  }) => void;
   onInitSegment?: (bytes: Uint8Array, mapUrl: string) => void;
   onSegmentBytes: (
     bytes: Uint8Array,
@@ -244,10 +248,11 @@ export async function runHlsPlaybackLoop(
     preferWorker: boolean;
     userAgent?: string;
     referrer?: string;
+    initialStartSeconds?: number;
     callbacks: HlsSessionCallbacks;
   }
 ): Promise<void> {
-  const { signal, userAgent, referrer, callbacks } = options;
+  const { signal, userAgent, referrer, initialStartSeconds = 0, callbacks } = options;
   let preferWorker = options.preferWorker;
   let mediaPlaylistUrl = initialManifestUrl;
   let currentManifest = parseHlsManifest(initialManifestText, initialManifestUrl);
@@ -277,7 +282,37 @@ export async function runHlsPlaybackLoop(
     }
   }
 
-  callbacks.onManifestInfo?.({ isLive: !currentManifest.endList });
+  let vodDurationSec = 0;
+  let vodStartIdx = 0;
+  let vodStartOffsetSec = 0;
+  if (currentManifest.endList && currentManifest.segments.length > 0) {
+    for (const seg of currentManifest.segments) {
+      vodDurationSec += seg.durationSec;
+    }
+    const endMargin = vodDurationSec > 10 ? 4 : 1;
+    if (
+      initialStartSeconds >= 3 &&
+      vodDurationSec > 0 &&
+      initialStartSeconds < vodDurationSec - endMargin
+    ) {
+      let acc = 0;
+      for (let i = 0; i < currentManifest.segments.length; i++) {
+        const segDur = currentManifest.segments[i].durationSec;
+        if (acc + segDur > initialStartSeconds) {
+          vodStartIdx = i;
+          vodStartOffsetSec = acc;
+          break;
+        }
+        acc += segDur;
+      }
+    }
+  }
+
+  callbacks.onManifestInfo?.({
+    isLive: !currentManifest.endList,
+    durationSec: currentManifest.endList ? vodDurationSec : 0,
+    startOffsetSec: vodStartOffsetSec,
+  });
 
   const seenUrls = new Set<string>();
   const seenUrlOrder: string[] = [];
@@ -316,6 +351,8 @@ export async function runHlsPlaybackLoop(
       if (!currentManifest.endList && segments.length > 3) {
         // Start near the live edge with 3 segments for smooth LTE jitter buffering
         queue = segments.slice(-3);
+      } else if (currentManifest.endList && vodStartIdx > 0) {
+        queue = segments.slice(vodStartIdx);
       } else {
         queue = segments;
       }

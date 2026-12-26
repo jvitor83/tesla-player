@@ -19,6 +19,8 @@ const LAST_ACTIVE_SOURCE_KEY = 'tesla_play_iptv_active_source_v1';
 const LAST_GLOBAL_SEARCH_KEY = 'tesla_play_iptv_last_global_search_v1';
 const LAST_CHANNEL_SEARCH_KEY = 'tesla_play_iptv_last_channel_search_v1';
 const LAST_SELECTED_SERIES_KEY = 'tesla_play_iptv_last_selected_series_v1';
+const VOD_PROGRESS_KEY = 'tesla_play_iptv_vod_progress_v1';
+const MAX_VOD_PROGRESS_ENTRIES = 120;
 
 export interface StoredIptvActiveSource {
   sourceType: 'url' | 'file';
@@ -29,6 +31,12 @@ export interface StoredIptvActiveSource {
 export interface StoredIptvSelectedSeries {
   series: IptvChannel;
   seasonNumber: number;
+}
+
+export interface StoredIptvVodProgress {
+  positionSec: number;
+  durationSec: number;
+  updatedAt: number;
 }
 
 function openIptvDatabase(): Promise<IDBDatabase> {
@@ -139,6 +147,7 @@ export async function clearStoredIptvPlaylist(): Promise<void> {
     localStorage.removeItem(LAST_GLOBAL_SEARCH_KEY);
     localStorage.removeItem(LAST_CHANNEL_SEARCH_KEY);
     localStorage.removeItem(LAST_SELECTED_SERIES_KEY);
+    localStorage.removeItem(VOD_PROGRESS_KEY);
   } catch {
     // ignore
   }
@@ -434,5 +443,130 @@ export function saveLastIptvSelectedSeries(
     }
   } catch {
     // ignore
+  }
+}
+
+function getIptvVodProgressKey(
+  channel: Pick<IptvChannel, 'id' | 'url'> | null
+): string {
+  if (!channel) return '';
+  if (channel.id && (channel.id.startsWith('xt-ep-') || channel.id.startsWith('xt-vod-'))) {
+    return channel.id;
+  }
+  const trimmedUrl = channel.url?.trim();
+  if (trimmedUrl) return trimmedUrl;
+  return channel.id || '';
+}
+
+function readIptvVodProgressMap(): Record<string, StoredIptvVodProgress> {
+  try {
+    const raw = localStorage.getItem(VOD_PROGRESS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, Partial<StoredIptvVodProgress>> | null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {};
+    }
+    const clean: Record<string, StoredIptvVodProgress> = {};
+    for (const [key, val] of Object.entries(parsed)) {
+      if (
+        val &&
+        typeof val.positionSec === 'number' &&
+        Number.isFinite(val.positionSec) &&
+        val.positionSec > 0 &&
+        typeof val.durationSec === 'number' &&
+        Number.isFinite(val.durationSec) &&
+        val.durationSec > 0
+      ) {
+        clean[key] = {
+          positionSec: val.positionSec,
+          durationSec: val.durationSec,
+          updatedAt:
+            typeof val.updatedAt === 'number' && Number.isFinite(val.updatedAt)
+              ? val.updatedAt
+              : 0,
+        };
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function writeIptvVodProgressMap(
+  map: Record<string, StoredIptvVodProgress>
+): void {
+  try {
+    const entries = Object.entries(map);
+    if (entries.length === 0) {
+      localStorage.removeItem(VOD_PROGRESS_KEY);
+      return;
+    }
+    if (entries.length > MAX_VOD_PROGRESS_ENTRIES) {
+      entries.sort((a, b) => b[1].updatedAt - a[1].updatedAt);
+      const trimmed: Record<string, StoredIptvVodProgress> = {};
+      for (const [k, v] of entries.slice(0, MAX_VOD_PROGRESS_ENTRIES)) {
+        trimmed[k] = v;
+      }
+      localStorage.setItem(VOD_PROGRESS_KEY, JSON.stringify(trimmed));
+      return;
+    }
+    localStorage.setItem(VOD_PROGRESS_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function loadIptvVodProgress(
+  channel: Pick<IptvChannel, 'id' | 'url'> | null
+): StoredIptvVodProgress | null {
+  const key = getIptvVodProgressKey(channel);
+  if (!key) return null;
+  const map = readIptvVodProgressMap();
+  const entry = map[key];
+  if (!entry) return null;
+  const endMargin = entry.durationSec > 10 ? 4 : 1;
+  if (entry.positionSec < 3 || entry.positionSec >= entry.durationSec - endMargin) {
+    return null;
+  }
+  return entry;
+}
+
+export function saveIptvVodProgress(
+  channel: Pick<IptvChannel, 'id' | 'url'> | null,
+  positionSec: number,
+  durationSec: number
+): void {
+  const key = getIptvVodProgressKey(channel);
+  if (!key || !Number.isFinite(positionSec) || !Number.isFinite(durationSec) || durationSec <= 0) {
+    return;
+  }
+  const map = readIptvVodProgressMap();
+  const endMargin = durationSec > 10 ? 4 : 1;
+  const clampedPos = Math.max(0, Math.min(positionSec, durationSec));
+  if (clampedPos < 3 || clampedPos >= durationSec - endMargin) {
+    if (key in map) {
+      delete map[key];
+      writeIptvVodProgressMap(map);
+    }
+    return;
+  }
+  map[key] = {
+    positionSec: Math.floor(clampedPos),
+    durationSec: Math.floor(durationSec),
+    updatedAt: Date.now(),
+  };
+  writeIptvVodProgressMap(map);
+}
+
+export function clearIptvVodProgress(
+  channel: Pick<IptvChannel, 'id' | 'url'> | null
+): void {
+  const key = getIptvVodProgressKey(channel);
+  if (!key) return;
+  const map = readIptvVodProgressMap();
+  if (key in map) {
+    delete map[key];
+    writeIptvVodProgressMap(map);
   }
 }

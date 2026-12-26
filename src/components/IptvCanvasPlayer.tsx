@@ -22,6 +22,11 @@ import {
 import { Fmp4StreamDemuxer } from '../services/iptv/fmp4Demuxer';
 import { runHlsPlaybackLoop } from '../services/iptv/hlsStreamLoader';
 import { LiveAudioEngine } from '../services/iptv/liveAudioEngine';
+import {
+  clearIptvVodProgress,
+  loadIptvVodProgress,
+  saveIptvVodProgress,
+} from '../services/iptv/iptvStorage';
 import { t, useI18n } from '../i18n';
 
 export interface IptvStreamStatusInfo {
@@ -257,6 +262,12 @@ export const IptvCanvasPlayer = forwardRef<
     const vodEndedEmittedRef = useRef<boolean>(false);
     const maxDemuxedPtsSecRef = useRef<number>(0);
     const activeVodMp4Ref = useRef<ActiveVodMp4Session | null>(null);
+    const activeSessionChannelRef = useRef<IptvChannel | null>(null);
+    const pendingInitialSeekSecRef = useRef<number | null>(null);
+    const hlsVodStartOffsetSecRef = useRef<number>(0);
+    const allowProgressSaveRef = useRef<boolean>(false);
+    const lastSavedVodProgressAtRef = useRef<number>(0);
+    const lastSavedVodProgressSecRef = useRef<number>(-1);
     const vodDurationSecRef = useRef<number>(0);
     const vodIsSeekableRef = useRef<boolean>(false);
     const vodCurrentSecRef = useRef<number>(0);
@@ -742,7 +753,48 @@ export const IptvCanvasPlayer = forwardRef<
       [closeVideoDecoder, emitStreamInfo, ensureTinyH264Worker]
     );
 
+    const persistCurrentVodProgress = useCallback((force = false) => {
+      const ch = activeSessionChannelRef.current;
+      const durationSec = vodDurationSecRef.current;
+      const positionSec = vodCurrentSecRef.current;
+      if (
+        !ch ||
+        isLiveStreamRef.current ||
+        vodEndedEmittedRef.current ||
+        durationSec <= 0 ||
+        pendingInitialSeekSecRef.current !== null ||
+        !allowProgressSaveRef.current
+      ) {
+        return;
+      }
+      const roundedSec = Math.floor(positionSec);
+      const now = Date.now();
+      if (
+        !force &&
+        lastSavedVodProgressSecRef.current === roundedSec
+      ) {
+        return;
+      }
+      if (
+        !force &&
+        now - lastSavedVodProgressAtRef.current < 3000 &&
+        Math.abs(roundedSec - lastSavedVodProgressSecRef.current) < 3
+      ) {
+        return;
+      }
+      saveIptvVodProgress(ch, positionSec, durationSec);
+      lastSavedVodProgressAtRef.current = now;
+      lastSavedVodProgressSecRef.current = roundedSec;
+    }, []);
+
     const teardownSession = useCallback(() => {
+      persistCurrentVodProgress(true);
+      activeSessionChannelRef.current = null;
+      pendingInitialSeekSecRef.current = null;
+      hlsVodStartOffsetSecRef.current = 0;
+      allowProgressSaveRef.current = false;
+      lastSavedVodProgressAtRef.current = 0;
+      lastSavedVodProgressSecRef.current = -1;
       if (activeVodMp4Ref.current) {
         activeVodMp4Ref.current.rangeAbortController?.abort();
         activeVodMp4Ref.current = null;
@@ -797,6 +849,7 @@ export const IptvCanvasPlayer = forwardRef<
       closeVideoDecoder,
       emitVodBufferUpdate,
       emitVodTimeUpdate,
+      persistCurrentVodProgress,
     ]);
 
     const waitForQueueBackpressure = useCallback(async (signal: AbortSignal) => {
@@ -817,7 +870,10 @@ export const IptvCanvasPlayer = forwardRef<
 
     // HTTP Range Seek for IPTV VOD MP4 streams using mp4box.seek() + Range: bytes=<offset>-
     const seekVodMp4To = useCallback(
-      (targetSeconds: number) => {
+      (
+        targetSeconds: number,
+        options?: { persistProgress?: boolean }
+      ): boolean => {
         const vod = activeVodMp4Ref.current;
         if (
           !vod ||
@@ -825,7 +881,7 @@ export const IptvCanvasPlayer = forwardRef<
           !vodIsSeekableRef.current ||
           vodDurationSecRef.current <= 0
         ) {
-          return;
+          return false;
         }
 
         const clampedTarget = Math.max(
@@ -854,7 +910,7 @@ export const IptvCanvasPlayer = forwardRef<
           vodEndedEmittedRef.current = false;
           maxDemuxedPtsSecRef.current = 0;
         });
-        if (!seekInfo) return;
+        if (!seekInfo) return false;
 
         if (seekInfo.timeSec > maxDemuxedPtsSecRef.current) {
           maxDemuxedPtsSecRef.current = seekInfo.timeSec;
@@ -868,6 +924,10 @@ export const IptvCanvasPlayer = forwardRef<
             vodDurationSecRef.current
           )
         );
+        if (options?.persistProgress !== false) {
+          allowProgressSaveRef.current = true;
+          persistCurrentVodProgress(true);
+        }
         isVodSeekingRef.current = true;
         onSeekingStateChangeRef.current?.(true);
 
@@ -886,7 +946,7 @@ export const IptvCanvasPlayer = forwardRef<
             isVodSeekingRef.current = false;
             onSeekingStateChangeRef.current?.(false);
           }
-          return;
+          return true;
         }
 
         const rangeController = new AbortController();
@@ -1070,12 +1130,14 @@ export const IptvCanvasPlayer = forwardRef<
             }
           }
         })();
+        return true;
       },
       [
         closeAllDecodedVideoFrames,
         closeVideoDecoder,
         emitVodBufferUpdate,
         emitVodTimeUpdate,
+        persistCurrentVodProgress,
         waitForQueueBackpressure,
       ]
     );
@@ -1185,6 +1247,14 @@ export const IptvCanvasPlayer = forwardRef<
     const startChannelSession = useCallback(
       async (isAutoReconnect = false) => {
         const activeChannel = channelRef.current;
+        const autoReconnectResumeSec =
+          isAutoReconnect &&
+          activeChannel &&
+          activeSessionChannelRef.current?.id === activeChannel.id &&
+          !isLiveStreamRef.current &&
+          vodCurrentSecRef.current >= 3
+            ? vodCurrentSecRef.current
+            : null;
         const sessionId = ++sessionIdRef.current;
         teardownSession();
 
@@ -1195,6 +1265,24 @@ export const IptvCanvasPlayer = forwardRef<
           setStatusText(t('iptv.canvas.selectFromList'));
           emitStreamInfo('idle');
           return;
+        }
+
+        activeSessionChannelRef.current = activeChannel;
+        const savedProgress = loadIptvVodProgress(activeChannel);
+        const resumeSec =
+          autoReconnectResumeSec !== null
+            ? autoReconnectResumeSec
+            : savedProgress?.positionSec ?? 0;
+        if (resumeSec >= 3) {
+          pendingInitialSeekSecRef.current = resumeSec;
+          allowProgressSaveRef.current = false;
+          vodCurrentSecRef.current = resumeSec;
+          if (savedProgress && savedProgress.durationSec > 0) {
+            emitVodTimeUpdate(resumeSec, savedProgress.durationSec);
+          }
+        } else {
+          pendingInitialSeekSecRef.current = null;
+          allowProgressSaveRef.current = true;
         }
 
         if (!isAutoReconnect) {
@@ -1255,6 +1343,28 @@ export const IptvCanvasPlayer = forwardRef<
           );
         };
 
+        const handleHlsManifestInfo = ({
+          isLive,
+          durationSec,
+          startOffsetSec,
+        }: {
+          isLive: boolean;
+          durationSec?: number;
+          startOffsetSec?: number;
+        }) => {
+          if (sessionId !== sessionIdRef.current) return;
+          isLiveStreamRef.current = isLive;
+          if (!isLive && durationSec && durationSec > 0) {
+            vodDurationSecRef.current = durationSec;
+            hlsVodStartOffsetSecRef.current = startOffsetSec ?? 0;
+            pendingInitialSeekSecRef.current = null;
+            vodCurrentSecRef.current = startOffsetSec ?? 0;
+            emitVodTimeUpdate(vodCurrentSecRef.current, durationSec);
+          } else {
+            pendingInitialSeekSecRef.current = null;
+          }
+        };
+
         const tsDemuxer = new MpegTsDemuxer({
           onVideoFrame: pushVideoFrameToQueue,
           onAudioFrame: pushAudioFrameToQueue,
@@ -1269,6 +1379,34 @@ export const IptvCanvasPlayer = forwardRef<
             if (currentStreamModeRef.current === 'MP4' && durationSec > 0) {
               vodDurationSecRef.current = durationSec;
               vodIsSeekableRef.current = isSeekable;
+
+              const pendingSeek = pendingInitialSeekSecRef.current;
+              const endMargin = durationSec > 10 ? 4 : 1;
+              if (
+                isSeekable &&
+                pendingSeek !== null &&
+                pendingSeek >= 3 &&
+                pendingSeek < durationSec - endMargin
+              ) {
+                pendingInitialSeekSecRef.current = null;
+                const startedSeek = seekVodMp4To(pendingSeek, {
+                  persistProgress: false,
+                });
+                if (startedSeek) {
+                  emitStreamInfo(
+                    lastFrameRenderedAtRef.current > 0 ? 'playing' : 'loading'
+                  );
+                  return { handledStart: true };
+                }
+              } else if (pendingSeek !== null) {
+                pendingInitialSeekSecRef.current = null;
+                if (pendingSeek >= durationSec - endMargin) {
+                  clearIptvVodProgress(activeChannel);
+                }
+                vodCurrentSecRef.current = 0;
+                allowProgressSaveRef.current = true;
+              }
+
               emitVodTimeUpdate(vodCurrentSecRef.current, durationSec);
               emitStreamInfo(
                 lastFrameRenderedAtRef.current > 0 ? 'playing' : 'loading'
@@ -1321,6 +1459,7 @@ export const IptvCanvasPlayer = forwardRef<
                 preferWorker: initial.viaWorker,
                 userAgent: activeChannel.userAgent,
                 referrer: activeChannel.referrer,
+                initialStartSeconds: pendingInitialSeekSecRef.current ?? 0,
                 callbacks: {
                   onStatus: (msg) => {
                     if (sessionId === sessionIdRef.current) setStatusText(msg);
@@ -1328,9 +1467,7 @@ export const IptvCanvasPlayer = forwardRef<
                   onViaWorkerChange: (via) => {
                     currentViaWorkerRef.current = via;
                   },
-                  onManifestInfo: ({ isLive }) => {
-                    isLiveStreamRef.current = isLive;
-                  },
+                  onManifestInfo: handleHlsManifestInfo,
                   onDiscontinuity: () => {
                     tsDemuxer.resetDiscontinuity();
                     handleDiscontinuity();
@@ -1382,13 +1519,12 @@ export const IptvCanvasPlayer = forwardRef<
                 preferWorker: initial.viaWorker,
                 userAgent: activeChannel.userAgent,
                 referrer: activeChannel.referrer,
+                initialStartSeconds: pendingInitialSeekSecRef.current ?? 0,
                 callbacks: {
                   onViaWorkerChange: (via) => {
                     currentViaWorkerRef.current = via;
                   },
-                  onManifestInfo: ({ isLive }) => {
-                    isLiveStreamRef.current = isLive;
-                  },
+                  onManifestInfo: handleHlsManifestInfo,
                   onDiscontinuity: () => {
                     tsDemuxer.resetDiscontinuity();
                     handleDiscontinuity();
@@ -1489,6 +1625,7 @@ export const IptvCanvasPlayer = forwardRef<
                 preferWorker: initial.viaWorker,
                 userAgent: activeChannel.userAgent,
                 referrer: activeChannel.referrer,
+                initialStartSeconds: pendingInitialSeekSecRef.current ?? 0,
                 callbacks: {
                   onStatus: (msg) => {
                     if (sessionId === sessionIdRef.current) setStatusText(msg);
@@ -1496,9 +1633,7 @@ export const IptvCanvasPlayer = forwardRef<
                   onViaWorkerChange: (via) => {
                     currentViaWorkerRef.current = via;
                   },
-                  onManifestInfo: ({ isLive }) => {
-                    isLiveStreamRef.current = isLive;
-                  },
+                  onManifestInfo: handleHlsManifestInfo,
                   onDiscontinuity: () => {
                     tsDemuxer.resetDiscontinuity();
                     handleDiscontinuity();
@@ -1876,6 +2011,7 @@ export const IptvCanvasPlayer = forwardRef<
         getOrCreateSharedAudioContext,
         pushAudioFrameToQueue,
         pushVideoFrameToQueue,
+        seekVodMp4To,
         syncOutputAudioPlayback,
         teardownSession,
         waitForQueueBackpressure,
@@ -1895,6 +2031,22 @@ export const IptvCanvasPlayer = forwardRef<
         teardownSession();
       };
     }, [channel?.id, channel?.url, playRequestNonce, teardownSession]);
+
+    // Flush active VOD timestamp immediately when the browser tab closes or backgrounds
+    useEffect(() => {
+      const handlePageHide = () => persistCurrentVodProgress(true);
+      const handleVisibilityChange = () => {
+        if (document.visibilityState === 'hidden') {
+          persistCurrentVodProgress(true);
+        }
+      };
+      window.addEventListener('pagehide', handlePageHide);
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+      return () => {
+        window.removeEventListener('pagehide', handlePageHide);
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      };
+    }, [persistCurrentVodProgress]);
 
     // Clean up WASM worker, MediaStream audio bridge and shared AudioContext on component unmount
     useEffect(() => {
@@ -2137,36 +2289,47 @@ export const IptvCanvasPlayer = forwardRef<
               }
             }
 
-            // 2a. Report VOD MP4 playback time & buffered range to the seek bar and MediaSession
+            // 2a. Report VOD playback time & buffered range to the seek bar, MediaSession, and resume storage
             if (
               !isLiveStreamRef.current &&
               vodDurationSecRef.current > 0 &&
               mediaSec !== null
             ) {
+              const rawPositionSec =
+                currentStreamModeRef.current === 'HLS'
+                  ? hlsVodStartOffsetSecRef.current +
+                    Math.max(
+                      0,
+                      mediaSec - (alignedStartPtsRef.current ?? mediaSec)
+                    )
+                  : mediaSec;
               const clampedMediaSec = Math.max(
                 0,
-                Math.min(mediaSec, vodDurationSecRef.current)
+                Math.min(rawPositionSec, vodDurationSecRef.current)
               );
               vodCurrentSecRef.current = clampedMediaSec;
               emitVodTimeUpdate(clampedMediaSec, vodDurationSecRef.current);
+              persistCurrentVodProgress(false);
 
-              let bufferedEnd = clampedMediaSec;
-              if (encodedVQ.length > 0) {
-                bufferedEnd = Math.max(
-                  bufferedEnd,
-                  encodedVQ[encodedVQ.length - 1].ptsSec
+              if (currentStreamModeRef.current === 'MP4') {
+                let bufferedEnd = clampedMediaSec;
+                if (encodedVQ.length > 0) {
+                  bufferedEnd = Math.max(
+                    bufferedEnd,
+                    encodedVQ[encodedVQ.length - 1].ptsSec
+                  );
+                }
+                if (decodedQ.length > 0) {
+                  bufferedEnd = Math.max(
+                    bufferedEnd,
+                    decodedQ[decodedQ.length - 1].timestamp / 1_000_000
+                  );
+                }
+                emitVodBufferUpdate(
+                  clampedMediaSec,
+                  Math.min(bufferedEnd, vodDurationSecRef.current)
                 );
               }
-              if (decodedQ.length > 0) {
-                bufferedEnd = Math.max(
-                  bufferedEnd,
-                  decodedQ[decodedQ.length - 1].timestamp / 1_000_000
-                );
-              }
-              emitVodBufferUpdate(
-                clampedMediaSec,
-                Math.min(bufferedEnd, vodDurationSecRef.current)
-              );
             }
 
             // 2b. Coordinated live-edge catch-up ONLY for LIVE MPEG-TS when playback fell far behind
@@ -2401,6 +2564,9 @@ export const IptvCanvasPlayer = forwardRef<
                 const wasFirstFrame = lastFrameRenderedAtRef.current === 0;
                 lastFrameRenderedAtRef.current = performance.now();
                 reconnectAttemptsRef.current = 0;
+                if (pendingInitialSeekSecRef.current === null) {
+                  allowProgressSaveRef.current = true;
+                }
 
                 if (isVodSeekingRef.current) {
                   isVodSeekingRef.current = false;
@@ -2447,6 +2613,9 @@ export const IptvCanvasPlayer = forwardRef<
 
               if (videoDone && audioDone) {
                 vodEndedEmittedRef.current = true;
+                clearIptvVodProgress(
+                  activeSessionChannelRef.current || channelRef.current
+                );
                 if (vodDurationSecRef.current > 0) {
                   vodCurrentSecRef.current = vodDurationSecRef.current;
                   emitVodTimeUpdate(
@@ -2499,6 +2668,7 @@ export const IptvCanvasPlayer = forwardRef<
       emitVodBufferUpdate,
       emitVodTimeUpdate,
       performCoordinatedLiveCatchup,
+      persistCurrentVodProgress,
       postNaluToTinyH264,
       syncOutputAudioPlayback,
     ]);
@@ -2558,12 +2728,13 @@ export const IptvCanvasPlayer = forwardRef<
     }, [preparePlaybackFromGesture]);
 
     const pauseSynchronized = useCallback(() => {
+      persistCurrentVodProgress(true);
       syncOutputAudioPlayback(false);
       audioEngineRef.current?.setPaused(true);
       suspendWebAudioKeepAlive();
       isPlayingRef.current = false;
       onPlayStateChangeRef.current(false);
-    }, [syncOutputAudioPlayback]);
+    }, [persistCurrentVodProgress, syncOutputAudioPlayback]);
 
     const togglePlaySynchronized = useCallback(() => {
       if (!channelRef.current) return;
@@ -2602,12 +2773,14 @@ export const IptvCanvasPlayer = forwardRef<
           seekVodMp4To(targetSeconds);
         },
         reconnect: () => {
+          persistCurrentVodProgress(true);
           preparePlaybackFromGesture();
           void startChannelSessionRef.current(false);
         },
       }),
       [
         pauseSynchronized,
+        persistCurrentVodProgress,
         playSynchronized,
         preparePlaybackFromGesture,
         seekVodMp4To,
