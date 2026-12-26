@@ -26,6 +26,11 @@ import {
   LocalModeCanvasPlayer,
   type CanvasPlayerHandle,
 } from './LocalModeCanvasPlayer';
+import { YouTubeIframePlayer } from './YouTubeIframePlayer';
+import {
+  getSavedCloudflareWorkerUrl,
+  getStreamForYouTubeVideoId,
+} from '../services/corsStreamResolver';
 import { useAutoMaximizeOnPlay } from '../hooks/useAutoMaximizeOnPlay';
 import { useTeslaMediaSession } from '../hooks/useTeslaMediaSession';
 import { MediaSeekBar } from './MediaSeekBar';
@@ -146,14 +151,43 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
     [currentVideo.id]
   );
 
-  // Resync stream if Worker config changes while YouTube is mounted (e.g. via #worker=... hash)
+  const [iframeApiUnavailable, setIframeApiUnavailable] =
+    useState<boolean>(false);
+
+  const hasWorkerConfigured = useMemo(() => {
+    void workerConfigVersion;
+    return Boolean(getSavedCloudflareWorkerUrl());
+  }, [workerConfigVersion]);
+
+  const hasLocalCatalogFallback = useMemo(
+    () => Boolean(getStreamForYouTubeVideoId(currentVideo.id)),
+    [currentVideo.id]
+  );
+
+  // Use LocalModeCanvasPlayer whenever Stream Worker is configured (untouched Worker pipeline),
+  // or if offline/blocked YouTube IFrame API falls back to one of the 8 bundled catalog MP4s.
+  const useCanvasPlayer =
+    hasWorkerConfigured || (iframeApiUnavailable && hasLocalCatalogFallback);
+
+  const handleIframeApiUnavailableFallback = useCallback(() => {
+    if (getStreamForYouTubeVideoId(currentVideo.id)) {
+      setIframeApiUnavailable(true);
+    }
+  }, [currentVideo.id]);
+
+  // Resync stream if Worker config changes while Canvas player remains mounted (e.g. URL/token updated via #worker=... hash)
   const prevWorkerConfigVersionRef = useRef<number>(workerConfigVersion);
+  const prevUseCanvasPlayerRef = useRef<boolean>(useCanvasPlayer);
   useEffect(() => {
+    const playerSwapped = prevUseCanvasPlayerRef.current !== useCanvasPlayer;
+    prevUseCanvasPlayerRef.current = useCanvasPlayer;
     if (workerConfigVersion !== prevWorkerConfigVersionRef.current) {
       prevWorkerConfigVersionRef.current = workerConfigVersion;
-      canvasPlayerRef.current?.resync();
+      if (!playerSwapped && useCanvasPlayer) {
+        canvasPlayerRef.current?.resync();
+      }
     }
-  }, [workerConfigVersion]);
+  }, [useCanvasPlayer, workerConfigVersion]);
 
   // Install OS/Browser Drive Video Guard & WebAudio Keep-Alive (only while playing)
   useEffect(() => {
@@ -173,8 +207,9 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
     };
   }, []);
 
-  // Continuous Canvas Compositor Heartbeat
+  // Continuous Canvas Compositor Heartbeat (active only in Canvas/Worker Drive Mode)
   useEffect(() => {
+    if (!useCanvasPlayer) return;
     let rafId = 0;
     let tick = 0;
     const canvas = compositorCanvasRef.current;
@@ -195,7 +230,7 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
 
     rafId = window.requestAnimationFrame(renderHeartbeat);
     return () => window.cancelAnimationFrame(rafId);
-  }, []);
+  }, [useCanvasPlayer]);
 
   // Request Screen Wake Lock for continuous playback in Tesla browser
   useEffect(() => {
@@ -372,35 +407,67 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
       }`}
       aria-label={t('yt.player.ariaLabel')}
     >
-      {/* Main Video Stage: Canvas + Audio Player (NO <video> tag) */}
-      <div className="player-deck__stage player-deck__stage--drive-compositor">
-        <LocalModeCanvasPlayer
-          ref={canvasPlayerRef}
-          videoId={currentVideo.id}
-          videoTitle={currentVideo.title}
-          initialStartSeconds={initialStartSeconds}
-          resumeKey={resumeKey}
-          isPlaying={isPlaying}
-          isMuted={isMuted}
-          loopCurrentVideo={shouldLoopCurrentVideo}
-          canSkipOnLoadError={canSkipOnLoadError}
-          onPlayStateChange={(playing) => setIsPlaying(playing)}
-          onMuteStateChange={(muted) => setIsMuted(muted)}
-          onTimeUpdate={handlePlayerTimeUpdate}
-          onBufferUpdate={handlePlayerBufferUpdate}
-          onSeekingStateChange={handlePlayerSeekingChange}
-          onEnded={onVideoEnded}
-          onLoadFailedSkip={onLoadFailedSkip}
-        />
+      {/* Main Video Stage: Canvas + Audio Player when Worker is active; YouTube IFrame Player otherwise */}
+      <div
+        className={`player-deck__stage ${
+          useCanvasPlayer ? 'player-deck__stage--drive-compositor' : ''
+        }`}
+      >
+        {useCanvasPlayer ? (
+          <>
+            <LocalModeCanvasPlayer
+              ref={canvasPlayerRef}
+              videoId={currentVideo.id}
+              videoTitle={currentVideo.title}
+              initialStartSeconds={initialStartSeconds}
+              resumeKey={resumeKey}
+              isPlaying={isPlaying}
+              isMuted={isMuted}
+              loopCurrentVideo={shouldLoopCurrentVideo}
+              canSkipOnLoadError={canSkipOnLoadError}
+              onPlayStateChange={(playing) => setIsPlaying(playing)}
+              onMuteStateChange={(muted) => setIsMuted(muted)}
+              onTimeUpdate={handlePlayerTimeUpdate}
+              onBufferUpdate={handlePlayerBufferUpdate}
+              onSeekingStateChange={handlePlayerSeekingChange}
+              onEnded={onVideoEnded}
+              onLoadFailedSkip={onLoadFailedSkip}
+            />
 
-        {/* Transparent Canvas Heartbeat */}
-        <canvas
-          ref={compositorCanvasRef}
-          width={16}
-          height={16}
-          className="player-deck__compositor-canvas"
-          aria-hidden="true"
-        />
+            {/* Transparent Canvas Heartbeat */}
+            <canvas
+              ref={compositorCanvasRef}
+              width={16}
+              height={16}
+              className="player-deck__compositor-canvas"
+              aria-hidden="true"
+            />
+          </>
+        ) : (
+          <YouTubeIframePlayer
+            ref={canvasPlayerRef}
+            videoId={currentVideo.id}
+            videoTitle={currentVideo.title}
+            initialStartSeconds={initialStartSeconds}
+            resumeKey={resumeKey}
+            isPlaying={isPlaying}
+            isMuted={isMuted}
+            loopCurrentVideo={shouldLoopCurrentVideo}
+            canSkipOnLoadError={canSkipOnLoadError}
+            onPlayStateChange={(playing) => setIsPlaying(playing)}
+            onMuteStateChange={(muted) => setIsMuted(muted)}
+            onTimeUpdate={handlePlayerTimeUpdate}
+            onBufferUpdate={handlePlayerBufferUpdate}
+            onSeekingStateChange={handlePlayerSeekingChange}
+            onEnded={onVideoEnded}
+            onLoadFailedSkip={onLoadFailedSkip}
+            onApiUnavailableFallback={
+              hasLocalCatalogFallback
+                ? handleIframeApiUnavailableFallback
+                : undefined
+            }
+          />
+        )}
 
         {/* Transparent YouTube-style Fullscreen / Maximize Icon Button */}
         <button

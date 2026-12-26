@@ -340,6 +340,24 @@ export const es: Record<TranslationKey, string> = {
   'localPlayer.exhausted': 'No se pudo cargar tras {max} intentos.',
   'localPlayer.retryBtn': 'Reintentar ({videoId})',
 
+  // Reproductor IFrame directo de YouTube (cuando Stream Worker no está configurado)
+  'iframePlayer.loading': 'Cargando "{title}" ({videoId}) en el reproductor de YouTube...',
+  'iframePlayer.embedDisabled':
+    'La reproducción integrada no está disponible o está restringida por YouTube para "{title}" ({videoId}). Configura Stream Worker en Ajustes o abre el video en YouTube.',
+  'iframePlayer.videoUnavailable':
+    '"{title}" ({videoId}) no está disponible, es privado o fue eliminado en YouTube.',
+  'iframePlayer.configError':
+    'YouTube rechazó la reproducción integrada de "{title}" ({videoId}) por configuración del reproductor/referrer (Error 153). Configura Stream Worker en Ajustes para reproducir directamente.',
+  'iframePlayer.invalidVideo':
+    'ID de video de YouTube no válido para "{title}" ({videoId}).',
+  'iframePlayer.html5Error':
+    'El reproductor HTML5 de YouTube no pudo reproducir "{title}" ({videoId}) en este navegador.',
+  'iframePlayer.playbackError':
+    'El reproductor de YouTube no pudo cargar "{title}" ({videoId}) (Error {code}).',
+  'iframePlayer.apiLoadFailed':
+    'No se pudo cargar el reproductor de YouTube para "{title}" ({videoId}). Verifica tu conexión a internet o configura Stream Worker.',
+  'iframePlayer.skippingNext': 'Pasando a la siguiente pista...',
+
   'cors.workerUnauthorized':
     'Token de acceso del Worker inválido o ausente (HTTP 401). Configura el token en ajustes del Worker o abre tu enlace de configuración (#worker=...&token=...).',
   'cors.youtubeBotCheck':

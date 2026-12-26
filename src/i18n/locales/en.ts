@@ -337,6 +337,24 @@ export const en = {
   'localPlayer.exhausted': 'Could not load after {max} attempts.',
   'localPlayer.retryBtn': 'Try Again ({videoId})',
 
+  // Direct YouTube IFrame Player (when Stream Worker is not configured)
+  'iframePlayer.loading': 'Loading "{title}" ({videoId}) via YouTube player...',
+  'iframePlayer.embedDisabled':
+    'Embedded playback is unavailable or restricted by YouTube for "{title}" ({videoId}). Configure Stream Worker in Settings or open the video on YouTube.',
+  'iframePlayer.videoUnavailable':
+    '"{title}" ({videoId}) is unavailable, private, or removed on YouTube.',
+  'iframePlayer.configError':
+    'YouTube rejected embedded playback for "{title}" ({videoId}) due to player/referrer settings (Error 153). Configure Stream Worker in Settings to play directly.',
+  'iframePlayer.invalidVideo':
+    'Invalid YouTube video ID for "{title}" ({videoId}).',
+  'iframePlayer.html5Error':
+    'The YouTube HTML5 player could not play "{title}" ({videoId}) in this browser.',
+  'iframePlayer.playbackError':
+    'YouTube player could not load "{title}" ({videoId}) (Error {code}).',
+  'iframePlayer.apiLoadFailed':
+    'Could not load the YouTube player for "{title}" ({videoId}). Check your internet connection or configure Stream Worker.',
+  'iframePlayer.skippingNext': 'Skipping to the next track...',
+
   'cors.workerUnauthorized':
     'Invalid or missing Worker access token (HTTP 401). Set the token in Worker settings or open your setup link (#worker=...&token=...).',
   'cors.youtubeBotCheck':
