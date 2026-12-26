@@ -66,6 +66,7 @@ export interface ReservedModuleSpec {
 
 export type IptvStreamKind = 'hls' | 'ts' | 'mp4' | 'unknown';
 export type IptvContentType = 'live' | 'movie' | 'series';
+export type IptvContentTab = IptvContentType | 'favorites';
 
 export interface IptvChannel {
   id: string;

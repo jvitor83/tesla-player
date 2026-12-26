@@ -907,6 +907,17 @@ a {
   color: #9ec0ff;
 }
 
+.transport-btn--favorite {
+  background-color: rgba(232, 33, 39, 0.22);
+  border-color: var(--tesla-red);
+  color: #ff6b70;
+}
+
+.transport-btn--favorite:hover {
+  background-color: rgba(232, 33, 39, 0.32);
+  border-color: var(--tesla-red-hover);
+}
+
 .transport-btn--repeat-track {
   background-color: rgba(23, 201, 100, 0.2);
   border-color: var(--tesla-green);
@@ -2806,10 +2817,10 @@ a {
   flex-shrink: 0;
 }
 
-/* IPTV Content Type Tabs (Canais | Filmes | Séries) */
+/* IPTV Content Type Tabs (Canais | Filmes | Séries | Favoritos) */
 .iptv-content-tabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px;
   padding: 8px 14px;
   background-color: var(--bg-panel);
@@ -2817,8 +2828,15 @@ a {
   flex-shrink: 0;
 }
 
+@media (max-width: 1080px) and (min-width: 761px), (max-width: 560px) {
+  .iptv-content-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .iptv-content-tab {
   min-height: 40px;
+  min-width: 0;
   border-radius: var(--radius-sm);
   background-color: var(--bg-card);
   border: 1px solid var(--border-subtle);
@@ -2826,12 +2844,22 @@ a {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  font-size: 0.8rem;
+  gap: 5px;
+  font-size: 0.79rem;
   font-weight: 700;
-  padding: 0 8px;
+  padding: 0 6px;
   white-space: nowrap;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.iptv-content-tab__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.iptv-content-tab__heart--filled {
+  color: #ff5c62;
+  flex-shrink: 0;
 }
 
 .iptv-content-tab:hover {
@@ -3411,15 +3439,19 @@ a {
 .iptv-drawer-row {
   width: 100%;
   min-height: 48px;
-  padding: 6px 9px;
+  padding: 0 6px 0 0;
   border-radius: var(--radius-sm);
   background-color: var(--bg-card);
   border: 1px solid var(--border-subtle);
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 4px;
   text-align: left;
   transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.iptv-drawer-row--no-action {
+  padding-right: 0;
 }
 
 .iptv-drawer-row:hover {
@@ -3430,6 +3462,66 @@ a {
 .iptv-drawer-row--active {
   background-color: rgba(232, 33, 39, 0.14);
   border-color: var(--tesla-red);
+}
+
+.iptv-drawer-row__main {
+  flex: 1;
+  min-width: 0;
+  min-height: 46px;
+  padding: 6px 6px 6px 9px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  background: none;
+  border: none;
+  color: inherit;
+}
+
+.iptv-drawer-row--no-action .iptv-drawer-row__main {
+  padding-right: 9px;
+}
+
+.iptv-fav-btn {
+  width: 34px;
+  height: 34px;
+  min-width: 34px;
+  min-height: 34px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background-color: rgba(255, 255, 255, 0.04);
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease;
+}
+
+.iptv-fav-btn:hover {
+  background-color: rgba(255, 255, 255, 0.1);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.iptv-fav-btn--active {
+  background-color: rgba(232, 33, 39, 0.18);
+  border-color: rgba(232, 33, 39, 0.55);
+  color: #ff5c62;
+}
+
+.iptv-fav-btn--active:hover {
+  background-color: rgba(232, 33, 39, 0.28);
+  border-color: var(--tesla-red-hover);
+  color: #ff7a7f;
+}
+
+.iptv-channel-drawer__title-group {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .iptv-drawer-row__index {

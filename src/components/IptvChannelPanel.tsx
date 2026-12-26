@@ -8,6 +8,7 @@ import {
   Tv,
   Film,
   Clapperboard,
+  Heart,
   Radio,
   X,
   FolderPlus,
@@ -20,10 +21,16 @@ import {
 } from 'lucide-react';
 import type {
   IptvChannel,
+  IptvContentTab,
   IptvContentType,
   IptvPlaylistMeta,
 } from '../types/tesla';
-import { isXtreamSeriesCatalogItem } from '../services/iptv/m3uParser';
+import {
+  getIptvFavoriteKey,
+  isFavoritableIptvItem,
+  isXtreamSeriesCatalogItem,
+  resolveIptvContentType,
+} from '../services/iptv/m3uParser';
 import { isPairingSupported } from '../services/workerPairing';
 import { IptvQrPairingPanel } from './IptvQrPairingPanel';
 import { RichText, useI18n } from '../i18n';
@@ -34,15 +41,19 @@ interface IptvChannelPanelProps {
   liveCount: number;
   movieCount: number;
   seriesCount: number;
+  favoritesCount: number;
   liveMatchCount: number;
   movieMatchCount: number;
   seriesMatchCount: number;
+  favoritesMatchCount: number;
   isGlobalSearchActive: boolean;
   globalSearchQuery: string;
   searchResults: IptvChannel[];
+  favorites: IptvChannel[];
+  favoriteKeys: ReadonlySet<string>;
   currentChannelId?: string;
   selectedSeriesId?: string;
-  contentTab: IptvContentType;
+  contentTab: IptvContentTab;
   groups: Array<{ name: string; count: number }>;
   selectedGroup: string;
   isRestoringPlaylist: boolean;
@@ -52,9 +63,10 @@ interface IptvChannelPanelProps {
   listError: string | null;
   listErrorNeedsWorker: boolean;
   defaultUrlInput: string;
-  onSelectContentTab: (tab: IptvContentType) => void;
+  onSelectContentTab: (tab: IptvContentTab) => void;
   onSelectGroup: (group: string) => void;
   onSelectChannel: (channel: IptvChannel) => void;
+  onToggleFavorite: (channel: IptvChannel) => void;
   onGlobalSearchChange: (q: string) => void;
   onLoadFromUrl: (url: string) => Promise<boolean>;
   onLoadFromFile: (file: File) => Promise<boolean>;
@@ -67,9 +79,33 @@ interface IptvChannelPanelProps {
 const GROUPS_PAGE_SIZE = 150;
 const RESULTS_PAGE_SIZE = 150;
 
-function renderTabIcon(tab: IptvContentType, size: number, className?: string) {
+function renderTabIcon(
+  tab: IptvContentTab,
+  size: number,
+  className?: string,
+  filledHeart?: boolean
+) {
+  if (tab === 'favorites') {
+    return (
+      <Heart
+        size={size}
+        className={className}
+        fill={filledHeart ? 'currentColor' : 'none'}
+      />
+    );
+  }
   if (tab === 'series') return <Clapperboard size={size} className={className} />;
   if (tab === 'movie') return <Film size={size} className={className} />;
+  return <Tv size={size} className={className} />;
+}
+
+function renderMediaKindIcon(
+  kind: IptvContentType,
+  size: number,
+  className?: string
+) {
+  if (kind === 'series') return <Clapperboard size={size} className={className} />;
+  if (kind === 'movie') return <Film size={size} className={className} />;
   return <Tv size={size} className={className} />;
 }
 
@@ -79,12 +115,16 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
   liveCount,
   movieCount,
   seriesCount,
+  favoritesCount,
   liveMatchCount,
   movieMatchCount,
   seriesMatchCount,
+  favoritesMatchCount,
   isGlobalSearchActive,
   globalSearchQuery,
   searchResults,
+  favorites,
+  favoriteKeys,
   currentChannelId,
   selectedSeriesId,
   contentTab,
@@ -100,6 +140,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
   onSelectContentTab,
   onSelectGroup,
   onSelectChannel,
+  onToggleFavorite,
   onGlobalSearchChange,
   onLoadFromUrl,
   onLoadFromFile,
@@ -117,7 +158,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
   const [failedLogos, setFailedLogos] = useState<Set<string>>(() => new Set());
 
   const tabCopy: Record<
-    IptvContentType,
+    IptvContentTab,
     {
       headerTitle: string;
       tabLabel: string;
@@ -159,6 +200,16 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
       emptyDesc: t('iptv.tab.series.emptyDesc'),
       searchEmptyTitle: t('iptv.tab.series.searchEmptyTitle'),
     },
+    favorites: {
+      headerTitle: t('iptv.tab.favorites.headerTitle'),
+      tabLabel: t('iptv.tab.favorites.label'),
+      allLabel: t('iptv.tab.favorites.all'),
+      singular: t('iptv.tab.favorites.singular'),
+      plural: t('iptv.tab.favorites.plural'),
+      emptyTitle: t('iptv.tab.favorites.emptyTitle'),
+      emptyDesc: t('iptv.tab.favorites.emptyDesc'),
+      searchEmptyTitle: t('iptv.tab.favorites.searchEmptyTitle'),
+    },
   };
 
   const paginationKey = `${contentTab}\0${
@@ -173,14 +224,17 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
       ? groupPagination.count
       : GROUPS_PAGE_SIZE;
 
+  const isFlatListView = isGlobalSearchActive || contentTab === 'favorites';
+  const activeFlatList = isGlobalSearchActive ? searchResults : favorites;
+
   const activeResultIndex = useMemo(() => {
-    if (!isGlobalSearchActive) return -1;
-    return searchResults.findIndex((ch) =>
+    if (!isFlatListView) return -1;
+    return activeFlatList.findIndex((ch) =>
       isXtreamSeriesCatalogItem(ch)
         ? Boolean(ch.seriesId && selectedSeriesId === ch.seriesId)
         : Boolean(currentChannelId && currentChannelId === ch.id)
     );
-  }, [currentChannelId, isGlobalSearchActive, searchResults, selectedSeriesId]);
+  }, [activeFlatList, currentChannelId, isFlatListView, selectedSeriesId]);
 
   const minVisibleResults =
     activeResultIndex >= 0
@@ -198,16 +252,21 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
 
   const tabMeta = tabCopy[contentTab];
   const activeTabItemCount =
-    contentTab === 'series'
+    contentTab === 'favorites'
+      ? favoritesCount
+      : contentTab === 'series'
       ? seriesCount
       : contentTab === 'movie'
       ? movieCount
       : liveCount;
 
-  const totalMatches = liveMatchCount + movieMatchCount + seriesMatchCount;
+  const totalMatches =
+    totalChannelCount > 0
+      ? liveMatchCount + movieMatchCount + seriesMatchCount
+      : favoritesMatchCount;
 
   const tabsConfig: Array<{
-    id: IptvContentType;
+    id: IptvContentTab;
     domId: string;
     label: string;
     total: number;
@@ -234,23 +293,31 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
       total: seriesCount,
       matched: seriesMatchCount,
     },
+    {
+      id: 'favorites',
+      domId: 'btn-iptv-tab-favorites',
+      label: t('iptv.tab.favorites.label'),
+      total: favoritesCount,
+      matched: favoritesMatchCount,
+    },
   ];
 
   const otherTabsWithMatches = tabsConfig.filter(
     (tab) => tab.id !== contentTab && tab.matched > 0
   );
 
+  const hasAnyIptvContent = totalChannelCount > 0 || favoritesCount > 0;
   const isLoaderVisible =
-    showLoaderBox || (totalChannelCount === 0 && !isRestoringPlaylist);
+    showLoaderBox || (!hasAnyIptvContent && !isRestoringPlaylist);
 
   const visibleGroups = useMemo(
     () => groups.slice(0, visibleGroupsCount),
     [groups, visibleGroupsCount]
   );
 
-  const visibleSearchResults = useMemo(
-    () => searchResults.slice(0, visibleResultsCount),
-    [searchResults, visibleResultsCount]
+  const visibleFlatListItems = useMemo(
+    () => activeFlatList.slice(0, visibleResultsCount),
+    [activeFlatList, visibleResultsCount]
   );
 
   const loadPlaylistUrl = async (rawUrl: string) => {
@@ -291,6 +358,153 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
     searchInputRef.current?.focus();
   };
 
+  const renderFlatItemRows = (
+    items: IptvChannel[],
+    listDomId: string,
+    showTypePrefix: boolean
+  ) => (
+    <>
+      <div id={listDomId} className="iptv-search-results-list" role="list">
+        {items.map((ch, idx) => {
+          const isSeriesCatalog = isXtreamSeriesCatalogItem(ch);
+          const itemKind = resolveIptvContentType(ch);
+          const isActive = isSeriesCatalog
+            ? Boolean(ch.seriesId && selectedSeriesId === ch.seriesId)
+            : currentChannelId === ch.id;
+          const showLogo = Boolean(ch.logo && !failedLogos.has(ch.id));
+          const canFavorite = isFavoritableIptvItem(ch);
+          const favKey = canFavorite ? getIptvFavoriteKey(ch) : '';
+          const isFav = Boolean(favKey && favoriteKeys.has(favKey));
+
+          const kindLabel =
+            itemKind === 'series'
+              ? t('iptv.tab.favorites.typeSeries')
+              : itemKind === 'movie'
+              ? t('iptv.tab.favorites.typeMovie')
+              : t('iptv.tab.favorites.typeLive');
+
+          return (
+            <div
+              key={ch.id}
+              role="listitem"
+              className={`iptv-drawer-row ${
+                isActive ? 'iptv-drawer-row--active' : ''
+              } ${!canFavorite ? 'iptv-drawer-row--no-action' : ''}`}
+            >
+              <button
+                type="button"
+                className="iptv-drawer-row__main"
+                onClick={() => onSelectChannel(ch)}
+              >
+                <span className="iptv-drawer-row__index">{idx + 1}</span>
+                <div className="iptv-drawer-row__logo-box">
+                  {showLogo ? (
+                    <img
+                      src={ch.logo}
+                      alt=""
+                      loading="lazy"
+                      className="iptv-drawer-row__logo"
+                      onError={() => {
+                        setFailedLogos((prev) => {
+                          const next = new Set(prev);
+                          next.add(ch.id);
+                          return next;
+                        });
+                      }}
+                    />
+                  ) : (
+                    renderMediaKindIcon(
+                      itemKind,
+                      15,
+                      'iptv-channel-row__logo-fallback'
+                    )
+                  )}
+                </div>
+                <div className="iptv-drawer-row__info">
+                  <strong>{ch.name}</strong>
+                  <small>
+                    {showTypePrefix ? `${kindLabel} · ` : ''}
+                    {ch.group}
+                    {isSeriesCatalog
+                      ? ch.rating
+                        ? ` · ★ ${ch.rating}`
+                        : !showTypePrefix
+                        ? t('iptv.panel.seriesMetaFallback')
+                        : ''
+                      : ch.streamKind !== 'unknown'
+                      ? ` · ${ch.streamKind.toUpperCase()}`
+                      : ''}
+                  </small>
+                </div>
+                {isSeriesCatalog ? (
+                  <span className="iptv-series-catalog-badge">
+                    <span>{t('iptv.panel.episodesBadge')}</span>
+                    <ChevronRight size={12} />
+                  </span>
+                ) : (
+                  isActive && (
+                    <span className="iptv-channel-row__live-pill">
+                      {itemKind === 'live' ? (
+                        <Radio size={11} />
+                      ) : (
+                        renderMediaKindIcon(itemKind, 11)
+                      )}
+                      <span>{t('iptv.panel.playingBadge')}</span>
+                    </span>
+                  )
+                )}
+              </button>
+
+              {canFavorite && (
+                <button
+                  type="button"
+                  className={`iptv-fav-btn ${
+                    isFav ? 'iptv-fav-btn--active' : ''
+                  }`}
+                  onClick={() => onToggleFavorite(ch)}
+                  aria-pressed={isFav}
+                  aria-label={t(
+                    isFav
+                      ? 'iptv.favorite.removeAria'
+                      : 'iptv.favorite.addAria',
+                    { name: ch.name }
+                  )}
+                  title={t(
+                    isFav
+                      ? 'iptv.favorite.removeTitle'
+                      : 'iptv.favorite.addTitle'
+                  )}
+                >
+                  <Heart size={15} fill={isFav ? 'currentColor' : 'none'} />
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {visibleResultsCount < activeFlatList.length && (
+        <div className="iptv-load-more">
+          <button
+            type="button"
+            className="touch-pill-btn touch-pill-btn--primary"
+            onClick={() =>
+              setResultsPagination({
+                key: paginationKey,
+                count: visibleResultsCount + RESULTS_PAGE_SIZE,
+              })
+            }
+          >
+            {t('iptv.panel.showMoreResults', {
+              visible: formatNumber(visibleResultsCount),
+              total: formatNumber(activeFlatList.length),
+            })}
+          </button>
+        </div>
+      )}
+    </>
+  );
+
   return (
     <section
       id="tesla-iptv-groups-panel"
@@ -301,9 +515,14 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
       <header className="iptv-panel__header">
         <div className="iptv-panel__heading">
           <div className="iptv-panel__title-row">
-            {renderTabIcon(contentTab, 18, 'iptv-panel__title-icon')}
+            {renderTabIcon(
+              contentTab,
+              18,
+              'iptv-panel__title-icon',
+              contentTab === 'favorites'
+            )}
             <h1>{tabMeta.headerTitle}</h1>
-            {playlistMeta && (
+            {(playlistMeta || contentTab === 'favorites') && (
               <span className="iptv-panel__count-badge">
                 {isGlobalSearchActive ? (
                   <>
@@ -311,6 +530,11 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                     {totalMatches === 1
                       ? t('iptv.panel.resultSingular')
                       : t('iptv.panel.resultPlural')}
+                  </>
+                ) : contentTab === 'favorites' ? (
+                  <>
+                    {formatNumber(favoritesCount)}{' '}
+                    {favoritesCount === 1 ? tabMeta.singular : tabMeta.plural}
                   </>
                 ) : (
                   t('iptv.panel.groupsAndItems', {
@@ -522,8 +746,8 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
         </div>
       )}
 
-      {/* Global Search Bar (above Channels | Movies | Series tabs, searches all 3 globally) */}
-      {totalChannelCount > 0 && (
+      {/* Global Search Bar (above Channels | Movies | Series | Favorites tabs) */}
+      {hasAnyIptvContent && (
         <div className="iptv-filters">
           <div className="iptv-search-bar">
             <Search size={15} className="iptv-search-bar__icon" />
@@ -553,8 +777,8 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
         </div>
       )}
 
-      {/* 3 Primary Tabs: Channels | Movies | Series (shows total or live search match hint) */}
-      {totalChannelCount > 0 && (
+      {/* 4 Primary Tabs: Channels | Movies | Series | Favorites */}
+      {hasAnyIptvContent && (
         <div
           id="iptv-content-tabs"
           className="iptv-content-tabs"
@@ -566,6 +790,8 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
             const displayedCount = isGlobalSearchActive
               ? tab.matched
               : tab.total;
+            const isFilledFavHeart =
+              tab.id === 'favorites' && (isActive || tab.total > 0);
             return (
               <button
                 key={tab.id}
@@ -578,8 +804,15 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                 }`}
                 onClick={() => onSelectContentTab(tab.id)}
               >
-                {renderTabIcon(tab.id, 15)}
-                <span>{tab.label}</span>
+                {renderTabIcon(
+                  tab.id,
+                  15,
+                  isFilledFavHeart
+                    ? 'iptv-content-tab__heart--filled'
+                    : undefined,
+                  isFilledFavHeart
+                )}
+                <span className="iptv-content-tab__label">{tab.label}</span>
                 <span
                   className={`iptv-content-tab__count ${
                     isGlobalSearchActive
@@ -608,13 +841,15 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
         </div>
       )}
 
-      {/* Results List (when global search is active) OR Groups Grid (default browse mode) */}
+      {/* Results List (global search), Favorites Flat List, OR Groups Grid */}
       <div
         className="iptv-groups-scroll"
-        role={isGlobalSearchActive ? 'region' : 'tablist'}
+        role={isFlatListView ? 'region' : 'tablist'}
         aria-label={
           isGlobalSearchActive
             ? t('iptv.panel.searchResultsAria', { label: tabMeta.tabLabel })
+            : contentTab === 'favorites'
+            ? t('iptv.panel.favoritesListAria')
             : t('iptv.panel.categoriesAria', { label: tabMeta.tabLabel })
         }
       >
@@ -624,7 +859,7 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
             <h3>{t('iptv.panel.restoringTitle')}</h3>
             <p>{loadProgressText || t('iptv.panel.restoringDesc')}</p>
           </div>
-        ) : totalChannelCount === 0 ? (
+        ) : !hasAnyIptvContent ? (
           <div className="iptv-empty-state">
             <Tv size={36} />
             <h3>{t('iptv.panel.emptyTitle')}</h3>
@@ -653,7 +888,12 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
                     className="touch-pill-btn touch-pill-btn--primary"
                     onClick={() => onSelectContentTab(other.id)}
                   >
-                    {renderTabIcon(other.id, 14)}
+                    {renderTabIcon(
+                      other.id,
+                      14,
+                      undefined,
+                      other.id === 'favorites'
+                    )}
                     <span>
                       {t('iptv.panel.seeOtherMatches', {
                         count: formatNumber(other.matched),
@@ -673,108 +913,25 @@ export const IptvChannelPanel: React.FC<IptvChannelPanelProps> = ({
               </div>
             </div>
           ) : (
-            <>
-              <div
-                id="iptv-global-search-results"
-                className="iptv-search-results-list"
-                role="list"
-              >
-                {visibleSearchResults.map((ch, idx) => {
-                  const isSeriesCatalog = isXtreamSeriesCatalogItem(ch);
-                  const isActive = isSeriesCatalog
-                    ? Boolean(ch.seriesId && selectedSeriesId === ch.seriesId)
-                    : currentChannelId === ch.id;
-                  const showLogo = Boolean(ch.logo && !failedLogos.has(ch.id));
-
-                  return (
-                    <button
-                      key={ch.id}
-                      type="button"
-                      role="listitem"
-                      className={`iptv-drawer-row ${
-                        isActive ? 'iptv-drawer-row--active' : ''
-                      }`}
-                      onClick={() => onSelectChannel(ch)}
-                    >
-                      <span className="iptv-drawer-row__index">{idx + 1}</span>
-                      <div className="iptv-drawer-row__logo-box">
-                        {showLogo ? (
-                          <img
-                            src={ch.logo}
-                            alt=""
-                            loading="lazy"
-                            className="iptv-drawer-row__logo"
-                            onError={() => {
-                              setFailedLogos((prev) => {
-                                const next = new Set(prev);
-                                next.add(ch.id);
-                                return next;
-                              });
-                            }}
-                          />
-                        ) : (
-                          renderTabIcon(
-                            contentTab,
-                            15,
-                            'iptv-channel-row__logo-fallback'
-                          )
-                        )}
-                      </div>
-                      <div className="iptv-drawer-row__info">
-                        <strong>{ch.name}</strong>
-                        <small>
-                          {ch.group}
-                          {isSeriesCatalog
-                            ? ch.rating
-                              ? ` · ★ ${ch.rating}`
-                              : t('iptv.panel.seriesMetaFallback')
-                            : ch.streamKind !== 'unknown'
-                            ? ` · ${ch.streamKind.toUpperCase()}`
-                            : ''}
-                        </small>
-                      </div>
-                      {isSeriesCatalog ? (
-                        <span className="iptv-series-catalog-badge">
-                          <span>{t('iptv.panel.episodesBadge')}</span>
-                          <ChevronRight size={12} />
-                        </span>
-                      ) : (
-                        isActive && (
-                          <span className="iptv-channel-row__live-pill">
-                            {contentTab === 'live' ? (
-                              <Radio size={11} />
-                            ) : (
-                              renderTabIcon(contentTab, 11)
-                            )}
-                            <span>{t('iptv.panel.playingBadge')}</span>
-                          </span>
-                        )
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {visibleResultsCount < searchResults.length && (
-                <div className="iptv-load-more">
-                  <button
-                    type="button"
-                    className="touch-pill-btn touch-pill-btn--primary"
-                    onClick={() =>
-                      setResultsPagination({
-                        key: paginationKey,
-                        count: visibleResultsCount + RESULTS_PAGE_SIZE,
-                      })
-                    }
-                  >
-                    {t('iptv.panel.showMoreResults', {
-                      visible: formatNumber(visibleResultsCount),
-                      total: formatNumber(searchResults.length),
-                    })}
-                  </button>
-                </div>
-              )}
-            </>
+            renderFlatItemRows(
+              visibleFlatListItems,
+              'iptv-global-search-results',
+              contentTab === 'favorites'
+            )
+          )
+        ) : contentTab === 'favorites' ? (
+          favorites.length === 0 ? (
+            <div className="iptv-empty-state">
+              <Heart size={32} />
+              <h3>{tabMeta.emptyTitle}</h3>
+              <p>{tabMeta.emptyDesc}</p>
+            </div>
+          ) : (
+            renderFlatItemRows(
+              visibleFlatListItems,
+              'iptv-favorites-list',
+              true
+            )
           )
         ) : activeTabItemCount === 0 ? (
           <div className="iptv-empty-state">

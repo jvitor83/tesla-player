@@ -95,6 +95,87 @@ export function resolveIptvContentType(
   return 'live';
 }
 
+/**
+ * Returns true when an IPTV entry represents an individual series episode
+ * rather than a live channel, VOD movie, or series catalog item.
+ */
+export function isIptvSeriesEpisode(
+  channel: Pick<
+    IptvChannel,
+    | 'id'
+    | 'url'
+    | 'group'
+    | 'streamKind'
+    | 'contentType'
+    | 'seriesId'
+    | 'seasonNumber'
+    | 'episodeNumber'
+  > & { name?: string }
+): boolean {
+  if (isXtreamSeriesCatalogItem(channel)) return false;
+  if (
+    channel.episodeNumber !== undefined ||
+    channel.seasonNumber !== undefined ||
+    channel.id.startsWith('xt-ep-')
+  ) {
+    return true;
+  }
+  return resolveIptvContentType(channel) === 'series';
+}
+
+/**
+ * Only live channels, VOD movies, and series catalog entries (never individual episodes)
+ * can be added to the IPTV Favorites list.
+ */
+export function isFavoritableIptvItem(
+  channel: IptvChannel | null | undefined
+): boolean {
+  if (!channel) return false;
+  if (isIptvSeriesEpisode(channel)) return false;
+  if (isXtreamSeriesCatalogItem(channel)) return true;
+  return Boolean(channel.url && channel.url.trim());
+}
+
+function extractUrlHostKey(rawUrl: string): string {
+  try {
+    const clean = rawUrl.split('|')[0].trim();
+    if (!clean) return '';
+    return new URL(clean).host.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Computes a stable favorite key across playlist refreshes (ignoring transient array indices).
+ * Returns an empty string for episodes or invalid items.
+ */
+export function getIptvFavoriteKey(
+  channel: IptvChannel | null | undefined
+): string {
+  if (!channel || !isFavoritableIptvItem(channel)) return '';
+
+  if (isXtreamSeriesCatalogItem(channel) && channel.seriesId) {
+    return `series:${channel.seriesId.trim()}`;
+  }
+
+  const xtLiveMatch = /^xt-live-(.+)-\d+$/.exec(channel.id);
+  if (xtLiveMatch) {
+    const host = extractUrlHostKey(channel.url);
+    return host ? `xt-live:${host}:${xtLiveMatch[1]}` : `xt-live:${xtLiveMatch[1]}`;
+  }
+
+  const xtVodMatch = /^xt-vod-(.+)-\d+$/.exec(channel.id);
+  if (xtVodMatch) {
+    const host = extractUrlHostKey(channel.url);
+    return host ? `xt-vod:${host}:${xtVodMatch[1]}` : `xt-vod:${xtVodMatch[1]}`;
+  }
+
+  const kind = resolveIptvContentType(channel);
+  const cleanUrl = channel.url.split('|')[0].trim();
+  return cleanUrl ? `${kind}:${cleanUrl}` : `${kind}:${channel.id}`;
+}
+
 export function detectStreamKindFromUrl(rawUrl: string): IptvStreamKind {
   try {
     const parsed = new URL(rawUrl, 'https://example.invalid');

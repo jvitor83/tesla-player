@@ -1,9 +1,13 @@
 import type {
   IptvChannel,
-  IptvContentType,
+  IptvContentTab,
   IptvStoredPlaylist,
 } from '../../types/tesla';
 import { t } from '../../i18n';
+import {
+  getIptvFavoriteKey,
+  isFavoritableIptvItem,
+} from './m3uParser';
 
 const DB_NAME = 'tesla_play_iptv_db_v1';
 const DB_VERSION = 1;
@@ -19,6 +23,7 @@ const LAST_ACTIVE_SOURCE_KEY = 'tesla_play_iptv_active_source_v1';
 const LAST_GLOBAL_SEARCH_KEY = 'tesla_play_iptv_last_global_search_v1';
 const LAST_CHANNEL_SEARCH_KEY = 'tesla_play_iptv_last_channel_search_v1';
 const LAST_SELECTED_SERIES_KEY = 'tesla_play_iptv_last_selected_series_v1';
+const FAVORITES_KEY = 'tesla_play_iptv_favorites_v1';
 const VOD_PROGRESS_KEY = 'tesla_play_iptv_vod_progress_v1';
 const MAX_VOD_PROGRESS_ENTRIES = 120;
 
@@ -267,10 +272,17 @@ export function saveLastIptvGroup(group: string): void {
   }
 }
 
-export function loadLastIptvContentTab(): IptvContentType | '' {
+export function loadLastIptvContentTab(): IptvContentTab | '' {
   try {
     const val = localStorage.getItem(LAST_CONTENT_TAB_KEY);
-    if (val === 'live' || val === 'movie' || val === 'series') return val;
+    if (
+      val === 'live' ||
+      val === 'movie' ||
+      val === 'series' ||
+      val === 'favorites'
+    ) {
+      return val;
+    }
     if (val === 'vod') return 'movie';
     return '';
   } catch {
@@ -278,7 +290,7 @@ export function loadLastIptvContentTab(): IptvContentType | '' {
   }
 }
 
-export function saveLastIptvContentTab(tab: IptvContentType): void {
+export function saveLastIptvContentTab(tab: IptvContentTab): void {
   try {
     localStorage.setItem(LAST_CONTENT_TAB_KEY, tab);
   } catch {
@@ -568,5 +580,123 @@ export function clearIptvVodProgress(
   if (key in map) {
     delete map[key];
     writeIptvVodProgressMap(map);
+  }
+}
+
+function sanitizeStoredFavoriteItem(raw: unknown): IptvChannel | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const item = raw as Partial<IptvChannel>;
+  if (
+    typeof item.id !== 'string' ||
+    !item.id ||
+    typeof item.name !== 'string' ||
+    !item.name
+  ) {
+    return null;
+  }
+
+  const candidate: IptvChannel = {
+    id: item.id,
+    name: item.name,
+    url: typeof item.url === 'string' ? item.url : '',
+    group:
+      typeof item.group === 'string' && item.group
+        ? item.group
+        : t('iptv.defaultGroupGeneral'),
+    logo: typeof item.logo === 'string' ? item.logo : undefined,
+    tvgId: typeof item.tvgId === 'string' ? item.tvgId : undefined,
+    tvgName: typeof item.tvgName === 'string' ? item.tvgName : undefined,
+    userAgent: typeof item.userAgent === 'string' ? item.userAgent : undefined,
+    referrer: typeof item.referrer === 'string' ? item.referrer : undefined,
+    streamKind:
+      item.streamKind === 'hls' ||
+      item.streamKind === 'ts' ||
+      item.streamKind === 'mp4'
+        ? item.streamKind
+        : 'unknown',
+    contentType:
+      item.contentType === 'live' ||
+      item.contentType === 'movie' ||
+      item.contentType === 'series'
+        ? item.contentType
+        : item.contentType === 'vod'
+        ? 'movie'
+        : undefined,
+    seriesId: typeof item.seriesId === 'string' ? item.seriesId : undefined,
+    plot: typeof item.plot === 'string' ? item.plot : undefined,
+    rating: typeof item.rating === 'string' ? item.rating : undefined,
+    releaseDate:
+      typeof item.releaseDate === 'string' ? item.releaseDate : undefined,
+  };
+
+  // Never allow series episodes in stored favorites
+  if (
+    typeof item.episodeNumber === 'number' ||
+    typeof item.seasonNumber === 'number'
+  ) {
+    return null;
+  }
+
+  return isFavoritableIptvItem(candidate) ? candidate : null;
+}
+
+export function loadIptvFavorites(): IptvChannel[] {
+  try {
+    const raw = localStorage.getItem(FAVORITES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+
+    const result: IptvChannel[] = [];
+    const seen = new Set<string>();
+    for (const entry of parsed) {
+      const sanitized = sanitizeStoredFavoriteItem(entry);
+      if (!sanitized) continue;
+      const key = getIptvFavoriteKey(sanitized);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      result.push(sanitized);
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
+
+export function saveIptvFavorites(favorites: IptvChannel[]): void {
+  try {
+    const clean: IptvChannel[] = [];
+    const seen = new Set<string>();
+    for (const item of favorites) {
+      if (!isFavoritableIptvItem(item)) continue;
+      const key = getIptvFavoriteKey(item);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      clean.push({
+        id: item.id,
+        name: item.name,
+        url: item.url,
+        group: item.group,
+        logo: item.logo,
+        tvgId: item.tvgId,
+        tvgName: item.tvgName,
+        userAgent: item.userAgent,
+        referrer: item.referrer,
+        streamKind: item.streamKind,
+        contentType: item.contentType,
+        seriesId: item.seriesId,
+        plot: item.plot,
+        rating: item.rating,
+        releaseDate: item.releaseDate,
+      });
+    }
+
+    if (clean.length === 0) {
+      localStorage.removeItem(FAVORITES_KEY);
+    } else {
+      localStorage.setItem(FAVORITES_KEY, JSON.stringify(clean));
+    }
+  } catch {
+    // ignore storage quota errors
   }
 }

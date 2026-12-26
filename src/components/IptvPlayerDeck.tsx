@@ -21,16 +21,22 @@ import {
   Tv,
   Film,
   Clapperboard,
+  Heart,
   ChevronLeft,
   ChevronRight,
   X,
 } from 'lucide-react';
 import type {
   IptvChannel,
-  IptvContentType,
+  IptvContentTab,
   IptvSeriesSeason,
 } from '../types/tesla';
-import { isXtreamSeriesCatalogItem } from '../services/iptv/m3uParser';
+import {
+  getIptvFavoriteKey,
+  isFavoritableIptvItem,
+  isXtreamSeriesCatalogItem,
+  resolveIptvContentType,
+} from '../services/iptv/m3uParser';
 import {
   installDriveVideoGuard,
   activateWebAudioKeepAlive,
@@ -64,8 +70,10 @@ export interface IptvPlayerDeckHandle {
 
 interface IptvPlayerDeckProps {
   currentChannel: IptvChannel | null;
+  currentFavoriteTarget: IptvChannel | null;
+  favoriteKeys: ReadonlySet<string>;
   playRequestNonce: number;
-  contentTab: IptvContentType;
+  contentTab: IptvContentTab;
   channelsInGroup: IptvChannel[];
   selectedGroupLabel: string;
   channelIndex: number;
@@ -85,6 +93,7 @@ interface IptvPlayerDeckProps {
   onRetrySeries: () => void;
   onChannelSearchChange: (q: string) => void;
   onSelectChannel: (channel: IptvChannel) => void;
+  onToggleFavorite: (channel: IptvChannel) => void;
   onToggleChannelDrawer: () => void;
   onToggleViewportMaximize: () => void;
   onSetViewportMaximized: (maximized: boolean) => void;
@@ -101,6 +110,8 @@ export const IptvPlayerDeck = forwardRef<
   (
     {
       currentChannel,
+      currentFavoriteTarget,
+      favoriteKeys,
       playRequestNonce,
       contentTab,
       channelsInGroup,
@@ -122,6 +133,7 @@ export const IptvPlayerDeck = forwardRef<
       onRetrySeries,
       onChannelSearchChange,
       onSelectChannel,
+      onToggleFavorite,
       onToggleChannelDrawer,
       onToggleViewportMaximize,
       onSetViewportMaximized,
@@ -642,6 +654,56 @@ export const IptvPlayerDeck = forwardRef<
         </div>
 
         <div className="player-deck__utility-buttons">
+          {(!currentChannel || currentFavoriteTarget) && (() => {
+            const favKey = currentFavoriteTarget
+              ? getIptvFavoriteKey(currentFavoriteTarget)
+              : '';
+            const isCurrentFav = Boolean(favKey && favoriteKeys.has(favKey));
+            const isSeriesTarget = Boolean(
+              currentFavoriteTarget &&
+                isXtreamSeriesCatalogItem(currentFavoriteTarget)
+            );
+            const labelText = currentFavoriteTarget
+              ? isSeriesTarget
+                ? t(
+                    isCurrentFav
+                      ? 'iptv.favorite.removeSeriesTitle'
+                      : 'iptv.favorite.addSeriesTitle',
+                    { name: currentFavoriteTarget.name }
+                  )
+                : t(
+                    isCurrentFav
+                      ? 'iptv.favorite.removeAria'
+                      : 'iptv.favorite.addAria',
+                    { name: currentFavoriteTarget.name }
+                  )
+              : t('iptv.favorite.addTitle');
+
+            return (
+              <button
+                id="btn-iptv-favorite-current"
+                type="button"
+                className={`transport-btn ${
+                  isCurrentFav ? 'transport-btn--favorite' : ''
+                }`}
+                disabled={!currentFavoriteTarget}
+                aria-pressed={isCurrentFav}
+                aria-label={labelText}
+                title={labelText}
+                onClick={() => {
+                  if (currentFavoriteTarget) {
+                    onToggleFavorite(currentFavoriteTarget);
+                  }
+                }}
+              >
+                <Heart
+                  size={16}
+                  fill={isCurrentFav ? 'currentColor' : 'none'}
+                />
+              </button>
+            );
+          })()}
+
           <button
             id="btn-iptv-toggle-channels"
             type="button"
@@ -660,7 +722,7 @@ export const IptvPlayerDeck = forwardRef<
         </div>
       </div>
 
-      {/* Left Channel / Movie / Series Episodes Drawer */}
+      {/* Left Channel / Movie / Series Episodes / Favorites Drawer */}
       {drawerVisible && (
         <div
           id="iptv-left-channel-drawer"
@@ -680,31 +742,68 @@ export const IptvPlayerDeck = forwardRef<
               </button>
             )}
 
-            <div className="iptv-channel-drawer__heading">
-              <strong title={selectedGroupLabel}>{selectedGroupLabel}</strong>
-              <span>
-                {selectedSeries
-                  ? isLoadingSeries
-                    ? t('iptv.deck.loadingEpisodes')
+            <div className="iptv-channel-drawer__title-group">
+              <div className="iptv-channel-drawer__heading">
+                <strong title={selectedGroupLabel}>{selectedGroupLabel}</strong>
+                <span>
+                  {selectedSeries
+                    ? isLoadingSeries
+                      ? t('iptv.deck.loadingEpisodes')
+                      : `${formatNumber(channelsInGroup.length)} ${
+                          channelsInGroup.length === 1
+                            ? t('iptv.deck.episodeSingular')
+                            : t('iptv.deck.episodePlural')
+                        }`
                     : `${formatNumber(channelsInGroup.length)} ${
-                        channelsInGroup.length === 1
-                          ? t('iptv.deck.episodeSingular')
-                          : t('iptv.deck.episodePlural')
-                      }`
-                  : `${formatNumber(channelsInGroup.length)} ${
-                      contentTab === 'series'
-                        ? channelsInGroup.length === 1
-                          ? t('iptv.tab.series.singular')
-                          : t('iptv.tab.series.plural')
-                        : contentTab === 'movie'
-                        ? channelsInGroup.length === 1
-                          ? t('iptv.tab.movie.singular')
-                          : t('iptv.tab.movie.plural')
-                        : channelsInGroup.length === 1
-                        ? t('iptv.tab.live.singular')
-                        : t('iptv.tab.live.plural')
+                        contentTab === 'favorites'
+                          ? channelsInGroup.length === 1
+                            ? t('iptv.tab.favorites.singular')
+                            : t('iptv.tab.favorites.plural')
+                          : contentTab === 'series'
+                          ? channelsInGroup.length === 1
+                            ? t('iptv.tab.series.singular')
+                            : t('iptv.tab.series.plural')
+                          : contentTab === 'movie'
+                          ? channelsInGroup.length === 1
+                            ? t('iptv.tab.movie.singular')
+                            : t('iptv.tab.movie.plural')
+                          : channelsInGroup.length === 1
+                          ? t('iptv.tab.live.singular')
+                          : t('iptv.tab.live.plural')
+                      }`}
+                </span>
+              </div>
+
+              {selectedSeries && isFavoritableIptvItem(selectedSeries) && (() => {
+                const seriesFavKey = getIptvFavoriteKey(selectedSeries);
+                const isSeriesFav = Boolean(
+                  seriesFavKey && favoriteKeys.has(seriesFavKey)
+                );
+                const seriesFavLabel = t(
+                  isSeriesFav
+                    ? 'iptv.favorite.removeSeriesTitle'
+                    : 'iptv.favorite.addSeriesTitle',
+                  { name: selectedSeries.name }
+                );
+                return (
+                  <button
+                    id="btn-iptv-favorite-series"
+                    type="button"
+                    className={`iptv-fav-btn ${
+                      isSeriesFav ? 'iptv-fav-btn--active' : ''
                     }`}
-              </span>
+                    onClick={() => onToggleFavorite(selectedSeries)}
+                    aria-pressed={isSeriesFav}
+                    aria-label={seriesFavLabel}
+                    title={seriesFavLabel}
+                  >
+                    <Heart
+                      size={15}
+                      fill={isSeriesFav ? 'currentColor' : 'none'}
+                    />
+                  </button>
+                );
+              })()}
             </div>
 
             <div className="iptv-channel-drawer__controls">
@@ -718,6 +817,8 @@ export const IptvPlayerDeck = forwardRef<
                   placeholder={
                     selectedSeries
                       ? t('iptv.deck.filterEpisode')
+                      : contentTab === 'favorites'
+                      ? t('iptv.deck.filterFavorite')
                       : contentTab === 'series'
                       ? t('iptv.deck.filterSeries')
                       : contentTab === 'movie'
@@ -806,8 +907,10 @@ export const IptvPlayerDeck = forwardRef<
               </div>
             ) : channelsInGroup.length === 0 ? (
               <div className="iptv-drawer-empty">
-                {contentTab === 'series' || selectedSeries ? (
+                {selectedSeries || contentTab === 'series' ? (
                   <Clapperboard size={22} />
+                ) : contentTab === 'favorites' ? (
+                  <Heart size={22} />
                 ) : contentTab === 'movie' ? (
                   <Film size={22} />
                 ) : (
@@ -817,11 +920,15 @@ export const IptvPlayerDeck = forwardRef<
                   {channelSearchQuery
                     ? selectedSeries
                       ? t('iptv.deck.emptyFilteredEpisodes')
+                      : contentTab === 'favorites'
+                      ? t('iptv.deck.emptyFilteredFavorites')
                       : contentTab === 'series'
                       ? t('iptv.deck.emptyFilteredSeries')
                       : contentTab === 'movie'
                       ? t('iptv.deck.emptyFilteredMovies')
                       : t('iptv.deck.emptyFilteredChannels')
+                    : contentTab === 'favorites'
+                    ? t('iptv.deck.emptyFavoritesSelection')
                     : contentTab === 'series'
                     ? t('iptv.deck.emptySeriesSelection')
                     : contentTab === 'movie'
@@ -833,96 +940,145 @@ export const IptvPlayerDeck = forwardRef<
               <>
                 {visibleDrawerChannels.map((ch, idx) => {
                   const isSeriesCatalog = isXtreamSeriesCatalogItem(ch);
-                  const isActive = !isSeriesCatalog && currentChannel?.id === ch.id;
+                  const itemKind = resolveIptvContentType(ch);
+                  const isActive = isSeriesCatalog
+                    ? Boolean(ch.seriesId && currentChannel?.seriesId === ch.seriesId)
+                    : currentChannel?.id === ch.id;
                   const showLogo = Boolean(ch.logo && !failedLogos.has(ch.id));
+                  // Never render a heart button on series episodes
+                  const canFavorite =
+                    !selectedSeries && isFavoritableIptvItem(ch);
+                  const favKey = canFavorite ? getIptvFavoriteKey(ch) : '';
+                  const isFav = Boolean(favKey && favoriteKeys.has(favKey));
+                  const showTypePrefix =
+                    !selectedSeries && contentTab === 'favorites';
+                  const kindLabel =
+                    itemKind === 'series'
+                      ? t('iptv.tab.favorites.typeSeries')
+                      : itemKind === 'movie'
+                      ? t('iptv.tab.favorites.typeMovie')
+                      : t('iptv.tab.favorites.typeLive');
 
                   return (
-                    <button
+                    <div
                       key={ch.id}
-                      type="button"
                       role="listitem"
                       className={`iptv-drawer-row ${
                         isActive ? 'iptv-drawer-row--active' : ''
-                      }`}
-                      onClick={() => onSelectChannel(ch)}
+                      } ${!canFavorite ? 'iptv-drawer-row--no-action' : ''}`}
                     >
-                      <span className="iptv-drawer-row__index">
-                        {ch.episodeNumber
-                          ? `E${String(ch.episodeNumber).padStart(2, '0')}`
-                          : idx + 1}
-                      </span>
-                      <div className="iptv-drawer-row__logo-box">
-                        {showLogo ? (
-                          <img
-                            src={ch.logo}
-                            alt=""
-                            loading="lazy"
-                            className="iptv-drawer-row__logo"
-                            onError={() => {
-                              setFailedLogos((prev) => {
-                                const next = new Set(prev);
-                                next.add(ch.id);
-                                return next;
-                              });
-                            }}
-                          />
-                        ) : contentTab === 'series' || selectedSeries ? (
-                          <Clapperboard
-                            size={15}
-                            className="iptv-channel-row__logo-fallback"
-                          />
-                        ) : contentTab === 'movie' ? (
-                          <Film
-                            size={15}
-                            className="iptv-channel-row__logo-fallback"
-                          />
-                        ) : (
-                          <Tv
-                            size={15}
-                            className="iptv-channel-row__logo-fallback"
-                          />
-                        )}
-                      </div>
-                      <div className="iptv-drawer-row__info">
-                        <strong>{ch.name}</strong>
-                        <small>
-                          {selectedSeries && ch.seasonNumber
-                            ? `${t('iptv.seasonName', { num: ch.seasonNumber })}${
-                                ch.streamKind !== 'unknown'
-                                  ? ` · ${ch.streamKind.toUpperCase()}`
-                                  : ''
-                              }`
-                            : `${ch.group}${
-                                isSeriesCatalog
-                                  ? ch.rating
-                                    ? ` · ★ ${ch.rating}`
-                                    : t('iptv.panel.seriesMetaFallback')
-                                  : ch.streamKind !== 'unknown'
-                                  ? ` · ${ch.streamKind.toUpperCase()}`
-                                  : ''
-                              }`}
-                        </small>
-                      </div>
-                      {isSeriesCatalog ? (
-                        <span className="iptv-series-catalog-badge">
-                          <span>{t('iptv.panel.episodesBadge')}</span>
-                          <ChevronRight size={12} />
+                      <button
+                        type="button"
+                        className="iptv-drawer-row__main"
+                        onClick={() => onSelectChannel(ch)}
+                      >
+                        <span className="iptv-drawer-row__index">
+                          {ch.episodeNumber
+                            ? `E${String(ch.episodeNumber).padStart(2, '0')}`
+                            : idx + 1}
                         </span>
-                      ) : (
-                        isActive && (
-                          <span className="iptv-channel-row__live-pill">
-                            {selectedSeries || contentTab === 'series' ? (
-                              <Clapperboard size={11} />
-                            ) : contentTab === 'movie' ? (
-                              <Film size={11} />
-                            ) : (
-                              <Radio size={11} />
-                            )}
-                            <span>{t('iptv.panel.playingBadge')}</span>
+                        <div className="iptv-drawer-row__logo-box">
+                          {showLogo ? (
+                            <img
+                              src={ch.logo}
+                              alt=""
+                              loading="lazy"
+                              className="iptv-drawer-row__logo"
+                              onError={() => {
+                                setFailedLogos((prev) => {
+                                  const next = new Set(prev);
+                                  next.add(ch.id);
+                                  return next;
+                                });
+                              }}
+                            />
+                          ) : selectedSeries || itemKind === 'series' ? (
+                            <Clapperboard
+                              size={15}
+                              className="iptv-channel-row__logo-fallback"
+                            />
+                          ) : itemKind === 'movie' ? (
+                            <Film
+                              size={15}
+                              className="iptv-channel-row__logo-fallback"
+                            />
+                          ) : (
+                            <Tv
+                              size={15}
+                              className="iptv-channel-row__logo-fallback"
+                            />
+                          )}
+                        </div>
+                        <div className="iptv-drawer-row__info">
+                          <strong>{ch.name}</strong>
+                          <small>
+                            {selectedSeries && ch.seasonNumber
+                              ? `${t('iptv.seasonName', { num: ch.seasonNumber })}${
+                                  ch.streamKind !== 'unknown'
+                                    ? ` · ${ch.streamKind.toUpperCase()}`
+                                    : ''
+                                }`
+                              : `${showTypePrefix ? `${kindLabel} · ` : ''}${ch.group}${
+                                  isSeriesCatalog
+                                    ? ch.rating
+                                      ? ` · ★ ${ch.rating}`
+                                      : !showTypePrefix
+                                      ? t('iptv.panel.seriesMetaFallback')
+                                      : ''
+                                    : ch.streamKind !== 'unknown'
+                                    ? ` · ${ch.streamKind.toUpperCase()}`
+                                    : ''
+                                }`}
+                          </small>
+                        </div>
+                        {isSeriesCatalog ? (
+                          <span className="iptv-series-catalog-badge">
+                            <span>{t('iptv.panel.episodesBadge')}</span>
+                            <ChevronRight size={12} />
                           </span>
-                        )
+                        ) : (
+                          isActive && (
+                            <span className="iptv-channel-row__live-pill">
+                              {selectedSeries || itemKind === 'series' ? (
+                                <Clapperboard size={11} />
+                              ) : itemKind === 'movie' ? (
+                                <Film size={11} />
+                              ) : (
+                                <Radio size={11} />
+                              )}
+                              <span>{t('iptv.panel.playingBadge')}</span>
+                            </span>
+                          )
+                        )}
+                      </button>
+
+                      {canFavorite && (
+                        <button
+                          type="button"
+                          className={`iptv-fav-btn ${
+                            isFav ? 'iptv-fav-btn--active' : ''
+                          }`}
+                          onClick={() => onToggleFavorite(ch)}
+                          aria-pressed={isFav}
+                          aria-label={t(
+                            isFav
+                              ? 'iptv.favorite.removeAria'
+                              : 'iptv.favorite.addAria',
+                            { name: ch.name }
+                          )}
+                          title={t(
+                            isFav
+                              ? 'iptv.favorite.removeTitle'
+                              : 'iptv.favorite.addTitle'
+                          )}
+                        >
+                          <Heart
+                            size={15}
+                            fill={isFav ? 'currentColor' : 'none'}
+                          />
+                        </button>
                       )}
-                    </button>
+                    </div>
                   );
                 })}
 
@@ -940,6 +1096,8 @@ export const IptvPlayerDeck = forwardRef<
                     >
                       {selectedSeries
                         ? t('iptv.deck.showMoreEpisodes')
+                        : contentTab === 'favorites'
+                        ? t('iptv.deck.showMoreFavorites')
                         : contentTab === 'series'
                         ? t('iptv.deck.showMoreSeries')
                         : contentTab === 'movie'
