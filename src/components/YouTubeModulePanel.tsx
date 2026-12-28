@@ -5,6 +5,8 @@ import {
   RefreshCw,
   Compass,
   ListVideo,
+  ListPlus,
+  Plus,
   Library,
   Users,
   Play,
@@ -57,6 +59,8 @@ interface YouTubeModulePanelProps {
   ) => void;
   onSelectPlaylist: (playlist: YouTubePlaylist) => void;
   onSelectSubscriptionChannel: (sub: YouTubeSubscription) => void;
+  onOpenSaveToPlaylist: (video: YouTubeVideo) => void;
+  onOpenCreatePlaylist: () => void;
   onTriggerGoogleLogin: () => void;
   onSwitchAccount: (account: GoogleUserProfile) => void;
   onAddAccount: () => void;
@@ -96,6 +100,8 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
   onSelectVideo,
   onSelectPlaylist,
   onSelectSubscriptionChannel,
+  onOpenSaveToPlaylist,
+  onOpenCreatePlaylist,
   onTriggerGoogleLogin,
   onSwitchAccount,
   onAddAccount,
@@ -388,6 +394,18 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                         </div>
                       </div>
                     </button>
+                    <button
+                      id={`btn-save-playlist-home-${video.id}`}
+                      type="button"
+                      className="yt-video-card__playlist-btn"
+                      onClick={() => onOpenSaveToPlaylist(video)}
+                      aria-label={t('yt.video.saveToPlaylistAria', {
+                        title: video.title,
+                      })}
+                      title={t('yt.video.saveToPlaylistTitle')}
+                    >
+                      <ListPlus size={15} />
+                    </button>
                   </article>
                 );
               })}
@@ -398,6 +416,18 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
         {/* TAB 2: PLAYLISTS (playlists.list + playlistItems.list) */}
         {activeTab === 'playlists' && (
           <div className="yt-playlists-view">
+            <div className="yt-playlists-toolbar">
+              <button
+                id="btn-playlists-tab-create"
+                type="button"
+                className="tesla-btn tesla-btn--secondary"
+                onClick={onOpenCreatePlaylist}
+              >
+                <Plus size={15} />
+                <span>{t('yt.playlists.newPlaylistBtn')}</span>
+              </button>
+            </div>
+
             <div className="yt-playlists-grid">
               {playlists.map((pl) => {
                 const isSelected = selectedPlaylist?.id === pl.id;
@@ -452,6 +482,7 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                     id="btn-play-all-playlist"
                     type="button"
                     className="tesla-btn tesla-btn--primary"
+                    disabled={selectedPlaylist.items.length === 0}
                     onClick={() => {
                       if (selectedPlaylist.items?.[0]) {
                         onSelectVideo(
@@ -472,38 +503,54 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                   {selectedPlaylist.items.map((item, idx) => {
                     const active = item.id === currentVideo.id;
                     return (
-                      <button
+                      <div
                         key={`${item.id}-${idx}`}
-                        id={`btn-playlist-track-${idx}`}
-                        type="button"
                         className={`playlist-track-row ${
                           active ? 'playlist-track-row--active' : ''
                         }`}
-                        onClick={() =>
-                          onSelectVideo(
-                            item,
-                            selectedPlaylist.items,
-                            selectedPlaylist.title
-                          )
-                        }
                       >
-                        <span className="playlist-track-row__num">{idx + 1}</span>
-                        <img
-                          src={item.thumbnail}
-                          alt={item.title}
-                          loading="lazy"
-                          className="playlist-track-row__thumb"
-                        />
-                        <div className="playlist-track-row__text">
-                          <strong>{item.title}</strong>
-                          <small>{item.channelTitle}</small>
-                        </div>
-                        {item.duration && (
-                          <span className="playlist-track-row__dur">
-                            {item.duration}
-                          </span>
-                        )}
-                      </button>
+                        <button
+                          id={`btn-playlist-track-${idx}`}
+                          type="button"
+                          className="playlist-track-row__main"
+                          onClick={() =>
+                            onSelectVideo(
+                              item,
+                              selectedPlaylist.items,
+                              selectedPlaylist.title
+                            )
+                          }
+                        >
+                          <span className="playlist-track-row__num">{idx + 1}</span>
+                          <img
+                            src={item.thumbnail}
+                            alt={item.title}
+                            loading="lazy"
+                            className="playlist-track-row__thumb"
+                          />
+                          <div className="playlist-track-row__text">
+                            <strong>{item.title}</strong>
+                            <small>{item.channelTitle}</small>
+                          </div>
+                          {item.duration && (
+                            <span className="playlist-track-row__dur">
+                              {item.duration}
+                            </span>
+                          )}
+                        </button>
+                        <button
+                          id={`btn-save-playlist-track-${idx}`}
+                          type="button"
+                          className="yt-row-playlist-btn"
+                          onClick={() => onOpenSaveToPlaylist(item)}
+                          aria-label={t('yt.video.saveToPlaylistAria', {
+                            title: item.title,
+                          })}
+                          title={t('yt.video.saveToPlaylistTitle')}
+                        >
+                          <ListPlus size={15} />
+                        </button>
+                      </div>
                     );
                   })}
                 </div>
@@ -604,6 +651,18 @@ export const YouTubeModulePanel: React.FC<YouTubeModulePanelProps> = ({
                             </span>
                           </div>
                         </div>
+                      </button>
+                      <button
+                        id={`btn-save-playlist-lib-${video.id}-${idx}`}
+                        type="button"
+                        className="yt-video-card__playlist-btn"
+                        onClick={() => onOpenSaveToPlaylist(video)}
+                        aria-label={t('yt.video.saveToPlaylistAria', {
+                          title: video.title,
+                        })}
+                        title={t('yt.video.saveToPlaylistTitle')}
+                      >
+                        <ListPlus size={15} />
                       </button>
                     </article>
                   );

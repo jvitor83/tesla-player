@@ -18,15 +18,17 @@ import {
   getDefaultFeaturedVideos,
   getDefaultPlaylists,
   getDefaultSubscriptions,
+  isMockYouTubePlaylist,
 } from './data/mockYoutubeData';
 import {
-  YOUTUBE_READONLY_SCOPE,
+  YOUTUBE_OAUTH_SCOPES,
   extractYouTubeVideoId,
   fetchGoogleUserProfile,
   fetchUserPlaylists,
   fetchPlaylistItems,
   getPlaylistLastModifiedAt,
   hydrateAndSortPlaylistsByRecent,
+  sortPlaylistsByRecentlyModified,
   fetchLikedVideos,
   fetchUserSubscriptions,
   fetchSubscriptionFeed,
@@ -42,6 +44,7 @@ import {
   YouTubeModulePanel,
   type HomeFeedMode,
 } from './components/YouTubeModulePanel';
+import { YouTubeSaveToPlaylistModal } from './components/YouTubeSaveToPlaylistModal';
 import { RoadmapAndCloudView } from './components/RoadmapAndCloudView';
 import { IptvModuleView } from './components/IptvModuleView';
 import { SettingsView } from './components/SettingsView';
@@ -660,16 +663,30 @@ export function App() {
   const [isLoadingApi, setIsLoadingApi] = useState<boolean>(false);
   const [apiStatusBanner, setApiStatusBanner] = useState<string | null>(null);
 
+  // YouTube Save-to-Playlist / Create-Playlist Modal State
+  const [playlistModalState, setPlaylistModalState] = useState<{
+    open: boolean;
+    video: YouTubeVideo | null;
+  }>({
+    open: false,
+    video: null,
+  });
+  const playlistOrderDirtyRef = useRef<boolean>(false);
+
   // Keyboard Escape handler to exit CSS Viewport Maximization
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isViewportMaximized) {
+      if (
+        e.key === 'Escape' &&
+        isViewportMaximized &&
+        !playlistModalState.open
+      ) {
         setIsViewportMaximized(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isViewportMaximized]);
+  }, [isViewportMaximized, playlistModalState.open]);
 
   // Record video to local Watch History
   const pushToWatchHistory = useCallback((video: YouTubeVideo) => {
@@ -1167,7 +1184,7 @@ export function App() {
 
         const tokenClient = oauth2.initTokenClient({
           client_id: cloudConfig.googleClientId,
-          scope: YOUTUBE_READONLY_SCOPE,
+          scope: YOUTUBE_OAUTH_SCOPES,
           hint,
           callback: async (response) => {
             finishAttempt();
@@ -1208,7 +1225,8 @@ export function App() {
 
             const profile = await fetchGoogleUserProfile(
               response.access_token,
-              response.expires_in
+              response.expires_in,
+              response.scope
             );
             if (requestEpoch !== authEpochRef.current) {
               return;
@@ -1836,6 +1854,138 @@ export function App() {
     [userProfile, cloudConfig.youtubeApiKey, handleSelectVideo, t]
   );
 
+  // YouTube Playlist Modal Handlers (live checkbox add/remove + create new playlist)
+  const handleOpenSaveToPlaylist = useCallback((video: YouTubeVideo) => {
+    playlistOrderDirtyRef.current = false;
+    setPlaylistModalState({ open: true, video });
+  }, []);
+
+  const handleOpenCreatePlaylist = useCallback(() => {
+    playlistOrderDirtyRef.current = false;
+    setPlaylistModalState({ open: true, video: null });
+  }, []);
+
+  const handleClosePlaylistModal = useCallback(() => {
+    setPlaylistModalState({ open: false, video: null });
+    if (playlistOrderDirtyRef.current) {
+      playlistOrderDirtyRef.current = false;
+      setPlaylists((prev) => {
+        const realPlaylists = sortPlaylistsByRecentlyModified(
+          prev.filter((pl) => !isMockYouTubePlaylist(pl))
+        );
+        const mockPlaylists = prev.filter((pl) => isMockYouTubePlaylist(pl));
+        return [...realPlaylists, ...mockPlaylists];
+      });
+    }
+  }, []);
+
+  const handleRequestYouTubeWriteAccess = useCallback(() => {
+    pendingGestureRenewRef.current = null;
+    silentRenewBlockedUntilRef.current = 0;
+    const hint = userProfile?.email || userProfile?.sub;
+    requestGoogleAccessToken({
+      prompt: 'consent',
+      hint,
+      syncAfter: true,
+    });
+  }, [requestGoogleAccessToken, userProfile]);
+
+  const handlePlaylistVideoAdded = useCallback(
+    (playlistId: string, video: YouTubeVideo, addedAt: number) => {
+      playlistOrderDirtyRef.current = true;
+      const enrichedVideo: YouTubeVideo = {
+        ...video,
+        addedToPlaylistAt: addedAt,
+      };
+      const applyAdd = (pl: YouTubePlaylist): YouTubePlaylist => {
+        const alreadyInItems = pl.items?.some((item) => item.id === video.id);
+        const nextItems = pl.items
+          ? alreadyInItems
+            ? pl.items
+            : [...pl.items, enrichedVideo]
+          : undefined;
+        const nextCount = nextItems
+          ? Math.max(
+              pl.itemCount + (alreadyInItems ? 0 : 1),
+              nextItems.length
+            )
+          : pl.itemCount + 1;
+        const hasRealThumb =
+          Boolean(pl.thumbnail) &&
+          !pl.thumbnail.includes('/vi/default/') &&
+          !pl.thumbnail.startsWith('data:');
+        return {
+          ...pl,
+          itemCount: nextCount,
+          thumbnail: hasRealThumb
+            ? pl.thumbnail
+            : video.thumbnail || pl.thumbnail,
+          lastModifiedAt: Math.max(pl.lastModifiedAt ?? 0, addedAt),
+          items: nextItems,
+        };
+      };
+
+      setPlaylists((prev) =>
+        prev.map((pl) => (pl.id === playlistId ? applyAdd(pl) : pl))
+      );
+      setSelectedPlaylist((prev) =>
+        prev && prev.id === playlistId ? applyAdd(prev) : prev
+      );
+    },
+    []
+  );
+
+  const handlePlaylistVideoRemoved = useCallback(
+    (playlistId: string, videoId: string) => {
+      const applyRemove = (pl: YouTubePlaylist): YouTubePlaylist => {
+        const nextItems = pl.items
+          ? pl.items.filter((item) => item.id !== videoId)
+          : undefined;
+        const removedCount =
+          pl.items && nextItems ? pl.items.length - nextItems.length : 1;
+        const nextCount = nextItems
+          ? nextItems.length
+          : Math.max(0, pl.itemCount - Math.max(1, removedCount));
+        return {
+          ...pl,
+          itemCount: nextCount,
+          items: nextItems,
+        };
+      };
+
+      setPlaylists((prev) =>
+        prev.map((pl) => (pl.id === playlistId ? applyRemove(pl) : pl))
+      );
+      setSelectedPlaylist((prev) =>
+        prev && prev.id === playlistId ? applyRemove(prev) : prev
+      );
+    },
+    []
+  );
+
+  const handlePlaylistCreated = useCallback(
+    (newPlaylist: YouTubePlaylist, addedVideo: YouTubeVideo | null) => {
+      setPlaylists((prev) => {
+        const withoutDup = prev.filter((pl) => pl.id !== newPlaylist.id);
+        const realPlaylists = [
+          newPlaylist,
+          ...withoutDup.filter((pl) => !isMockYouTubePlaylist(pl)),
+        ];
+        const mockPlaylists = withoutDup.filter((pl) =>
+          isMockYouTubePlaylist(pl)
+        );
+        return [...realPlaylists, ...mockPlaylists];
+      });
+      setSelectedPlaylist((prev) => {
+        if (addedVideo === null || !prev || isMockYouTubePlaylist(prev)) {
+          return newPlaylist;
+        }
+        return prev;
+      });
+    },
+    []
+  );
+
   // Save Cloud Config
   const handleSaveCloudConfig = useCallback((newConfig: CloudConfig) => {
     setCloudConfig(newConfig);
@@ -1858,6 +2008,7 @@ export function App() {
           }
           setIsViewportMaximized(false);
           setIsWorkerModalOpen(false);
+          handleClosePlaylistModal();
           setActiveModule(mod);
         }}
       />
@@ -1876,6 +2027,7 @@ export function App() {
               resumeKey={resumeKey}
               workerConfigVersion={workerConfigVersion}
               isViewportMaximized={isViewportMaximized}
+              isModalOpen={playlistModalState.open}
               repeatMode={repeatMode}
               canSkipOnLoadError={canSkipOnLoadError}
               onToggleViewportMaximize={() =>
@@ -1888,6 +2040,7 @@ export function App() {
               onVideoEnded={handleVideoEnded}
               onLoadFailedSkip={handleVideoLoadFailed}
               onCycleRepeatMode={handleCycleRepeatMode}
+              onOpenSaveToPlaylist={handleOpenSaveToPlaylist}
               onPlaybackProgress={handlePlaybackProgress}
             />
 
@@ -1922,6 +2075,8 @@ export function App() {
               onSelectVideo={handleSelectVideo}
               onSelectPlaylist={handleSelectPlaylist}
               onSelectSubscriptionChannel={handleSelectSubscriptionChannel}
+              onOpenSaveToPlaylist={handleOpenSaveToPlaylist}
+              onOpenCreatePlaylist={handleOpenCreatePlaylist}
               onTriggerGoogleLogin={handleTriggerGoogleLogin}
               onSwitchAccount={handleSwitchAccount}
               onAddAccount={handleAddAccount}
@@ -1985,6 +2140,21 @@ export function App() {
           />
         )}
       </main>
+
+      {/* YouTube Save-to-Playlist & Create-Playlist Modal */}
+      {playlistModalState.open && (
+        <YouTubeSaveToPlaylistModal
+          targetVideo={playlistModalState.video}
+          playlists={playlists}
+          userProfile={userProfile}
+          onClose={handleClosePlaylistModal}
+          onTriggerLogin={handleTriggerGoogleLogin}
+          onRequestWriteAccess={handleRequestYouTubeWriteAccess}
+          onPlaylistVideoAdded={handlePlaylistVideoAdded}
+          onPlaylistVideoRemoved={handlePlaylistVideoRemoved}
+          onPlaylistCreated={handlePlaylistCreated}
+        />
+      )}
 
       {/* Driving-while-watching disclaimer (asked only until accepted) */}
       {!disclaimerAccepted && (

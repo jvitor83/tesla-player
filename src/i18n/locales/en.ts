@@ -123,11 +123,43 @@ export const en = {
   'yt.video.live': 'LIVE',
   'yt.video.playing': 'Playing',
   'yt.video.play': 'Play',
+  'yt.video.saveToPlaylistTitle': 'Add or remove from playlist...',
+  'yt.video.saveToPlaylistAria': 'Save "{title}" to playlist',
   'yt.playlists.videoCount': '{count} videos',
   'yt.playlists.playContinuous': 'Play Continuous Queue',
+  'yt.playlists.newPlaylistBtn': 'New Playlist',
   'yt.playlists.itemsEyebrow': 'ENDPOINT: playlistItems.list',
   'yt.playlists.itemsHeading': 'Items in "{title}"',
   'yt.playlists.playAll': 'Play All',
+  'yt.playlistModal.title': 'Save to playlist',
+  'yt.playlistModal.createOnlyTitle': 'Create new playlist',
+  'yt.playlistModal.closeAria': 'Close playlist modal',
+  'yt.playlistModal.checking': 'Checking playlists...',
+  'yt.playlistModal.filterPlaceholder': 'Filter playlists...',
+  'yt.playlistModal.empty':
+    'You do not have any playlists on this YouTube account yet.',
+  'yt.playlistModal.noFilterMatches': 'No playlists match "{query}".',
+  'yt.playlistModal.signInRequired':
+    'Sign in with your Google Account to add or remove videos in your YouTube playlists.',
+  'yt.playlistModal.signInBtn': 'Sign in with Google',
+  'yt.playlistModal.writeScopeRequired':
+    'Playlist editing requires YouTube manage permission (`youtube` scope). Authorize once to add, remove, or create playlists.',
+  'yt.playlistModal.authorizeWriteBtn': 'Authorize playlist editing',
+  'yt.playlistModal.addedToast': 'Added to "{title}"',
+  'yt.playlistModal.removedToast': 'Removed from "{title}"',
+  'yt.playlistModal.createdAndSavedToast':
+    'Playlist "{title}" created and video added',
+  'yt.playlistModal.createdToast': 'Playlist "{title}" created',
+  'yt.playlistModal.newBtn': '+ New playlist',
+  'yt.playlistModal.newTitleLabel': 'Playlist title',
+  'yt.playlistModal.newTitlePlaceholder': 'e.g. Road Trip Favorites',
+  'yt.playlistModal.privacyLabel': 'Privacy',
+  'yt.playlistModal.privacyPrivate': 'Private',
+  'yt.playlistModal.privacyUnlisted': 'Unlisted',
+  'yt.playlistModal.privacyPublic': 'Public',
+  'yt.playlistModal.createAndAddBtn': 'Create & add',
+  'yt.playlistModal.createBtn': 'Create playlist',
+  'yt.playlistModal.creatingBtn': 'Creating...',
   'yt.library.likedBtn': 'Liked Videos ({count})',
   'yt.library.historyBtn': 'Vehicle History ({count})',
   'yt.library.clearHistory': 'Clear History',
@@ -239,10 +271,10 @@ export const en = {
   'yt.status.syncedWithFeed':
     'Account synced: {count} recent videos from your subscriptions in Home.',
   'yt.status.syncedGeneric':
-    'Google Account synced successfully via YouTube Data API v3 (youtube.readonly scope).',
+    'Google Account synced successfully via YouTube Data API v3.',
   'yt.status.apiQueryFailed': 'Failed to query YouTube Data API v3',
   'yt.status.missingClientId':
-    'Enter your Google OAuth 2.0 Client ID below to start the Google Identity Services flow (youtube.readonly).',
+    'Enter your Google OAuth 2.0 Client ID below to start the Google Identity Services flow.',
   'yt.status.waitingGsi':
     'Waiting for Google Identity Services script (accounts.google.com/gsi/client). Check HTTPS connection.',
   'yt.status.sessionExpiredTapTop':
@@ -292,6 +324,9 @@ export const en = {
   'yt.api.youtubeVideo': 'YouTube Video',
   'yt.api.errPlaylists': 'Error in playlists.list ({status}): {body}',
   'yt.api.errPlaylistItems': 'Error in playlistItems.list ({status}): {body}',
+  'yt.api.errPlaylistInsert': 'Could not add to playlist ({status}): {body}',
+  'yt.api.errPlaylistDelete': 'Could not remove from playlist ({status}): {body}',
+  'yt.api.errPlaylistCreate': 'Could not create playlist ({status}): {body}',
   'yt.api.errLiked': 'Error loading Liked Videos ({status}): {body}',
   'yt.api.errSubscriptions': 'Error in subscriptions.list ({status}): {body}',
   'yt.api.errTrending': 'Error loading Trending videos ({status}): {body}',
@@ -744,14 +779,14 @@ export const en = {
 
   // Guide Step 04
   'cloud.step04.short': 'Scopes & Tests',
-  'cloud.step04.title': 'Add Read-Only Scope and Test Users',
+  'cloud.step04.title': 'Add YouTube Scope and Test Users',
   'cloud.step04.menuPath': 'Google Auth Platform → Data Access  &  Audience',
   'cloud.step04.consoleLabel': 'Open Data Access',
   'cloud.step04.secondaryLabel': 'Open Audience',
   'cloud.step04.imgAlt':
-    'Data Access (youtube.readonly scope) and Audience (Test users) screens in Google Auth Platform',
+    'Data Access (youtube scope) and Audience (Test users) screens in Google Auth Platform',
   'cloud.step04.imgCaption':
-    'Left: youtube.readonly scope in "Data Access" • Right: allowed emails in "Audience"',
+    'Left: youtube scope in "Data Access" • Right: allowed emails in "Audience"',
   'cloud.step04.i1':
     'In **Data Access**, click **Add or remove scopes**. Search or manually paste `{scope}` and also check `userinfo.profile` and `userinfo.email`.',
   'cloud.step04.i2':

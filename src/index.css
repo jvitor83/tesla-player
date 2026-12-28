@@ -1236,6 +1236,7 @@ a {
 }
 
 .yt-video-card {
+  position: relative;
   background-color: var(--bg-card);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
@@ -1251,6 +1252,32 @@ a {
 .yt-video-card--playing {
   border-color: var(--tesla-red);
   box-shadow: 0 0 0 1px var(--tesla-red);
+}
+
+.yt-video-card__playlist-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 3;
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  min-height: 32px;
+  border-radius: 8px;
+  background-color: rgba(8, 10, 14, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  backdrop-filter: blur(4px);
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.yt-video-card__playlist-btn:hover {
+  background-color: rgba(62, 106, 225, 0.92);
+  border-color: rgba(255, 255, 255, 0.35);
+  color: #ffffff;
 }
 
 .yt-video-card__touch-area {
@@ -1449,18 +1476,67 @@ a {
 .playlist-track-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
-  min-height: 44px;
+  gap: 6px;
+  padding: 0 6px 0 0;
+  min-height: 46px;
   background-color: var(--bg-card);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   text-align: left;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.playlist-track-row:hover {
+  background-color: var(--bg-card-hover);
+  border-color: var(--border-strong);
 }
 
 .playlist-track-row--active {
   border-color: var(--tesla-red);
   background-color: rgba(232, 33, 39, 0.14);
+}
+
+.playlist-track-row__main {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px 4px 6px 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  background: none;
+  border: none;
+  color: inherit;
+}
+
+.yt-row-playlist-btn {
+  width: 34px;
+  height: 34px;
+  min-width: 34px;
+  min-height: 34px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background-color: rgba(255, 255, 255, 0.04);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.yt-row-playlist-btn:hover {
+  background-color: rgba(62, 106, 225, 0.22);
+  border-color: var(--tesla-blue);
+  color: #ffffff;
+}
+
+.yt-playlists-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .playlist-track-row__num {
@@ -2672,6 +2748,313 @@ a {
 .account-switcher-row__remove:hover {
   color: #ff6b6b;
   background-color: rgba(232, 33, 39, 0.14);
+}
+
+/* YouTube Save-to-Playlist & Create Playlist Modal */
+.yt-playlist-modal {
+  max-width: 520px;
+  gap: 12px;
+  padding: 20px;
+}
+
+.yt-playlist-modal__checking {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #9ec0ff;
+  background-color: rgba(62, 106, 225, 0.16);
+  border: 1px solid rgba(62, 106, 225, 0.4);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.yt-playlist-modal__video-preview {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-obsidian);
+  border: 1px solid var(--border-subtle);
+}
+
+.yt-playlist-modal__video-thumb {
+  width: 60px;
+  height: 34px;
+  object-fit: cover;
+  border-radius: 5px;
+  flex-shrink: 0;
+  background-color: #000;
+}
+
+.yt-playlist-modal__video-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.yt-playlist-modal__video-meta strong {
+  font-size: 0.82rem;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.yt-playlist-modal__video-meta span {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.yt-playlist-modal__auth-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.yt-playlist-modal__scope-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background-color: rgba(245, 165, 36, 0.12);
+  border: 1px solid rgba(245, 165, 36, 0.45);
+  color: #ffd799;
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+
+.yt-playlist-modal__scope-text {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+}
+
+.yt-playlist-modal__scope-text svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--tesla-amber);
+}
+
+.yt-playlist-modal__toast {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background-color: rgba(23, 201, 100, 0.14);
+  border: 1px solid rgba(23, 201, 100, 0.42);
+  color: #8bf0b3;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.yt-playlist-modal__error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background-color: rgba(232, 33, 39, 0.14);
+  border: 1px solid rgba(232, 33, 39, 0.45);
+  color: #ffb3b5;
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+
+.yt-playlist-modal__filter {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.yt-playlist-modal__filter-icon {
+  position: absolute;
+  left: 11px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.yt-playlist-modal__filter-input {
+  width: 100%;
+  height: 38px;
+  padding: 0 34px 0 32px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-obsidian);
+  color: var(--text-primary);
+  font-size: 0.82rem;
+  outline: none;
+}
+
+.yt-playlist-modal__filter-input:focus {
+  border-color: var(--tesla-blue);
+}
+
+.yt-playlist-modal__filter-clear {
+  position: absolute;
+  right: 4px;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+}
+
+.yt-playlist-modal__list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 290px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.yt-playlist-check-row {
+  width: 100%;
+  min-height: 50px;
+  padding: 8px 11px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  text-align: left;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.yt-playlist-check-row:hover:not(:disabled) {
+  background-color: var(--bg-card-hover);
+  border-color: var(--border-strong);
+}
+
+.yt-playlist-check-row:disabled {
+  opacity: 0.72;
+  cursor: wait;
+}
+
+.yt-playlist-check-row--checked {
+  background-color: rgba(62, 106, 225, 0.16);
+  border-color: rgba(114, 152, 255, 0.6);
+}
+
+.yt-playlist-check-row__box {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 2px solid var(--border-strong);
+  background-color: var(--bg-obsidian);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.yt-playlist-check-row__box--checked {
+  background-color: var(--tesla-blue);
+  border-color: var(--tesla-blue);
+}
+
+.yt-playlist-check-row__thumb-box {
+  width: 48px;
+  height: 28px;
+  border-radius: 5px;
+  background-color: var(--bg-obsidian);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.yt-playlist-check-row__thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.yt-playlist-check-row__info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.yt-playlist-check-row__info strong {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.yt-playlist-check-row__info span {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+}
+
+.yt-playlist-check-row__privacy {
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.yt-playlist-modal__create-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-cockpit);
+  border: 1px solid var(--border-strong);
+}
+
+.yt-playlist-modal__privacy-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.yt-playlist-modal__create-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.yt-playlist-modal__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 4px;
 }
 
 /* ==========================================================================

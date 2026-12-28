@@ -1,6 +1,7 @@
 import type {
   YouTubeVideo,
   YouTubePlaylist,
+  YouTubePlaylistPrivacy,
   YouTubeSubscription,
   GoogleUserProfile,
 } from '../types/tesla';
@@ -12,8 +13,81 @@ import {
 } from '../i18n';
 
 const YOUTUBE_API_BASE = 'https://www.googleapis.com/youtube/v3';
-export const YOUTUBE_READONLY_SCOPE =
-  'https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/userinfo.email';
+export const YOUTUBE_MANAGE_SCOPE = 'https://www.googleapis.com/auth/youtube';
+export const YOUTUBE_OAUTH_SCOPES =
+  'https://www.googleapis.com/auth/youtube https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/userinfo.email';
+/** Kept as alias for backward compatibility across modules */
+export const YOUTUBE_READONLY_SCOPE = YOUTUBE_OAUTH_SCOPES;
+
+export function hasYouTubeWriteScope(grantedScope?: string): boolean {
+  if (!grantedScope || !grantedScope.trim()) {
+    // Legacy stored tokens before scope tracking: allow attempt and handle 403 dynamically
+    return true;
+  }
+  const scopes = grantedScope.trim().split(/\s+/);
+  return (
+    scopes.includes('https://www.googleapis.com/auth/youtube') ||
+    scopes.includes('https://www.googleapis.com/auth/youtube.force-ssl')
+  );
+}
+
+export class YouTubeApiError extends Error {
+  public readonly status: number;
+  public readonly reason?: string;
+  public readonly isUnauthorized: boolean;
+  public readonly isInsufficientScope: boolean;
+
+  constructor(options: {
+    message: string;
+    status: number;
+    reason?: string;
+    isInsufficientScope?: boolean;
+  }) {
+    super(options.message);
+    this.name = 'YouTubeApiError';
+    this.status = options.status;
+    this.reason = options.reason;
+    this.isUnauthorized = options.status === 401;
+    this.isInsufficientScope = Boolean(options.isInsufficientScope);
+  }
+}
+
+function parseYouTubeErrorPayload(rawBody: string): {
+  reason?: string;
+  detailMessage: string;
+  isInsufficientScope: boolean;
+} {
+  try {
+    const parsed = JSON.parse(rawBody) as {
+      error?: {
+        message?: string;
+        status?: string;
+        errors?: Array<{ reason?: string; message?: string }>;
+        details?: Array<{ reason?: string }>;
+      };
+    };
+    const errObj = parsed?.error;
+    const reason =
+      errObj?.errors?.[0]?.reason || errObj?.details?.[0]?.reason || undefined;
+    const detailMessage =
+      errObj?.message || errObj?.errors?.[0]?.message || rawBody;
+    const lowerBody = rawBody.toLowerCase();
+    const isInsufficientScope =
+      reason === 'insufficientPermissions' ||
+      lowerBody.includes('insufficient authentication scopes') ||
+      lowerBody.includes('access_token_scope_insufficient');
+    return { reason, detailMessage, isInsufficientScope };
+  } catch {
+    const lowerBody = rawBody.toLowerCase();
+    return {
+      detailMessage: rawBody,
+      isInsufficientScope:
+        lowerBody.includes('insufficient authentication scopes') ||
+        lowerBody.includes('insufficientpermissions') ||
+        lowerBody.includes('access_token_scope_insufficient'),
+    };
+  }
+}
 
 declare global {
   interface Window {
@@ -27,6 +101,7 @@ declare global {
             callback: (response: {
               access_token?: string;
               expires_in?: number;
+              scope?: string;
               error?: string;
               error_description?: string;
             }) => void;
@@ -137,7 +212,8 @@ async function fetchYouTubeChannelLanguageFallback(
 
 export async function fetchGoogleUserProfile(
   accessToken: string,
-  expiresInSeconds = 3600
+  expiresInSeconds = 3600,
+  grantedScope?: string
 ): Promise<GoogleUserProfile> {
   const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
     headers: {
@@ -151,6 +227,7 @@ export async function fetchGoogleUserProfile(
       picture: '',
       accessToken,
       expiresAt: Date.now() + expiresInSeconds * 1000,
+      grantedScope,
     };
   }
 
@@ -176,6 +253,7 @@ export async function fetchGoogleUserProfile(
     locale,
     accessToken,
     expiresAt: Date.now() + expiresInSeconds * 1000,
+    grantedScope,
   };
 }
 
@@ -196,60 +274,96 @@ function pickBestThumbnail(thumbnails?: RawThumbnailMap, fallbackId?: string): s
   );
 }
 
+interface RawYouTubePlaylistResource {
+  id: string;
+  snippet?: {
+    title?: string;
+    description?: string;
+    channelTitle?: string;
+    publishedAt?: string;
+    thumbnails?: RawThumbnailMap;
+  };
+  contentDetails?: {
+    itemCount?: number;
+  };
+  status?: {
+    privacyStatus?: string;
+  };
+}
+
+function normalizePrivacyStatus(raw?: string): YouTubePlaylistPrivacy | undefined {
+  if (raw === 'private' || raw === 'unlisted' || raw === 'public') {
+    return raw;
+  }
+  return undefined;
+}
+
+function mapRawPlaylistToYouTubePlaylist(
+  item: RawYouTubePlaylistResource
+): YouTubePlaylist {
+  const publishedMs = item.snippet?.publishedAt
+    ? Date.parse(item.snippet.publishedAt)
+    : NaN;
+  return {
+    id: item.id,
+    title: item.snippet?.title || t('yt.api.untitledPlaylist'),
+    description: item.snippet?.description || t('yt.api.syncedPlaylistDesc'),
+    thumbnail: pickBestThumbnail(item.snippet?.thumbnails),
+    itemCount: item.contentDetails?.itemCount ?? 0,
+    channelTitle: item.snippet?.channelTitle || t('yt.api.myLibrary'),
+    publishedAt: item.snippet?.publishedAt,
+    lastModifiedAt: Number.isNaN(publishedMs) ? 0 : publishedMs,
+    privacyStatus: normalizePrivacyStatus(item.status?.privacyStatus),
+  };
+}
+
 /**
- * YouTube Data API v3: playlists.list (mine=true)
+ * YouTube Data API v3: playlists.list (mine=true, paginated up to 200 playlists)
  */
 export async function fetchUserPlaylists(accessToken: string): Promise<YouTubePlaylist[]> {
-  const url = new URL(`${YOUTUBE_API_BASE}/playlists`);
-  url.searchParams.set('part', 'snippet,contentDetails');
-  url.searchParams.set('mine', 'true');
-  url.searchParams.set('maxResults', '50');
+  const collected: YouTubePlaylist[] = [];
+  const seenIds = new Set<string>();
+  let pageToken: string | undefined;
+  const maxPages = 4;
 
-  const res = await fetch(url.toString(), {
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-    },
-  });
+  for (let page = 0; page < maxPages; page++) {
+    const url = new URL(`${YOUTUBE_API_BASE}/playlists`);
+    url.searchParams.set('part', 'snippet,contentDetails,status');
+    url.searchParams.set('mine', 'true');
+    url.searchParams.set('maxResults', '50');
+    if (pageToken) {
+      url.searchParams.set('pageToken', pageToken);
+    }
 
-  if (!res.ok) {
-    const errBody = await res.text();
-    throw new Error(
-      t('yt.api.errPlaylists', { status: res.status, body: errBody })
-    );
+    const res = await fetch(url.toString(), {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    });
+
+    if (!res.ok) {
+      const errBody = await res.text();
+      throw new Error(
+        t('yt.api.errPlaylists', { status: res.status, body: errBody })
+      );
+    }
+
+    const data = (await res.json()) as {
+      nextPageToken?: string;
+      items?: RawYouTubePlaylistResource[];
+    };
+
+    for (const item of data.items || []) {
+      if (!item?.id || seenIds.has(item.id)) continue;
+      seenIds.add(item.id);
+      collected.push(mapRawPlaylistToYouTubePlaylist(item));
+    }
+
+    if (!data.nextPageToken) break;
+    pageToken = data.nextPageToken;
   }
 
-  const data = (await res.json()) as {
-    items?: Array<{
-      id: string;
-      snippet?: {
-        title?: string;
-        description?: string;
-        channelTitle?: string;
-        publishedAt?: string;
-        thumbnails?: RawThumbnailMap;
-      };
-      contentDetails?: {
-        itemCount?: number;
-      };
-    }>;
-  };
-
-  return (data.items || []).map((item) => {
-    const publishedMs = item.snippet?.publishedAt
-      ? Date.parse(item.snippet.publishedAt)
-      : NaN;
-    return {
-      id: item.id,
-      title: item.snippet?.title || t('yt.api.untitledPlaylist'),
-      description:
-        item.snippet?.description || t('yt.api.syncedPlaylistDesc'),
-      thumbnail: pickBestThumbnail(item.snippet?.thumbnails),
-      itemCount: item.contentDetails?.itemCount ?? 0,
-      channelTitle: item.snippet?.channelTitle || t('yt.api.myLibrary'),
-      publishedAt: item.snippet?.publishedAt,
-      lastModifiedAt: Number.isNaN(publishedMs) ? 0 : publishedMs,
-    };
-  });
+  return collected;
 }
 
 /**
@@ -887,4 +1001,285 @@ export async function searchYouTubeVideos(
       } as YouTubeVideo;
     })
     .filter((v): v is YouTubeVideo => v !== null);
+}
+
+/**
+ * YouTube Data API v3: playlistItems.list (part=id, filtered by playlistId + videoId)
+ * Returns all matching playlistItem IDs for `videoId` inside `playlistId` (1 quota unit).
+ */
+export async function fetchVideoPlaylistItemIds(
+  playlistId: string,
+  videoId: string,
+  accessToken: string,
+  signal?: AbortSignal
+): Promise<string[]> {
+  const url = new URL(`${YOUTUBE_API_BASE}/playlistItems`);
+  url.searchParams.set('part', 'id');
+  url.searchParams.set('playlistId', playlistId);
+  url.searchParams.set('videoId', videoId);
+  url.searchParams.set('maxResults', '50');
+
+  const res = await fetch(url.toString(), {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+    signal,
+  });
+
+  if (!res.ok) {
+    const errBody = await res.text();
+    const parsed = parseYouTubeErrorPayload(errBody);
+    throw new YouTubeApiError({
+      message: parsed.detailMessage || `HTTP ${res.status}`,
+      status: res.status,
+      reason: parsed.reason,
+      isInsufficientScope: parsed.isInsufficientScope,
+    });
+  }
+
+  const data = (await res.json()) as {
+    items?: Array<{ id?: string }>;
+  };
+
+  return (data.items || [])
+    .map((item) => item.id?.trim() || '')
+    .filter(Boolean);
+}
+
+/**
+ * Checks whether `videoId` belongs to each user playlist in parallel batches,
+ * returning a map of `playlistId -> playlistItemIds[]`.
+ */
+export async function checkVideoMembershipAcrossPlaylists(
+  playlists: YouTubePlaylist[],
+  videoId: string,
+  accessToken: string,
+  options?: {
+    signal?: AbortSignal;
+    concurrency?: number;
+    onPlaylistChecked?: (playlistId: string, itemIds: string[]) => void;
+  }
+): Promise<Record<string, string[]>> {
+  const result: Record<string, string[]> = {};
+  const toQuery: YouTubePlaylist[] = [];
+
+  for (const pl of playlists) {
+    if (pl.isMock) continue;
+    if (pl.itemCount === 0) {
+      result[pl.id] = [];
+      options?.onPlaylistChecked?.(pl.id, []);
+    } else {
+      toQuery.push(pl);
+    }
+  }
+
+  if (toQuery.length === 0) {
+    return result;
+  }
+
+  let cursor = 0;
+  const concurrency = Math.max(1, Math.min(options?.concurrency ?? 6, toQuery.length));
+  let fatalAuthError: YouTubeApiError | null = null;
+
+  const worker = async () => {
+    while (cursor < toQuery.length) {
+      if (options?.signal?.aborted || fatalAuthError) return;
+      const idx = cursor++;
+      const pl = toQuery[idx];
+      if (!pl) continue;
+      try {
+        const ids = await fetchVideoPlaylistItemIds(
+          pl.id,
+          videoId,
+          accessToken,
+          options?.signal
+        );
+        if (options?.signal?.aborted) return;
+        result[pl.id] = ids;
+        options?.onPlaylistChecked?.(pl.id, ids);
+      } catch (err) {
+        if (options?.signal?.aborted) return;
+        if (err instanceof YouTubeApiError && err.isUnauthorized) {
+          fatalAuthError = err;
+          return;
+        }
+        // Fallback to local hydrated items when a single playlist check fails
+        const fallbackHasVideo = Boolean(
+          pl.items?.some((item) => item.id === videoId)
+        );
+        result[pl.id] = fallbackHasVideo ? [`local:${pl.id}:${videoId}`] : [];
+        options?.onPlaylistChecked?.(pl.id, result[pl.id]);
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+  if (fatalAuthError) {
+    throw fatalAuthError;
+  }
+
+  return result;
+}
+
+/**
+ * YouTube Data API v3: playlistItems.insert (adds `videoId` to `playlistId`).
+ */
+export async function addVideoToPlaylist(
+  accessToken: string,
+  playlistId: string,
+  videoId: string
+): Promise<{ playlistItemId: string; addedAt: number }> {
+  const url = new URL(`${YOUTUBE_API_BASE}/playlistItems`);
+  url.searchParams.set('part', 'snippet');
+
+  const res = await fetch(url.toString(), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      snippet: {
+        playlistId,
+        resourceId: {
+          kind: 'youtube#video',
+          videoId,
+        },
+      },
+    }),
+  });
+
+  if (!res.ok) {
+    const errBody = await res.text();
+    const parsed = parseYouTubeErrorPayload(errBody);
+    throw new YouTubeApiError({
+      message: t('yt.api.errPlaylistInsert', {
+        status: res.status,
+        body: parsed.detailMessage,
+      }),
+      status: res.status,
+      reason: parsed.reason,
+      isInsufficientScope: parsed.isInsufficientScope,
+    });
+  }
+
+  const data = (await res.json()) as {
+    id?: string;
+    snippet?: { publishedAt?: string };
+  };
+  const parsedAddedMs = data.snippet?.publishedAt
+    ? Date.parse(data.snippet.publishedAt)
+    : NaN;
+
+  return {
+    playlistItemId: data.id || '',
+    addedAt: Number.isNaN(parsedAddedMs) ? Date.now() : parsedAddedMs,
+  };
+}
+
+/**
+ * YouTube Data API v3: playlistItems.delete (removes all occurrences of `videoId` from `playlistId`).
+ */
+export async function removeVideoFromPlaylist(
+  accessToken: string,
+  playlistId: string,
+  videoId: string,
+  knownPlaylistItemIds?: string[]
+): Promise<void> {
+  const realKnownIds = (knownPlaylistItemIds || []).filter(
+    (id) => Boolean(id && !id.startsWith('local:'))
+  );
+
+  const targetIds =
+    realKnownIds.length > 0
+      ? realKnownIds
+      : await fetchVideoPlaylistItemIds(playlistId, videoId, accessToken);
+
+  for (const itemId of targetIds) {
+    const url = new URL(`${YOUTUBE_API_BASE}/playlistItems`);
+    url.searchParams.set('id', itemId);
+
+    const res = await fetch(url.toString(), {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    });
+
+    if (!res.ok && res.status !== 404) {
+      const errBody = await res.text();
+      const parsed = parseYouTubeErrorPayload(errBody);
+      throw new YouTubeApiError({
+        message: t('yt.api.errPlaylistDelete', {
+          status: res.status,
+          body: parsed.detailMessage,
+        }),
+        status: res.status,
+        reason: parsed.reason,
+        isInsufficientScope: parsed.isInsufficientScope,
+      });
+    }
+  }
+}
+
+/**
+ * YouTube Data API v3: playlists.insert (creates a new playlist on the user's YouTube account).
+ */
+export async function createYouTubePlaylist(
+  accessToken: string,
+  input: {
+    title: string;
+    description?: string;
+    privacyStatus: YouTubePlaylistPrivacy;
+  }
+): Promise<YouTubePlaylist> {
+  const url = new URL(`${YOUTUBE_API_BASE}/playlists`);
+  url.searchParams.set('part', 'snippet,status');
+
+  const trimmedTitle = input.title.trim();
+  const trimmedDesc = (input.description || '').trim();
+
+  const res = await fetch(url.toString(), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      snippet: {
+        title: trimmedTitle,
+        ...(trimmedDesc ? { description: trimmedDesc } : {}),
+      },
+      status: {
+        privacyStatus: input.privacyStatus,
+      },
+    }),
+  });
+
+  if (!res.ok) {
+    const errBody = await res.text();
+    const parsed = parseYouTubeErrorPayload(errBody);
+    throw new YouTubeApiError({
+      message: t('yt.api.errPlaylistCreate', {
+        status: res.status,
+        body: parsed.detailMessage,
+      }),
+      status: res.status,
+      reason: parsed.reason,
+      isInsufficientScope: parsed.isInsufficientScope,
+    });
+  }
+
+  const data = (await res.json()) as RawYouTubePlaylistResource;
+  const created = mapRawPlaylistToYouTubePlaylist(data);
+  return {
+    ...created,
+    title: created.title || trimmedTitle,
+    description: trimmedDesc || created.description,
+    privacyStatus: created.privacyStatus || input.privacyStatus,
+    itemCount: 0,
+    lastModifiedAt: Date.now(),
+    items: [],
+  };
 }

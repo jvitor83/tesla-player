@@ -125,11 +125,43 @@ export const ptBR: Record<TranslationKey, string> = {
   'yt.video.live': 'AO VIVO',
   'yt.video.playing': 'Reproduzindo',
   'yt.video.play': 'Reproduzir',
+  'yt.video.saveToPlaylistTitle': 'Adicionar ou remover de playlist...',
+  'yt.video.saveToPlaylistAria': 'Salvar "{title}" em playlist',
   'yt.playlists.videoCount': '{count} vídeos',
   'yt.playlists.playContinuous': 'Tocar Sequência Contínua',
+  'yt.playlists.newPlaylistBtn': 'Nova Playlist',
   'yt.playlists.itemsEyebrow': 'ENDPOINT: playlistItems.list',
   'yt.playlists.itemsHeading': 'Itens de "{title}"',
   'yt.playlists.playAll': 'Reproduzir Tudo',
+  'yt.playlistModal.title': 'Salvar em playlist',
+  'yt.playlistModal.createOnlyTitle': 'Criar nova playlist',
+  'yt.playlistModal.closeAria': 'Fechar janela de playlists',
+  'yt.playlistModal.checking': 'Verificando playlists...',
+  'yt.playlistModal.filterPlaceholder': 'Filtrar playlists...',
+  'yt.playlistModal.empty':
+    'Você ainda não possui playlists nesta conta do YouTube.',
+  'yt.playlistModal.noFilterMatches': 'Nenhuma playlist encontrada para "{query}".',
+  'yt.playlistModal.signInRequired':
+    'Faça login com sua Conta Google para adicionar ou remover vídeos das suas playlists do YouTube.',
+  'yt.playlistModal.signInBtn': 'Fazer login com Google',
+  'yt.playlistModal.writeScopeRequired':
+    'Editar playlists requer permissão de gerenciamento do YouTube (escopo `youtube`). Autorize uma vez para adicionar, remover ou criar playlists.',
+  'yt.playlistModal.authorizeWriteBtn': 'Autorizar edição de playlists',
+  'yt.playlistModal.addedToast': 'Adicionado a "{title}"',
+  'yt.playlistModal.removedToast': 'Removido de "{title}"',
+  'yt.playlistModal.createdAndSavedToast':
+    'Playlist "{title}" criada e vídeo adicionado',
+  'yt.playlistModal.createdToast': 'Playlist "{title}" criada',
+  'yt.playlistModal.newBtn': '+ Nova playlist',
+  'yt.playlistModal.newTitleLabel': 'Título da nova playlist',
+  'yt.playlistModal.newTitlePlaceholder': 'Ex.: Favoritas da Estrada',
+  'yt.playlistModal.privacyLabel': 'Privacidade',
+  'yt.playlistModal.privacyPrivate': 'Privada',
+  'yt.playlistModal.privacyUnlisted': 'Não listada',
+  'yt.playlistModal.privacyPublic': 'Pública',
+  'yt.playlistModal.createAndAddBtn': 'Criar e adicionar',
+  'yt.playlistModal.createBtn': 'Criar playlist',
+  'yt.playlistModal.creatingBtn': 'Criando...',
   'yt.library.likedBtn': 'Marcados com "Gostei" ({count})',
   'yt.library.historyBtn': 'Histórico no Veículo ({count})',
   'yt.library.clearHistory': 'Limpar Histórico',
@@ -241,10 +273,10 @@ export const ptBR: Record<TranslationKey, string> = {
   'yt.status.syncedWithFeed':
     'Conta sincronizada: {count} vídeos recentes das suas inscrições no Início.',
   'yt.status.syncedGeneric':
-    'Conta Google sincronizada com sucesso via YouTube Data API v3 (escopo youtube.readonly).',
+    'Conta Google sincronizada com sucesso via YouTube Data API v3.',
   'yt.status.apiQueryFailed': 'Falha ao consultar YouTube Data API v3',
   'yt.status.missingClientId':
-    'Informe seu Google OAuth 2.0 Client ID no painel abaixo para iniciar o fluxo Google Identity Services (youtube.readonly).',
+    'Informe seu Google OAuth 2.0 Client ID no painel abaixo para iniciar o fluxo Google Identity Services.',
   'yt.status.waitingGsi':
     'Aguardando script Google Identity Services (accounts.google.com/gsi/client). Verifique a conexão HTTPS.',
   'yt.status.sessionExpiredTapTop':
@@ -294,6 +326,9 @@ export const ptBR: Record<TranslationKey, string> = {
   'yt.api.youtubeVideo': 'Vídeo do YouTube',
   'yt.api.errPlaylists': 'Erro em playlists.list ({status}): {body}',
   'yt.api.errPlaylistItems': 'Erro em playlistItems.list ({status}): {body}',
+  'yt.api.errPlaylistInsert': 'Não foi possível adicionar à playlist ({status}): {body}',
+  'yt.api.errPlaylistDelete': 'Não foi possível remover da playlist ({status}): {body}',
+  'yt.api.errPlaylistCreate': 'Não foi possível criar a playlist ({status}): {body}',
   'yt.api.errLiked': 'Erro ao carregar vídeos com Gostei ({status}): {body}',
   'yt.api.errSubscriptions': 'Erro em subscriptions.list ({status}): {body}',
   'yt.api.errTrending': 'Erro ao carregar vídeos Em Alta ({status}): {body}',
@@ -747,14 +782,14 @@ export const ptBR: Record<TranslationKey, string> = {
 
   // Guide Step 04
   'cloud.step04.short': 'Escopos e Testes',
-  'cloud.step04.title': 'Adicionar Escopo de Leitura e Usuários de Teste',
+  'cloud.step04.title': 'Adicionar Escopo do YouTube e Usuários de Teste',
   'cloud.step04.menuPath': 'Plataforma de autenticação → Acesso a dados  &  Público-alvo',
   'cloud.step04.consoleLabel': 'Abrir Acesso a Dados',
   'cloud.step04.secondaryLabel': 'Abrir Público-alvo',
   'cloud.step04.imgAlt':
-    'Telas Acesso a dados (escopo youtube.readonly) e Público-alvo (Usuários de teste) na Plataforma de autenticação do Google',
+    'Telas Acesso a dados (escopo youtube) e Público-alvo (Usuários de teste) na Plataforma de autenticação do Google',
   'cloud.step04.imgCaption':
-    'Esquerda: escopo youtube.readonly em "Acesso a dados" • Direita: e-mails liberados em "Público-alvo"',
+    'Esquerda: escopo youtube em "Acesso a dados" • Direita: e-mails liberados em "Público-alvo"',
   'cloud.step04.i1':
     'Em **Acesso a dados (Data Access)**, clique em **Adicionar ou remover escopos**. Pesquise ou cole manualmente o escopo `{scope}` e marque também `userinfo.profile` e `userinfo.email`.',
   'cloud.step04.i2':

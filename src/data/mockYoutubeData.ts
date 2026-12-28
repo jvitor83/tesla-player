@@ -111,6 +111,18 @@ export function getDefaultFeaturedVideos(
   ];
 }
 
+export const MOCK_PLAYLIST_IDS = new Set<string>([
+  'PL_TESLA_NIGHT_DRIVE',
+  'PL_CINEMA_BENCHMARK',
+  'PL_SPACE_TECH',
+]);
+
+export function isMockYouTubePlaylist(
+  playlist: Pick<YouTubePlaylist, 'id' | 'isMock'>
+): boolean {
+  return Boolean(playlist.isMock || MOCK_PLAYLIST_IDS.has(playlist.id));
+}
+
 export function getDefaultPlaylists(
   lang: AppLanguage = getCurrentLanguage()
 ): YouTubePlaylist[] {
@@ -125,6 +137,7 @@ export function getDefaultPlaylists(
       thumbnail: 'https://i.ytimg.com/vi/TlWYgGyNnJo/hqdefault.jpg',
       itemCount: 4,
       channelTitle: tr('mock.pl.night.channel'),
+      isMock: true,
       items: [videos[6], videos[0], videos[2], videos[1]],
     },
     {
@@ -134,6 +147,7 @@ export function getDefaultPlaylists(
       thumbnail: 'https://i.ytimg.com/vi/eRsGyueVLvQ/hqdefault.jpg',
       itemCount: 4,
       channelTitle: tr('mock.pl.cinema.channel'),
+      isMock: true,
       items: [videos[4], videos[5], videos[3], videos[7]],
     },
     {
@@ -143,6 +157,7 @@ export function getDefaultPlaylists(
       thumbnail: 'https://i.ytimg.com/vi/usZ9os-5b-M/hqdefault.jpg',
       itemCount: 3,
       channelTitle: tr('mock.pl.space.channel'),
+      isMock: true,
       items: [videos[2], videos[1], videos[5]],
     },
   ];

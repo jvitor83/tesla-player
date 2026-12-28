@@ -40,8 +40,8 @@
   <rect x="32" y="190" width="356" height="44" rx="5" fill="#e8f0fe" stroke="#1a73e8" stroke-width="1.5"/>
   <rect x="44" y="204" width="15" height="15" rx="3" fill="#1a73e8"/>
   <path d="M47 212l3 3 6-6" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="68" y="208" class="f" font-size="11.5" font-weight="700" fill="#202124">YouTube Data API v3 (Somente leitura)</text>
-  <text x="68" y="224" class="mono" font-size="10" fill="#174ea6">.../auth/youtube.readonly</text>
+  <text x="68" y="208" class="f" font-size="11.5" font-weight="700" fill="#202124">YouTube Data API v3 (Gerenciar conta e playlists)</text>
+  <text x="68" y="224" class="mono" font-size="10" fill="#174ea6">.../auth/youtube</text>
 
   <rect x="32" y="242" width="356" height="36" rx="5" fill="#f8f9fa" stroke="#dadce0"/>
   <rect x="44" y="253" width="15" height="15" rx="3" fill="#1a73e8"/>

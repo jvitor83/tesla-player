@@ -125,11 +125,43 @@ export const es: Record<TranslationKey, string> = {
   'yt.video.live': 'EN VIVO',
   'yt.video.playing': 'Reproduciendo',
   'yt.video.play': 'Reproducir',
+  'yt.video.saveToPlaylistTitle': 'Agregar o quitar de playlist...',
+  'yt.video.saveToPlaylistAria': 'Guardar "{title}" en playlist',
   'yt.playlists.videoCount': '{count} videos',
   'yt.playlists.playContinuous': 'Reproducir Cola Continua',
+  'yt.playlists.newPlaylistBtn': 'Nueva Playlist',
   'yt.playlists.itemsEyebrow': 'ENDPOINT: playlistItems.list',
   'yt.playlists.itemsHeading': 'Elementos de "{title}"',
   'yt.playlists.playAll': 'Reproducir Todo',
+  'yt.playlistModal.title': 'Guardar en playlist',
+  'yt.playlistModal.createOnlyTitle': 'Crear nueva playlist',
+  'yt.playlistModal.closeAria': 'Cerrar ventana de playlists',
+  'yt.playlistModal.checking': 'Verificando playlists...',
+  'yt.playlistModal.filterPlaceholder': 'Filtrar playlists...',
+  'yt.playlistModal.empty':
+    'Aún no tienes playlists en esta cuenta de YouTube.',
+  'yt.playlistModal.noFilterMatches': 'Ninguna playlist coincide con "{query}".',
+  'yt.playlistModal.signInRequired':
+    'Inicia sesión con tu Cuenta de Google para agregar o quitar videos de tus playlists de YouTube.',
+  'yt.playlistModal.signInBtn': 'Iniciar sesión con Google',
+  'yt.playlistModal.writeScopeRequired':
+    'Editar playlists requiere permiso de administración de YouTube (alcance `youtube`). Autoriza una vez para agregar, quitar o crear playlists.',
+  'yt.playlistModal.authorizeWriteBtn': 'Autorizar edición de playlists',
+  'yt.playlistModal.addedToast': 'Agregado a "{title}"',
+  'yt.playlistModal.removedToast': 'Eliminado de "{title}"',
+  'yt.playlistModal.createdAndSavedToast':
+    'Playlist "{title}" creada y video agregado',
+  'yt.playlistModal.createdToast': 'Playlist "{title}" creada',
+  'yt.playlistModal.newBtn': '+ Nueva playlist',
+  'yt.playlistModal.newTitleLabel': 'Título de la nueva playlist',
+  'yt.playlistModal.newTitlePlaceholder': 'Ej.: Favoritas de Viaje',
+  'yt.playlistModal.privacyLabel': 'Privacidad',
+  'yt.playlistModal.privacyPrivate': 'Privada',
+  'yt.playlistModal.privacyUnlisted': 'No listada',
+  'yt.playlistModal.privacyPublic': 'Pública',
+  'yt.playlistModal.createAndAddBtn': 'Crear y agregar',
+  'yt.playlistModal.createBtn': 'Crear playlist',
+  'yt.playlistModal.creatingBtn': 'Creando...',
   'yt.library.likedBtn': 'Videos que me gustan ({count})',
   'yt.library.historyBtn': 'Historial del Vehículo ({count})',
   'yt.library.clearHistory': 'Borrar Historial',
@@ -241,10 +273,10 @@ export const es: Record<TranslationKey, string> = {
   'yt.status.syncedWithFeed':
     'Cuenta sincronizada: {count} videos recientes de tus suscripciones en Inicio.',
   'yt.status.syncedGeneric':
-    'Cuenta de Google sincronizada con éxito vía YouTube Data API v3 (alcance youtube.readonly).',
+    'Cuenta de Google sincronizada con éxito vía YouTube Data API v3.',
   'yt.status.apiQueryFailed': 'Error al consultar YouTube Data API v3',
   'yt.status.missingClientId':
-    'Ingresa tu Google OAuth 2.0 Client ID abajo para iniciar el flujo Google Identity Services (youtube.readonly).',
+    'Ingresa tu Google OAuth 2.0 Client ID abajo para iniciar el flujo Google Identity Services.',
   'yt.status.waitingGsi':
     'Esperando el script Google Identity Services (accounts.google.com/gsi/client). Verifica la conexión HTTPS.',
   'yt.status.sessionExpiredTapTop':
@@ -294,6 +326,9 @@ export const es: Record<TranslationKey, string> = {
   'yt.api.youtubeVideo': 'Video de YouTube',
   'yt.api.errPlaylists': 'Error en playlists.list ({status}): {body}',
   'yt.api.errPlaylistItems': 'Error en playlistItems.list ({status}): {body}',
+  'yt.api.errPlaylistInsert': 'No se pudo agregar a la playlist ({status}): {body}',
+  'yt.api.errPlaylistDelete': 'No se pudo quitar de la playlist ({status}): {body}',
+  'yt.api.errPlaylistCreate': 'No se pudo crear la playlist ({status}): {body}',
   'yt.api.errLiked': 'Error al cargar Videos que me gustan ({status}): {body}',
   'yt.api.errSubscriptions': 'Error en subscriptions.list ({status}): {body}',
   'yt.api.errTrending': 'Error al cargar videos en Tendencias ({status}): {body}',
@@ -747,14 +782,14 @@ export const es: Record<TranslationKey, string> = {
 
   // Guide Step 04
   'cloud.step04.short': 'Alcances y Pruebas',
-  'cloud.step04.title': 'Agregar Alcance de Lectura y Usuarios de Prueba',
+  'cloud.step04.title': 'Agregar Alcance de YouTube y Usuarios de Prueba',
   'cloud.step04.menuPath': 'Google Auth Platform → Acceso a datos  &  Público',
   'cloud.step04.consoleLabel': 'Abrir Acceso a Datos',
   'cloud.step04.secondaryLabel': 'Abrir Público',
   'cloud.step04.imgAlt':
-    'Pantallas Acceso a datos (alcance youtube.readonly) y Público (Usuarios de prueba) en Google Auth Platform',
+    'Pantallas Acceso a datos (alcance youtube) y Público (Usuarios de prueba) en Google Auth Platform',
   'cloud.step04.imgCaption':
-    'Izquierda: alcance youtube.readonly en "Acceso a datos" • Derecha: correos autorizados en "Público"',
+    'Izquierda: alcance youtube en "Acceso a datos" • Derecha: correos autorizados en "Público"',
   'cloud.step04.i1':
     'En **Acceso a datos (Data Access)**, haz clic en **Agregar o quitar alcances**. Busca o pega manualmente `{scope}` y marca también `userinfo.profile` y `userinfo.email`.',
   'cloud.step04.i2':

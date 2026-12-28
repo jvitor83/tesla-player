@@ -13,6 +13,7 @@ import {
   Maximize,
   Minimize,
   ListMusic,
+  ListPlus,
   ExternalLink,
   Repeat,
   Repeat1,
@@ -45,6 +46,7 @@ interface YouTubePlayerDeckProps {
   resumeKey?: number;
   workerConfigVersion?: number;
   isViewportMaximized: boolean;
+  isModalOpen?: boolean;
   repeatMode: RepeatMode;
   canSkipOnLoadError: boolean;
   onToggleViewportMaximize: () => void;
@@ -55,6 +57,7 @@ interface YouTubePlayerDeckProps {
   onVideoEnded: () => void;
   onLoadFailedSkip: () => boolean;
   onCycleRepeatMode: () => void;
+  onOpenSaveToPlaylist?: (video: YouTubeVideo) => void;
   onPlaybackProgress?: (currentTimeSec: number, durationSec: number) => void;
 }
 
@@ -67,6 +70,7 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
   resumeKey = 0,
   workerConfigVersion = 0,
   isViewportMaximized,
+  isModalOpen = false,
   repeatMode,
   canSkipOnLoadError,
   onToggleViewportMaximize,
@@ -77,6 +81,7 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
   onVideoEnded,
   onLoadFailedSkip,
   onCycleRepeatMode,
+  onOpenSaveToPlaylist,
   onPlaybackProgress,
 }) => {
   const { t } = useI18n();
@@ -346,7 +351,7 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
     mediaKey: currentVideo.id,
     isActivelyPlaying: isPlaying && playbackTime.duration > 0,
     isViewportMaximized,
-    isModalOpen: false,
+    isModalOpen,
     delayMs: 3000,
     onAutoMaximize: handleAutoMaximize,
   });
@@ -590,6 +595,21 @@ export const YouTubePlayerDeck: React.FC<YouTubePlayerDeckProps> = ({
         </div>
 
         <div className="player-deck__utility-buttons">
+          {onOpenSaveToPlaylist && (
+            <button
+              id="btn-player-save-to-playlist"
+              type="button"
+              className="transport-btn"
+              onClick={() => onOpenSaveToPlaylist(currentVideo)}
+              aria-label={t('yt.video.saveToPlaylistAria', {
+                title: currentVideo.title,
+              })}
+              title={t('yt.video.saveToPlaylistTitle')}
+            >
+              <ListPlus size={16} />
+            </button>
+          )}
+
           <button
             id="btn-player-repeat-mode"
             type="button"

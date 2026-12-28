@@ -17,6 +17,8 @@ export interface YouTubeVideo {
   description?: string;
 }
 
+export type YouTubePlaylistPrivacy = 'private' | 'unlisted' | 'public';
+
 export interface YouTubePlaylist {
   id: string;
   title: string;
@@ -26,6 +28,8 @@ export interface YouTubePlaylist {
   channelTitle: string;
   publishedAt?: string;
   lastModifiedAt?: number;
+  privacyStatus?: YouTubePlaylistPrivacy;
+  isMock?: boolean;
   items?: YouTubeVideo[];
 }
 
@@ -45,6 +49,7 @@ export interface GoogleUserProfile {
   locale?: string;
   accessToken: string;
   expiresAt: number;
+  grantedScope?: string;
 }
 
 export interface CloudConfig {
